@@ -52,10 +52,16 @@ function baseHandler(extra) {
   };
 }
 
-async function callApi(db, path, method = "GET") {
+async function callApi(db, path, method = "GET", headers = undefined) {
   const response = await worker.fetch(
-    new Request(`https://example.test${path}`, { method }), { DB: db });
-  return { status: response.status, body: await response.json() };
+    new Request(`https://example.test${path}`, { method, headers }),
+    { DB: db });
+  const text = await response.text();
+  return {
+    status: response.status,
+    headers: response.headers,
+    body: text ? JSON.parse(text) : null,
+  };
 }
 
 test("meta は snapshot と行数を返す", async () => {
@@ -146,6 +152,43 @@ test("GET 以外は 405", async () => {
   const db = makeDb(baseHandler(() => []));
   const { status } = await callApi(db, "/v1/meta", "POST");
   assert.equal(status, 405);
+});
+
+test("正常応答に Access-Control-Allow-Origin が付く", async () => {
+  const db = makeDb(baseHandler(() => []));
+  const { status, headers } = await callApi(db, "/v1/meta");
+  assert.equal(status, 200);
+  assert.equal(headers.get("access-control-allow-origin"), "*");
+});
+
+test("エラー応答にも Access-Control-Allow-Origin が付く", async () => {
+  const db = makeDb(baseHandler(() => null));
+  const { status, headers } = await callApi(db, "/v1/companies/999");
+  assert.equal(status, 404);
+  assert.equal(headers.get("access-control-allow-origin"), "*");
+});
+
+test("405 応答にも Access-Control-Allow-Origin が付く", async () => {
+  const db = makeDb(baseHandler(() => []));
+  const { status, headers } = await callApi(db, "/v1/meta", "POST");
+  assert.equal(status, 405);
+  assert.equal(headers.get("access-control-allow-origin"), "*");
+});
+
+test("OPTIONS のプリフライトに応答する", async () => {
+  const db = makeDb(baseHandler(() => []));
+  const { status, headers } = await callApi(db, "/v1/companies", "OPTIONS", {
+    Origin: "https://example.page",
+    "Access-Control-Request-Method": "GET",
+    "Access-Control-Request-Headers": "Content-Type, X-Custom",
+  });
+  assert.equal(status, 204);
+  assert.equal(headers.get("access-control-allow-origin"), "*");
+  const methods = headers.get("access-control-allow-methods");
+  assert.ok(methods.includes("GET"));
+  assert.ok(methods.includes("OPTIONS"));
+  assert.equal(
+    headers.get("access-control-allow-headers"), "Content-Type, X-Custom");
 });
 
 test("events は開示日時の降順で組み立てる", async () => {

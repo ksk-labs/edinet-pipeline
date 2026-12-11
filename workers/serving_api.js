@@ -4,6 +4,9 @@
 // すべて GET のみ、応答は JSON で、すべての応答に snapshot_date
 // (版固定の単位である日次スナップショット日) を含める。認証なし
 // (公開・読み取り専用・個人情報なし、ASVS L1)。
+// CORS: 資格情報を使わない公開 API のため、すべての応答に
+// Access-Control-Allow-Origin: * を付け、OPTIONS のプリフライトにも
+// 応答する (別オリジンのブラウザページからの fetch を許可するため)。
 // SQL はバインド変数で組み立て、列名はホワイトリストからのみ使う。
 
 const INDICATORS = new Set([
@@ -28,10 +31,29 @@ const GOLD_ROUTES = {
   dividends: "gold_dividends",
 };
 
+const CORS_HEADERS = { "Access-Control-Allow-Origin": "*" };
+
 function jsonResponse(body, status) {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "Content-Type": "application/json; charset=utf-8" },
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      ...CORS_HEADERS,
+    },
+  });
+}
+
+function preflightResponse(request) {
+  const requestedHeaders = request.headers.get(
+    "Access-Control-Request-Headers");
+  return new Response(null, {
+    status: 204,
+    headers: {
+      ...CORS_HEADERS,
+      "Access-Control-Allow-Methods": "GET, OPTIONS",
+      "Access-Control-Allow-Headers": requestedHeaders ?? "Content-Type",
+      "Access-Control-Max-Age": "86400",
+    },
   });
 }
 
@@ -199,6 +221,9 @@ export default {
       meta = {};
     }
     try {
+      if (request.method === "OPTIONS") {
+        return preflightResponse(request);
+      }
       if (request.method !== "GET") {
         return jsonResponse(
           { error: "method not allowed", snapshot_date: snapshot }, 405);
