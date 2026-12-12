@@ -26,6 +26,7 @@ import hashlib
 import json
 import multiprocessing
 import os
+import random
 import re
 import shutil
 import sys
@@ -63,16 +64,44 @@ DIAG_PATH = "statements/diag/{name}"
 TARGET_DOC_TYPES = ("120", "130")
 DONE_STATUSES = ("ok", "skipped")
 DEFAULT_CHECKPOINT_DOCS = 500
-# HF のコミット作成レート制限（約128件/時、2026-11-20 実測）に対し、
-# 月次ジョブの通常規模（平均677件）では2コミット、最大規模
-# （3,274件）でも7コミットに収まる件数として選んだ。件数だけでは
-# 生成が速い場合に頻度が上がるため、時間間隔の下限も併用する。
-# run は最大20ジョブ並行を前提に 20 * 3600 / 128 = 562.5 秒を
-# 切り上げて570秒、aggregate は単独実行を前提に 3600 / 128 =
-# 28.125 秒を切り上げて30秒とする。並行度を変える場合はこの導出で
-# --checkpoint-min-interval-sec も変える。
-DEFAULT_CHECKPOINT_MIN_INTERVAL_SEC = 570
-DEFAULT_AGGREGATE_MIN_INTERVAL_SEC = 30
+# HF のコミット作成レート制限は128件/時（2026-12-12 の段階1
+# dispatch で 429 本文により実測確定）。同じ v2 リポジトリへは
+# 日次パイプラインもコミットするため、その分として28件/時を
+# 差し引き、生成キャンペーンの予算を100件/時とする。
+# checkpoint 件数500は、月次ジョブの通常規模（平均677件）では
+# 2コミット、最大規模（3,274件）でも7コミットに収まる件数として
+# 選んだ。件数だけでは生成が速い場合に頻度が上がるため、時間
+# 間隔の下限も併用する。
+# 段階1の実測では、小さい月ジョブは約10分で回転し、当時は
+# 最終 checkpoint と成功マーカーの2コミットを作っていた。
+# 並行20では 20 * 2 * (60 / 10) = 240件/時となり、予算を大きく
+# 超えて93ジョブ中30件が 429 で失敗した。成功マーカーを既定で
+# 無効化すると小さいジョブは1コミットになり、回転による頻度は
+# 並行数 * (60 / 10) 件/時である。予算100件/時に対して並行8なら
+# 48件/時で、開始時刻の同期によるバーストと日次分の揺れを
+# 吸収できる。生成の壁時計は最大月の直列分割が支配的であり、
+# 並行を20から8へ下げても段階1全体の所要はほぼ変わらない。
+# run の間隔下限は、並行8ジョブが連続 checkpoint しても予算を
+# 超えない 8 * 3600 / 100 = 288 秒を切り上げて300秒とする
+# （500件の生成自体が通常これより長く、間隔が効くのは生成が
+# 速い場合の歯止めである）。aggregate は単独実行でも予算を
+# 超えない 3600 / 100 = 36 秒を切り上げて45秒とする。
+# 並行度を変える場合はこの導出で間隔も変える。
+COMMIT_BUDGET_PER_HOUR = 100
+DEFAULT_CHECKPOINT_MIN_INTERVAL_SEC = 300
+DEFAULT_AGGREGATE_MIN_INTERVAL_SEC = 45
+# 429 の待ち合わせ上限。制限の窓は1時間であり、retry-after は
+# 最大でも約60分である。1回の待ちは窓＋余裕の65分、1回の配置
+# 呼び出しでの累計待ちは90分までとする。ジョブ timeout 350分に
+# 対し、最大月ジョブの生成（1,200件で約132分、2026-12-12 実測）
+# と合わせても収まる範囲であり、上限を超える場合は失敗させて
+# 台帳からの再開に委ねる。
+RATE_LIMIT_MAX_WAIT_SEC = 65 * 60
+RATE_LIMIT_MAX_TOTAL_WAIT_SEC = 90 * 60
+# 診断用成功マーカーは通常運用では配置しない（ジョブごとに
+# コミットを1件消費し、頻度予算を圧迫するため）。切り分けが
+# 必要な場合だけ、この環境変数で明示的に有効化する。
+SUCCESS_MARKER_ENV = "STATEMENTS_SUCCESS_MARKER"
 _TAR_RE = re.compile(
     r"raw/edinet/year=(\d{4})/month=(\d{2})/day=(\d{2})/zip/")
 
@@ -425,6 +454,95 @@ def _is_no_changes_error(exc):
     return any(marker in text for marker in _NO_CHANGES_MARKERS)
 
 
+def _http_status(exc):
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if status is None:
+        status = getattr(exc, "status_code", None)
+    return status
+
+
+# 429 本文の再試行案内。実文言は 2026-12-12 の失敗記録で確認した
+# "You can retry this action in 32 minutes." である。秒表記と
+# Retry-After ヘッダも取得できる形で拾う。
+_RETRY_AFTER_TEXT_RE = re.compile(
+    r"retry (?:this action )?in (\d+)\s*(minutes?|seconds?)",
+    re.IGNORECASE)
+
+
+def _retry_after_sec(exc):
+    """429 応答から再試行までの待ち秒数を取る。取れなければ None。"""
+    headers = getattr(getattr(exc, "response", None), "headers", None) or {}
+    raw = None
+    for key, value in headers.items():
+        if key.lower() == "retry-after":
+            raw = value
+            break
+    if raw is not None:
+        try:
+            return max(0.0, float(raw))
+        except (TypeError, ValueError):
+            pass
+    text = " ".join(
+        part for part in (str(exc), getattr(exc, "server_message", None))
+        if part)
+    match = _RETRY_AFTER_TEXT_RE.search(text)
+    if match:
+        amount = int(match.group(1))
+        return float(amount * 60 if match.group(2).lower().startswith("m")
+                     else amount)
+    return None
+
+
+def _with_commit_retry(what, fn):
+    """HF コミット作成を、429 の待ち合わせつきで再試行する。
+
+    通常の一時失敗（5xx・接続エラー）は既存の _with_retry と同じ
+    指数バックオフで扱う。429 は制限の窓が1時間であり短い
+    バックオフでは解けないため、応答の retry-after に基づいて
+    待ってから再試行する。待ちには上限を設け（1回65分・累計
+    90分）、超える場合は例外を伝播させて台帳からの再開に委ねる。
+    同時に待った並行ジョブが一斉に再試行して再び上限へ当たる
+    ことを避けるため、待ちへ最大180秒の揺らぎを加える。
+    hf_sync 側の共通経路は日次パイプラインと共有するため変えず、
+    待ち合わせは statements 側に閉じる。
+    """
+    delays = (5, 15, 30, 60, 120)
+    attempt = 0
+    waited_total = 0.0
+    while True:
+        try:
+            return fn()
+        except Exception as exc:
+            if _http_status(exc) == 429:
+                wait = _retry_after_sec(exc)
+                if wait is None:
+                    # 案内が取れない場合は窓の残りを推定できないため、
+                    # 既定として窓の半分を待つ。
+                    wait = 30 * 60.0
+                wait += random.uniform(0, 180)
+                if (wait > RATE_LIMIT_MAX_WAIT_SEC
+                        or waited_total + wait
+                        > RATE_LIMIT_MAX_TOTAL_WAIT_SEC):
+                    print(f"{what}: rate limit wait {wait:.0f}s exceeds "
+                          f"cap, giving up: {exc!r}", file=sys.stderr)
+                    raise
+                print(f"{what}: rate limited (429), waiting "
+                      f"{wait:.0f}s before retry: {exc!r}",
+                      file=sys.stderr)
+                time.sleep(wait)
+                waited_total += wait
+                continue
+            status = _http_status(exc)
+            retryable = (status is not None and status >= 500) or \
+                (status is None and isinstance(exc, OSError))
+            if attempt >= len(delays) or not retryable:
+                raise
+            print(f"{what}: retry {attempt + 1} after error: {exc!r}",
+                  file=sys.stderr)
+            time.sleep(delays[attempt])
+            attempt += 1
+
+
 def publish_files(files, message, api=None, min_interval_sec=0):
     """(配置先, ローカルパス) の列を HF へ1コミットで置く。
 
@@ -447,7 +565,7 @@ def publish_files(files, message, api=None, min_interval_sec=0):
                                      path_or_fileobj=local)
                   for path, local in files]
     try:
-        result = _with_retry(
+        result = _with_commit_retry(
             "statements commit",
             lambda: api.create_commit(
                 repo_id=V2_REPO, repo_type="dataset",
@@ -1404,7 +1522,7 @@ def _upload_single_file(local_path, path_in_repo, message, api=None):
     ジョブ失敗の切り分けで、どちらの経路が成立したかを見分けるため。
     """
     api = api or HfApi()
-    return _with_retry("upload_file", lambda: api.upload_file(
+    return _with_commit_retry("upload_file", lambda: api.upload_file(
         path_or_fileobj=local_path,
         path_in_repo=path_in_repo,
         repo_id=V2_REPO, repo_type="dataset",
@@ -1440,10 +1558,11 @@ def _publish_failure_record(args, local_path, api=None):
 def _publish_success_marker(args, api=None):
     """コマンド正常完了の診断マーカーを HF へ配置する。
 
-    run / aggregate ジョブが配置成立直後に exit 1 で失敗し続け、
-    原因が未特定である。main の正常完了時点でマーカーを置くことで、
-    マーカーが配置されてジョブが失敗すれば main 終了後 (シェル・
-    tee・インタプリタ終了処理) の問題、マーカーも失敗記録も無ければ
+    ジョブ失敗の切り分け用であり、通常運用では配置しない
+    （main が環境変数 SUCCESS_MARKER_ENV の明示時だけ呼ぶ）。
+    main の正常完了時点でマーカーを置くことで、マーカーが
+    配置されてジョブが失敗すれば main 終了後 (シェル・tee・
+    インタプリタ終了処理) の問題、マーカーも失敗記録も無ければ
     配置経路自体の問題、と切り分けられる。マーカー配置の失敗は
     ジョブを失敗させず、stderr へ記録するだけにする。
     """
@@ -1572,9 +1691,13 @@ def main(argv=None):
         if args.upload and local_path:
             _publish_failure_record(args, local_path)
         raise
-    if args.upload:
-        # 正常完了の診断マーカー。結果の印字より前に置き、ジョブが
-        # この後で失敗した場合に main 終了後の問題と切り分ける。
+    if args.upload and os.environ.get(SUCCESS_MARKER_ENV, "").lower() \
+            in ("1", "true", "yes"):
+        # 正常完了の診断マーカー。既定では配置しない（ジョブごとに
+        # コミットを1件消費し、頻度予算を圧迫するため）。切り分けが
+        # 必要な場合だけ環境変数で明示的に有効化する。結果の印字より
+        # 前に置き、ジョブがこの後で失敗した場合に main 終了後の
+        # 問題と切り分ける。
         _publish_success_marker(args)
     # 結果印字は失敗記録の対象にしない。コマンド自体は成功して
     # おり、印字の失敗（BrokenPipe 等）でジョブを落とさない。
