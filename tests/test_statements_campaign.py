@@ -592,7 +592,7 @@ class PublishIdempotencyTest(unittest.TestCase):
                 400, "No files have been modified since last commit"),
         ]
         stderr = io.StringIO()
-        with mock.patch.object(hf_sync.time, "sleep"), \
+        with mock.patch.object(campaign.time, "sleep"), \
                 redirect_stderr(stderr):
             result = self._publish(api)
         self.assertIsNone(result)
@@ -603,7 +603,7 @@ class PublishIdempotencyTest(unittest.TestCase):
         api = mock.Mock()
         api.create_commit.side_effect = self._http_error(
             400, "Invalid commit operation: path is not allowed")
-        with mock.patch.object(hf_sync.time, "sleep"):
+        with mock.patch.object(campaign.time, "sleep"):
             with self.assertRaises(HfHubHTTPError):
                 self._publish(api)
         self.assertEqual(api.create_commit.call_count, 1)
@@ -612,7 +612,7 @@ class PublishIdempotencyTest(unittest.TestCase):
         api = mock.Mock()
         api.create_commit.side_effect = self._http_error(
             500, "No files have been modified")
-        with mock.patch.object(hf_sync.time, "sleep"):
+        with mock.patch.object(campaign.time, "sleep"):
             with self.assertRaises(HfHubHTTPError):
                 self._publish(api)
 
@@ -738,14 +738,16 @@ class FailureRecordTest(unittest.TestCase):
         self.assertIn("could not be published", stderr.getvalue())
         self.assertIn("hf down", stderr.getvalue())
 
-    def test_success_marker_published_when_upload(self):
-        # 正常完了時は診断マーカーを upload_file 経路で配置する。
+    def test_success_marker_published_when_enabled(self):
+        # 診断マーカーは環境変数で明示した場合だけ配置する。
         fake_api = mock.Mock()
         stdout = io.StringIO()
         with mock.patch.object(campaign, "run_month",
                                return_value={"ok": True}), \
                 mock.patch.object(campaign, "HfApi",
                                   return_value=fake_api), \
+                mock.patch.dict(os.environ,
+                                {campaign.SUCCESS_MARKER_ENV: "true"}), \
                 mock.patch("sys.stdout", stdout), \
                 redirect_stderr(io.StringIO()):
             result = campaign.main(["run", "--month", "2026-11",
@@ -765,6 +767,24 @@ class FailureRecordTest(unittest.TestCase):
         self.assertIn("command: run", marker)
         self.assertIn("target: 2026-11", marker)
         self.assertIn("completed_at: ", marker)
+
+    def test_success_marker_not_published_by_default(self):
+        # 通常運用では upload 有効でもマーカーを配置しない。
+        # ジョブごとにコミットを1件消費し、頻度予算を圧迫するため。
+        fake_api = mock.Mock()
+        env = {k: v for k, v in os.environ.items()
+               if k != campaign.SUCCESS_MARKER_ENV}
+        with mock.patch.object(campaign, "run_month",
+                               return_value={"ok": True}), \
+                mock.patch.object(campaign, "HfApi",
+                                  return_value=fake_api), \
+                mock.patch.dict(os.environ, env, clear=True), \
+                redirect_stderr(io.StringIO()):
+            result = campaign.main(["run", "--month", "2026-11",
+                                    "--work-dir", self.work,
+                                    "--upload"])
+        self.assertEqual(result, 0)
+        fake_api.upload_file.assert_not_called()
 
     def test_success_marker_not_published_without_upload(self):
         fake_api = mock.Mock()
@@ -787,6 +807,8 @@ class FailureRecordTest(unittest.TestCase):
                                return_value={"ok": True}), \
                 mock.patch.object(campaign, "HfApi",
                                   return_value=fake_api), \
+                mock.patch.dict(os.environ,
+                                {campaign.SUCCESS_MARKER_ENV: "1"}), \
                 redirect_stderr(stderr):
             result = campaign.main(["aggregate", "--work-dir", self.work,
                                     "--upload"])
@@ -850,6 +872,125 @@ class WorkersPoolTest(RunMonthTestBase, unittest.TestCase):
         # zip_dir のローカル写しは消さない。
         self.assertTrue(os.path.exists(
             os.path.join(self.zip_dir, "OKDOC.zip")))
+
+
+class CommitRateLimitTest(unittest.TestCase):
+    """HF コミット作成レート制限（128件/時）への待ち合わせ。
+
+    段階1の全月 dispatch で93ジョブ中30件が 429 で失敗した。
+    publish 経路は応答の retry-after に基づいて待ってから
+    再試行し、待ち上限を超える場合は失敗させる。
+    """
+
+    def _rate_limited(self, message, headers=None):
+        return HfHubHTTPError(
+            message,
+            response=SimpleNamespace(
+                status_code=429, headers=headers or {}, request=None),
+            server_message=message)
+
+    def _publish(self, api):
+        return campaign.publish_files(
+            [("statements/doc/D1.json", __file__)], "msg", api=api)
+
+    def test_waits_retry_after_minutes_then_succeeds(self):
+        api = mock.Mock()
+        api.create_commit.side_effect = [
+            self._rate_limited(
+                "429 Too Many Requests. You have exceeded the rate "
+                "limit for repository commit creation (128 per hour). "
+                "You can retry this action in 32 minutes."),
+            "commit-result",
+        ]
+        stderr = io.StringIO()
+        with mock.patch.object(campaign.time, "sleep") as sleep, \
+                mock.patch.object(campaign.random, "uniform",
+                                  return_value=0), \
+                redirect_stderr(stderr):
+            result = self._publish(api)
+        self.assertEqual(result, "commit-result")
+        self.assertEqual(api.create_commit.call_count, 2)
+        sleep.assert_called_once_with(32 * 60.0)
+        self.assertIn("rate limited", stderr.getvalue())
+
+    def test_waits_retry_after_header_seconds(self):
+        api = mock.Mock()
+        api.upload_file.side_effect = [
+            self._rate_limited("429", headers={"Retry-After": "90"}),
+            "upload-result",
+        ]
+        with mock.patch.object(campaign.time, "sleep") as sleep, \
+                mock.patch.object(campaign.random, "uniform",
+                                  return_value=0), \
+                redirect_stderr(io.StringIO()):
+            result = campaign._upload_single_file(
+                __file__, "statements/failure/x.txt", "msg", api=api)
+        self.assertEqual(result, "upload-result")
+        sleep.assert_called_once_with(90.0)
+
+    def test_wait_beyond_cap_propagates_without_sleeping(self):
+        api = mock.Mock()
+        api.create_commit.side_effect = self._rate_limited(
+            "You can retry this action in 120 minutes.")
+        with mock.patch.object(campaign.time, "sleep") as sleep, \
+                mock.patch.object(campaign.random, "uniform",
+                                  return_value=0), \
+                redirect_stderr(io.StringIO()):
+            with self.assertRaises(HfHubHTTPError):
+                self._publish(api)
+        sleep.assert_not_called()
+        self.assertEqual(api.create_commit.call_count, 1)
+
+    def test_cumulative_wait_cap_propagates(self):
+        # 40分待ちを2回（累計80分）までは許容し、3回目で
+        # 累計上限90分を超えるため失敗させる。
+        api = mock.Mock()
+        api.create_commit.side_effect = [
+            self._rate_limited(
+                "You can retry this action in 40 minutes."),
+            self._rate_limited(
+                "You can retry this action in 40 minutes."),
+            self._rate_limited(
+                "You can retry this action in 40 minutes."),
+            "commit-result",
+        ]
+        with mock.patch.object(campaign.time, "sleep") as sleep, \
+                mock.patch.object(campaign.random, "uniform",
+                                  return_value=0), \
+                redirect_stderr(io.StringIO()):
+            with self.assertRaises(HfHubHTTPError):
+                self._publish(api)
+        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(api.create_commit.call_count, 3)
+
+    def test_missing_retry_after_waits_default(self):
+        api = mock.Mock()
+        api.create_commit.side_effect = [
+            self._rate_limited("429 Too Many Requests"),
+            "commit-result",
+        ]
+        with mock.patch.object(campaign.time, "sleep") as sleep, \
+                mock.patch.object(campaign.random, "uniform",
+                                  return_value=0), \
+                redirect_stderr(io.StringIO()):
+            result = self._publish(api)
+        self.assertEqual(result, "commit-result")
+        sleep.assert_called_once_with(30 * 60.0)
+
+    def test_workflow_parallelism_within_commit_budget(self):
+        # 並行8・間隔300秒がコミット予算100件/時の導出と一致する。
+        path = os.path.join(os.path.dirname(__file__), "..", ".github",
+                            "workflows", "statements_campaign.yml")
+        with open(path, encoding="utf-8") as fh:
+            workflow = fh.read()
+        self.assertIn("max-parallel: 8", workflow)
+        self.assertIn('default: "300"', workflow)
+        self.assertEqual(
+            campaign.DEFAULT_CHECKPOINT_MIN_INTERVAL_SEC, 300)
+        self.assertEqual(
+            campaign.DEFAULT_AGGREGATE_MIN_INTERVAL_SEC, 45)
+        # 小さいジョブの回転（約10分・1コミット）でも予算内。
+        self.assertLessEqual(8 * 6, campaign.COMMIT_BUDGET_PER_HOUR)
 
 
 if __name__ == "__main__":

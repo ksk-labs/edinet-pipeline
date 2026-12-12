@@ -9,8 +9,11 @@ name: statements_campaign
 #   HF へのコミットは checkpoint_docs 件ごとにまとめる。
 # - aggregate: 台帳と書類 JSON を突き合わせ、会社ファイルと索引を再構築する。
 # 同じ提出月の run は台帳ファイルを共有するため直列化し、異なる提出月は
-# 並行実行する。並行上限20は計画の仮置きであり、ksk-labs の同時実行上限は
-# 段階1の実 dispatch で測る。
+# 並行実行する。並行上限8は HF コミット予算（128件/時から日次分を
+# 差し引いた100件/時）からの導出である。小さい月ジョブは約10分で
+# 回転して1コミットを作るため、並行8では48件/時となり、バーストと
+# 日次分の揺れを吸収できる。導出の詳細は campaign.py の定数と
+# 作業記録第9節を参照。
 # 失敗時は stderr ログと work/statements/failure.txt（トレースバック、
 # 秘密は伏せ済み）を成果物へ残す。ジョブのログ本文を取得できない
 # 経路があるため、失敗の実物は成果物で受け取る。
@@ -57,10 +60,15 @@ on:
         type: string
         default: "500"
       checkpoint_min_interval_sec:
-        description: "HF コミット間隔の下限秒（最大20並行・約128件/時から570秒）"
+        description: "HF コミット間隔の下限秒（並行8・予算100件/時から300秒）"
         required: false
         type: string
-        default: "570"
+        default: "300"
+      success_marker:
+        description: "診断用成功マーカーを配置する（通常は無効。コミットを1件消費する）"
+        required: false
+        type: boolean
+        default: false
       include_partial:
         description: "aggregate に partial の書類も含める"
         required: false
@@ -95,6 +103,7 @@ jobs:
       - name: Build statements manifest
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          STATEMENTS_SUCCESS_MARKER: ${{ inputs.success_marker }}
         run: |
           set -euo pipefail
           mkdir -p work
@@ -122,7 +131,7 @@ jobs:
     timeout-minutes: 350
     strategy:
       fail-fast: false
-      max-parallel: 20
+      max-parallel: 8
       matrix:
         month: ${{ fromJSON(inputs.months_json) }}
     concurrency:
@@ -153,6 +162,7 @@ jobs:
           MAX_DOCS: ${{ inputs.max_docs }}
           CHECKPOINT_DOCS: ${{ inputs.checkpoint_docs }}
           CHECKPOINT_MIN_INTERVAL_SEC: ${{ inputs.checkpoint_min_interval_sec }}
+          STATEMENTS_SUCCESS_MARKER: ${{ inputs.success_marker }}
         run: |
           set -euo pipefail
           mkdir -p work
@@ -218,6 +228,7 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           INCLUDE_PARTIAL: ${{ inputs.include_partial }}
+          STATEMENTS_SUCCESS_MARKER: ${{ inputs.success_marker }}
         run: |
           set -euo pipefail
           mkdir -p work
