@@ -11,6 +11,9 @@ name: statements_campaign
 # 同じ提出月の run は台帳ファイルを共有するため直列化し、異なる提出月は
 # 並行実行する。並行上限20は計画の仮置きであり、ksk-labs の同時実行上限は
 # 段階1の実 dispatch で測る。
+# 失敗時は stderr ログと work/statements/failure.txt（トレースバック、
+# 秘密は伏せ済み）を成果物へ残す。ジョブのログ本文を取得できない
+# 経路があるため、失敗の実物は成果物で受け取る。
 
 on:
   workflow_dispatch:
@@ -98,7 +101,8 @@ jobs:
             --index work/index.parquet \
             --work-dir work/statements \
             --fetch-catalog \
-            --upload | tee work/statements-manifest-result.json
+            --upload 2> >(tee work/statements-manifest-stderr.log >&2) \
+            | tee work/statements-manifest-result.json
       - name: Upload manifest evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -106,6 +110,8 @@ jobs:
           name: statements-manifest
           path: |
             work/statements-manifest-result.json
+            work/statements-manifest-stderr.log
+            work/statements/failure.txt
             work/statements/out/statements/manifest-summary.json
           if-no-files-found: warn
 
@@ -177,6 +183,7 @@ jobs:
             args+=(--max-docs "$MAX_DOCS")
           fi
           python -m pipeline.statements.campaign "${args[@]}" \
+            2> >(tee "work/statements-stderr-${MONTH}.log" >&2) \
             | tee "work/statements-result-${MONTH}.json"
       - name: Upload ledger evidence
         if: always()
@@ -185,6 +192,8 @@ jobs:
           name: statements-ledger-${{ matrix.month }}
           path: |
             work/statements-result-${{ matrix.month }}.json
+            work/statements-stderr-${{ matrix.month }}.log
+            work/statements/failure.txt
             work/statements/out/statements/ledger/month=${{ matrix.month }}.jsonl
             work/statements/out/statements/ledger/month=${{ matrix.month }}.summary.json
           if-no-files-found: warn
@@ -214,6 +223,7 @@ jobs:
             args+=(--include-partial)
           fi
           python -m pipeline.statements.campaign "${args[@]}" \
+            2> >(tee work/statements-aggregate-stderr.log >&2) \
             | tee work/statements-aggregate-result.json
       - name: Upload aggregate evidence
         if: always()
@@ -222,5 +232,7 @@ jobs:
           name: statements-aggregate
           path: |
             work/statements-aggregate-result.json
+            work/statements-aggregate-stderr.log
+            work/statements/failure.txt
             work/statements/out/statements/index.json
           if-no-files-found: warn

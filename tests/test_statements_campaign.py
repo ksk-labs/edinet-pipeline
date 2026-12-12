@@ -630,6 +630,106 @@ class PublishIdempotencyTest(unittest.TestCase):
             ["statements/doc/D1.json"])
 
 
+class FailureRecordTest(unittest.TestCase):
+    """ジョブ失敗時にエラー本文が成果物へ残ること。秘密は伏せる。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.work = os.path.join(self.tmp, "statements")
+
+    def test_main_writes_failure_record_and_reraises(self):
+        secret = "hf_" + "A" * 34
+        error = RuntimeError(
+            f"boom token={secret} Authorization: Bearer {secret}")
+        with mock.patch.object(campaign, "run_month",
+                               side_effect=error), \
+                mock.patch.dict(os.environ, {"HF_TOKEN": secret}), \
+                redirect_stderr(io.StringIO()):
+            with self.assertRaises(RuntimeError):
+                campaign.main(["run", "--month", "2026-11",
+                               "--work-dir", self.work])
+        path = os.path.join(self.work, "failure.txt")
+        with open(path, encoding="utf-8") as fh:
+            record = fh.read()
+        self.assertIn("RuntimeError", record)
+        self.assertIn("boom", record)
+        self.assertIn("Traceback", record)
+        self.assertNotIn(secret, record)
+        self.assertIn("[redacted]", record)
+
+    def test_main_success_writes_no_failure_record(self):
+        with mock.patch.object(campaign, "run_month",
+                               return_value={"ok": True}):
+            result = campaign.main(["run", "--month", "2026-11",
+                                    "--work-dir", self.work])
+        self.assertEqual(result, 0)
+        self.assertFalse(
+            os.path.exists(os.path.join(self.work, "failure.txt")))
+
+    def test_workflow_keeps_failure_evidence_for_all_jobs(self):
+        path = os.path.join(os.path.dirname(__file__), "..", ".github",
+                            "workflows", "statements_campaign.yml")
+        with open(path, encoding="utf-8") as fh:
+            workflow = fh.read()
+        # manifest / run / aggregate の3ジョブすべてが対象。
+        self.assertEqual(
+            workflow.count("            work/statements/failure.txt"), 3)
+        self.assertEqual(workflow.count("-stderr"), 6)
+
+    def test_failure_record_published_to_hf_when_upload(self):
+        # 成果物が読めない経路でもエラー本文を確認できるよう、
+        # upload 有効時は失敗記録を HF へも配置する。
+        secret = "hf_" + "B" * 34
+        error = RuntimeError(f"boom token={secret}")
+        with mock.patch.object(campaign, "run_month",
+                               side_effect=error), \
+                mock.patch.object(campaign, "publish_files") as publish, \
+                mock.patch.dict(os.environ, {"HF_TOKEN": secret}), \
+                redirect_stderr(io.StringIO()):
+            with self.assertRaises(RuntimeError):
+                campaign.main(["run", "--month", "2026-11",
+                               "--work-dir", self.work, "--upload"])
+        publish.assert_called_once()
+        files, _message = publish.call_args.args
+        self.assertEqual(len(files), 1)
+        path_in_repo, local_path = files[0]
+        self.assertRegex(
+            path_in_repo,
+            r"^statements/failure/run-2026-11-\d{8}T\d{12}Z\.txt$")
+        self.assertEqual(local_path,
+                         os.path.join(self.work, "failure.txt"))
+        with open(local_path, encoding="utf-8") as fh:
+            record = fh.read()
+        self.assertIn("boom", record)
+        self.assertNotIn(secret, record)
+
+    def test_failure_record_not_published_without_upload(self):
+        with mock.patch.object(campaign, "run_month",
+                               side_effect=RuntimeError("boom")), \
+                mock.patch.object(campaign, "publish_files") as publish, \
+                redirect_stderr(io.StringIO()):
+            with self.assertRaises(RuntimeError):
+                campaign.main(["run", "--month", "2026-11",
+                               "--work-dir", self.work])
+        publish.assert_not_called()
+
+    def test_publish_failure_does_not_mask_original_error(self):
+        # 配置自体が失敗しても、元の例外がそのまま伝播する。
+        stderr = io.StringIO()
+        with mock.patch.object(campaign, "run_aggregate",
+                               side_effect=ValueError("original")), \
+                mock.patch.object(
+                    campaign, "publish_files",
+                    side_effect=ConnectionError("hf down")), \
+                redirect_stderr(stderr):
+            with self.assertRaises(ValueError):
+                campaign.main(["aggregate", "--work-dir", self.work,
+                               "--upload"])
+        self.assertIn("could not be published", stderr.getvalue())
+        self.assertIn("hf down", stderr.getvalue())
+
+
 class WorkersPoolTest(RunMonthTestBase, unittest.TestCase):
     def test_run_month_workers_two_and_cleanup(self):
         with mock.patch.object(campaign.generator, "build",
