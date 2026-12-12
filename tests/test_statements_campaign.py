@@ -16,11 +16,15 @@ import tarfile
 import tempfile
 import unittest
 import zipfile
+from contextlib import redirect_stderr
+from types import SimpleNamespace
 from unittest import mock
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+from huggingface_hub.errors import HfHubHTTPError
 
+from pipeline import hf_sync
 from pipeline.statements import campaign, generator, textblock
 from pipeline.statements.extractors.common import safe_extract_zip
 
@@ -562,6 +566,68 @@ class ReviewFixTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             campaign.main(["run", "--month", "2026-11",
                            "--checkpoint-docs", "0"])
+
+
+class PublishIdempotencyTest(unittest.TestCase):
+    """publish_files の冪等化。コミット成立後の接続切断に対する
+    再試行が「変更なし」で拒否されても、配置済みとして成功にし、
+    無関係な 400 は伝播させる。"""
+
+    def _http_error(self, status, message):
+        return HfHubHTTPError(
+            message,
+            response=SimpleNamespace(
+                status_code=status, headers={}, request=None),
+            server_message=message)
+
+    def _publish(self, api):
+        return campaign.publish_files(
+            [("statements/doc/D1.json", __file__)], "msg", api=api)
+
+    def test_no_changes_after_connection_error_is_success(self):
+        api = mock.Mock()
+        api.create_commit.side_effect = [
+            ConnectionError("connection reset by peer"),
+            self._http_error(
+                400, "No files have been modified since last commit"),
+        ]
+        stderr = io.StringIO()
+        with mock.patch.object(hf_sync.time, "sleep"), \
+                redirect_stderr(stderr):
+            result = self._publish(api)
+        self.assertIsNone(result)
+        self.assertEqual(api.create_commit.call_count, 2)
+        self.assertIn("already published", stderr.getvalue())
+
+    def test_other_400_propagates(self):
+        api = mock.Mock()
+        api.create_commit.side_effect = self._http_error(
+            400, "Invalid commit operation: path is not allowed")
+        with mock.patch.object(hf_sync.time, "sleep"):
+            with self.assertRaises(HfHubHTTPError):
+                self._publish(api)
+        self.assertEqual(api.create_commit.call_count, 1)
+
+    def test_no_changes_text_with_5xx_propagates(self):
+        api = mock.Mock()
+        api.create_commit.side_effect = self._http_error(
+            500, "No files have been modified")
+        with mock.patch.object(hf_sync.time, "sleep"):
+            with self.assertRaises(HfHubHTTPError):
+                self._publish(api)
+
+    def test_normal_success_is_unchanged(self):
+        api = mock.Mock()
+        api.create_commit.return_value = "commit-result"
+        result = self._publish(api)
+        self.assertEqual(result, "commit-result")
+        self.assertEqual(api.create_commit.call_count, 1)
+        kwargs = api.create_commit.call_args.kwargs
+        self.assertEqual(kwargs["repo_id"], campaign.V2_REPO)
+        self.assertEqual(kwargs["commit_message"], "msg")
+        self.assertEqual(
+            [op.path_in_repo for op in kwargs["operations"]],
+            ["statements/doc/D1.json"])
 
 
 class WorkersPoolTest(RunMonthTestBase, unittest.TestCase):
