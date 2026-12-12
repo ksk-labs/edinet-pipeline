@@ -38,7 +38,7 @@ from datetime import date, datetime, timezone
 import pyarrow.parquet as pq
 from huggingface_hub import CommitOperationAdd, HfApi, hf_hub_download, \
     snapshot_download
-from huggingface_hub.errors import EntryNotFoundError
+from huggingface_hub.errors import EntryNotFoundError, HfHubHTTPError
 
 from ..hf_sync import _with_retry
 from ..ledger import JsonlLedger
@@ -391,6 +391,37 @@ def _download_or_none(repo_id, filename, local_dir, revision=None):
 
 _LAST_PUBLISH_AT = None
 
+# HF が「変更なし」のコミットを拒否するときの本文の目印。実文言は
+# ログ経路の制約で未確認のため、想定しうる言い回しを列挙する。
+_NO_CHANGES_MARKERS = (
+    "no files have been modified",
+    "no changes",
+    "not modified",
+    "no modifications",
+    "nothing to commit",
+)
+
+
+def _is_no_changes_error(exc):
+    """HF の「変更なし」拒否かどうかを、状態コードと本文の両方で判定する。
+
+    create_commit がサーバー側で成立した後に接続が切れると、再試行は
+    同一内容のコミットになり、HF は変更なしとして 400 系で拒否する。
+    配置自体は済んでいるため成功として扱うが、無関係な 400 を
+    握りつぶさないよう、本文に変更なしの目印がある場合に限る。
+    """
+    if not isinstance(exc, HfHubHTTPError):
+        return False
+    status = getattr(getattr(exc, "response", None), "status_code", None)
+    if status is None:
+        status = getattr(exc, "status_code", None)
+    if status is None or not 400 <= status < 500:
+        return False
+    text = " ".join(
+        part for part in (str(exc), getattr(exc, "server_message", None))
+        if part).lower()
+    return any(marker in text for marker in _NO_CHANGES_MARKERS)
+
 
 def publish_files(files, message, api=None, min_interval_sec=0):
     """(配置先, ローカルパス) の列を HF へ1コミットで置く。
@@ -398,6 +429,9 @@ def publish_files(files, message, api=None, min_interval_sec=0):
     min_interval_sec は同一プロセス内のコミット間隔の下限。HF の
     コミット作成レート制限（約128件/時）に対する時間基準の歯止めで、
     生成が速い場合でも頻度が上限を超えないようにする。
+
+    配置は冪等に扱う。コミット成立後の接続切断に対する再試行が
+    「変更なし」で拒否された場合は、配置済みとして成功を返す。
     """
     global _LAST_PUBLISH_AT
     if not files:
@@ -410,11 +444,18 @@ def publish_files(files, message, api=None, min_interval_sec=0):
     operations = [CommitOperationAdd(path_in_repo=path,
                                      path_or_fileobj=local)
                   for path, local in files]
-    result = _with_retry(
-        "statements commit",
-        lambda: api.create_commit(
-            repo_id=V2_REPO, repo_type="dataset", operations=operations,
-            commit_message=message))
+    try:
+        result = _with_retry(
+            "statements commit",
+            lambda: api.create_commit(
+                repo_id=V2_REPO, repo_type="dataset",
+                operations=operations, commit_message=message))
+    except HfHubHTTPError as exc:
+        if not _is_no_changes_error(exc):
+            raise
+        print(f"statements commit: already published, no changes: {exc!r}",
+              file=sys.stderr)
+        result = None
     _LAST_PUBLISH_AT = time.monotonic()
     return result
 
