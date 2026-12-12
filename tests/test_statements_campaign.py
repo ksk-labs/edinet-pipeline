@@ -795,6 +795,43 @@ class FailureRecordTest(unittest.TestCase):
                       stderr.getvalue())
         self.assertIn("hf down", stderr.getvalue())
 
+    def test_broken_pipe_on_result_print_still_returns_zero(self):
+        # tee の出力先が無くてパイプの読み手が消えた場合、結果の
+        # 印字で BrokenPipeError になっても、コマンド自体が成功
+        # していれば終了コードは 0 のままにする。
+        class BrokenStdout:
+            def write(self, _text):
+                raise BrokenPipeError("pipe closed")
+
+            def flush(self):
+                raise BrokenPipeError("pipe closed")
+
+            def fileno(self):
+                raise OSError("no fd")
+
+        stderr = io.StringIO()
+        with mock.patch.object(campaign, "run_month",
+                               return_value={"ok": True}), \
+                mock.patch("sys.stdout", BrokenStdout()), \
+                redirect_stderr(stderr):
+            result = campaign.main(["run", "--month", "2026-11",
+                                    "--work-dir", self.work])
+        self.assertEqual(result, 0)
+        self.assertIn("result could not be printed", stderr.getvalue())
+        self.assertFalse(
+            os.path.exists(os.path.join(self.work, "failure.txt")))
+
+    def test_workflow_creates_work_dir_before_tee(self):
+        # tee の出力先 work/ が無いと tee が起動直後に失敗し、
+        # 結果印字の BrokenPipeError でジョブが落ちる。3ジョブ
+        # すべての tee ステップで先に作ること。manifest の索引
+        # 取得ステップ分と合わせて4か所。
+        path = os.path.join(os.path.dirname(__file__), "..", ".github",
+                            "workflows", "statements_campaign.yml")
+        with open(path, encoding="utf-8") as fh:
+            workflow = fh.read()
+        self.assertEqual(workflow.count("mkdir -p work"), 4)
+
 
 class WorkersPoolTest(RunMonthTestBase, unittest.TestCase):
     def test_run_month_workers_two_and_cleanup(self):

@@ -1469,6 +1469,33 @@ def _publish_success_marker(args, api=None):
               file=sys.stderr)
 
 
+def _print_result(result):
+    """結果 JSON を stdout へ印字する。印字の失敗で落とさない。
+
+    コマンド自体が成功していれば、結果の印字は証跡にすぎない。
+    tee の出力先が無くてパイプの読み手が消えた場合などに
+    BrokenPipeError で exit 1 になると、配置まで済んだジョブが
+    失敗として扱われてしまう。印字失敗は stderr へ記録するだけに
+    留め、終了コードには影響させない。stderr 側も読み手が消えて
+    いる場合があるため、その記録の失敗も握りつぶす。終了時の
+    フラッシュで再びエラーにならないよう、stdout は /dev/null へ
+    向け直す。
+    """
+    try:
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+    except BrokenPipeError as exc:
+        try:
+            print(f"result could not be printed: {exc!r}",
+                  file=sys.stderr)
+        except Exception:  # noqa: BLE001 stderr の読み手も消えている
+            pass
+        try:
+            devnull = os.open(os.devnull, os.O_WRONLY)
+            os.dup2(devnull, sys.stdout.fileno())
+        except Exception:  # noqa: BLE001 向け直し失敗も終了を妨げない
+            pass
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="財務諸表 JSON 生成キャンペーン")
@@ -1549,7 +1576,9 @@ def main(argv=None):
         # 正常完了の診断マーカー。結果の印字より前に置き、ジョブが
         # この後で失敗した場合に main 終了後の問題と切り分ける。
         _publish_success_marker(args)
-    print(json.dumps(result, ensure_ascii=False, indent=2))
+    # 結果印字は失敗記録の対象にしない。コマンド自体は成功して
+    # おり、印字の失敗（BrokenPipe 等）でジョブを落とさない。
+    _print_result(result)
     return 0
 
 
