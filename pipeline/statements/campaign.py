@@ -58,6 +58,7 @@ SUMMARY_PATH = "statements/ledger/month={month}.summary.json"
 COMPANY_PATH = "statements/company/{key}.json"
 INDEX_PATH = "statements/index.json"
 FAILURE_PATH = "statements/failure/{name}"
+DIAG_PATH = "statements/diag/{name}"
 
 TARGET_DOC_TYPES = ("120", "130")
 DONE_STATUSES = ("ok", "skipped")
@@ -1391,24 +1392,80 @@ def _write_failure_record(work_dir, exc):
         return None
 
 
-def _publish_failure_record(args, local_path):
+def _command_target(args):
+    return args.month if args.command == "run" else "all"
+
+
+def _upload_single_file(local_path, path_in_repo, message, api=None):
+    """単一ファイルを HF へ配置する (upload_file 経路)。
+
+    日次パイプライン (hf_sync.push_ledger) で実績のある経路であり、
+    診断記録の配置は create_commit を使う publish_files とは分ける。
+    ジョブ失敗の切り分けで、どちらの経路が成立したかを見分けるため。
+    """
+    api = api or HfApi()
+    return _with_retry("upload_file", lambda: api.upload_file(
+        path_or_fileobj=local_path,
+        path_in_repo=path_in_repo,
+        repo_id=V2_REPO, repo_type="dataset",
+        commit_message=message))
+
+
+def _publish_failure_record(args, local_path, api=None):
     """失敗記録を HF へ配置する。配置の失敗は元の例外を隠さない。
 
     成果物（artifact）は取得経路の制約で読めない場合があるため、
     確実に読める HF の statements/failure/ へも置く。ファイル名は
     コマンド・対象・日時で一意にし、並行ジョブどうしで衝突しない。
+    配置は publish_files (create_commit) ではなく upload_file 経路を
+    使う。run / aggregate が配置成立直後に失敗し続け、create_commit
+    経由の失敗記録が一度も配置されなかったため、経路を分けて
+    切り分けられる形にする。
     """
-    target = args.month if args.command == "run" else "all"
+    target = _command_target(args)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     name = f"{args.command}-{target}-{stamp}.txt"
     try:
-        publish_files(
-            [(FAILURE_PATH.format(name=name), local_path)],
-            f"statements: failure record {args.command} {target}")
+        _upload_single_file(
+            local_path, FAILURE_PATH.format(name=name),
+            f"statements: failure record {args.command} {target}",
+            api=api)
         print(f"failure record published: "
               f"{FAILURE_PATH.format(name=name)}", file=sys.stderr)
     except Exception as publish_exc:  # noqa: BLE001 元の例外を隠さない
         print(f"failure record could not be published: {publish_exc!r}",
+              file=sys.stderr)
+
+
+def _publish_success_marker(args, api=None):
+    """コマンド正常完了の診断マーカーを HF へ配置する。
+
+    run / aggregate ジョブが配置成立直後に exit 1 で失敗し続け、
+    原因が未特定である。main の正常完了時点でマーカーを置くことで、
+    マーカーが配置されてジョブが失敗すれば main 終了後 (シェル・
+    tee・インタプリタ終了処理) の問題、マーカーも失敗記録も無ければ
+    配置経路自体の問題、と切り分けられる。マーカー配置の失敗は
+    ジョブを失敗させず、stderr へ記録するだけにする。
+    """
+    target = _command_target(args)
+    completed_at = datetime.now(timezone.utc)
+    stamp = completed_at.strftime("%Y%m%dT%H%M%S%fZ")
+    name = f"{args.command}-{target}-{stamp}.txt"
+    try:
+        os.makedirs(args.work_dir, exist_ok=True)
+        local_path = os.path.join(args.work_dir, "success-marker.txt")
+        with open(local_path, "w", encoding="utf-8") as fh:
+            fh.write(f"command: {args.command}\n"
+                     f"target: {target}\n"
+                     f"completed_at: {completed_at.isoformat()}\n")
+        _upload_single_file(
+            local_path, DIAG_PATH.format(name=name),
+            f"statements: success marker {args.command} {target}",
+            api=api)
+        print(f"success marker published: "
+              f"{DIAG_PATH.format(name=name)}", file=sys.stderr)
+    except Exception as marker_exc:  # noqa: BLE001 成功を妨げない
+        print(f"success marker could not be published: {marker_exc!r}",
               file=sys.stderr)
 
 
@@ -1488,6 +1545,10 @@ def main(argv=None):
         if args.upload and local_path:
             _publish_failure_record(args, local_path)
         raise
+    if args.upload:
+        # 正常完了の診断マーカー。結果の印字より前に置き、ジョブが
+        # この後で失敗した場合に main 終了後の問題と切り分ける。
+        _publish_success_marker(args)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
