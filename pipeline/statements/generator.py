@@ -1,0 +1,1731 @@
+"""工程3 財務諸表 JSON 生成器（書類単位）。
+
+全社・全年度生成キャンペーンの生成器本体。入力の取得、台帳、配置は
+pipeline.statements.campaign が担い、本モジュールは書類 zip と Silver 行と
+書類メタから財務諸表 JSON を組み立てる。
+
+手順:
+1. 対象書類の zip を arelle (pre_tree_all.py / pre_tree_se.py) で読み、
+   財務諸表ロール (BS/PL/CI/CF/SE、連結/個別) のツリー (順序・深さ・要素・
+   日本語ラベル・抽象) を得る。対象ロールは日本基準 (jppfs) と IFRS
+   (jpigp) の両方。ラベルは各書類自身の DTS から取る (辞書は使わない)。
+   CI（包括利益計算書）は連結のみに存在し、BS/PL/CF と同じ手順で
+   ツリー抽出して値を結合する。
+   SE は資本内訳の軸 (ComponentsOfEquityAxis / ComponentsOfEquityIFRSAxis)
+   配下の内訳項目を列（コンポーネント）とし、変動項目の LineItems 配下を
+   行とする。
+2. 値を Silver から結合する。結合キーは要素名+期間+次元で、
+   連結は dimension=''、個別は '<接頭辞>_cor:NonConsolidatedMember'。
+   SE では次元に資本の構成要素メンバーが付くため、Silver の dimension
+   をメンバー集合に正規化して照合する（';' 結合の順序は不同）。
+   SE の合計列（jppfs の NetAssetsMember、jpigp の EquityIFRSMember）は、
+   軸の既定メンバーとして dimension なし（連結）／NonConsolidatedMember
+   のみ（個別）の事実で表されるものとして扱う（明示の次元があれば
+   そちらを優先）。
+3. 書類メタは呼び出し側が catalog 形式で渡す。
+4. 原典 PDF の URL は HF v2 の raw/edinet/<提出日>/pdf/<doc_id>.pdf とし、
+   tree API で実在を確認できた場合のみ付ける。
+5. CF の残高系（instant の事実）は、期末残高は期間の終了日、期首残高は
+   期間の開始日の前日（前期末日）の instant で引く（終了日しか引かない
+   フォールバックが期首残高に期末の値を入れる誤りの修正）。
+6. 注記（財務諸表の内訳注記）: jpcrp の注記ロールのうち本体表に対応する
+   5種（BS/PL/CF/SE/CI の「〜関係」ロール）と、IFRS の連結注記である
+   jpigp のトピック別注記ロール（rol_Notes{トピック}
+   ConsolidatedFinancialStatementsIFRS。有形固定資産・棚卸資産・のれん
+   及び無形資産は BS 側、販売費及び一般管理費・金融収益及び金融費用等は
+   PL 側へ、トピック→対応表の対応表で付ける）を pre_tree_notes.py で
+   抽出し、節単位に数値項目行の値を結合して、対応する表の notes に
+   付ける。jpcrp 側の節は TextBlock 見出し、jpigp 側は節見出しの
+   TextBlock が無くロール自体が節であり、節見出しはロールの見出し要素
+   （「注記事項－有形固定資産」等）を使う。対応表に無いトピックや
+   対象パターンに合わない jpigp 注記ロールは、無音で欠けさせず
+   NOTES_ROLE_UNSUPPORTED:<ロール名> の理由コードつき partial として
+   記録する。節の見出し（TextBlock 要素とその日本語ラベル）が有報自身の
+   示す注記の対象であり、親子関係はこの見出しで保持する（表示リンク
+   ベースからは、本体項目との機械的な親子関係はこれ以上は取れない）。
+   値の結合は本体表の期間・次元を使い、残高系は本体 CF と同じ instant
+   の引き方をする。数値項目行を持たない節（本文テキストだけの注記）は
+   構造化の対象外であり、注記の本文テキストそのものはテキスト層の範囲
+   として取り込まない。セグメント情報・会計方針等の注記ロールと、
+   有報の他セクション（株式・役員・従業員等）は財務諸表の内訳注記では
+   ないため対象外（jpigp のセグメント情報は下記7の経路で扱う）。
+7. セグメント情報: jpcrp のセグメント情報注記ロール
+   (rol_NotesSegmentInformationEtc{Consolidated}FinancialStatements-NN) と
+   IFRS の jpigp のセグメント情報注記ロール
+   (rol_NotesSegmentInformation{Consolidated}FinancialStatementsIFRS-NN。
+   軸・メンバーは jpcrp 共通で指標行が jpigp 要素になる)
+   のうち、OperatingSegmentsAxis を持つ表（-02 セグメント表本体、
+   -04 減損、-06 のれん等）を pre_tree_segments.py で抽出し、
+   軸のメンバー階層（連結財務諸表計上額＞合計＞報告セグメント＞
+   各報告セグメント、その他、調整額）を列、LineItems の指標行を行
+   として、書類単位に segments へ格納する。セグメント名は提出者
+   拡張メンバーの日本語ラベル（有報どおり）。年度でセグメント構成が
+   変わる前提で、構成は書類ごとに保持し会社単位では固定しない。
+   連結財務諸表計上額の列は軸の既定（次元なし／個別のみ）の事実で
+   表される。単一セグメントの会社は表を作らず single_segment に
+   記録する。恒等式（内部列の値＝子列の合計。合計＋調整額＝計上額
+   を含む）は表示単位の丸め許容幅 0.5×単位×(構成件数+1) で検算し、
+   結果を segment_verification に記録する。セグメント数値はタグ付け
+   済み事実そのものであるため、検算の不一致（調整額列がタグ付け
+   されていない様式等）は数値を差し止める理由にはせず、記録に残す。
+   セグメント軸を持つ他セクションの事実（従業員数・設備投資の
+   セグメント別内訳）はセグメント注記ではないため対象外。
+   調整額列がタグ付けされておらず、合計と計上額の差が恒等式で
+   説明できない書類については、セグメント注記内の差異調整表
+   （DescriptionOfNatureAndAmountsOfDifferences...TextBlock）を
+   決定的規則で解析し、指標ごとの調整内訳を取り込む。単位宣言が
+   表の直前の段落や単位だけの別表に置かれる様式では、文書順に
+   直近の単位宣言を継承する。指標名と行ラベルの対応では
+   「営業利益又は営業損失」等の損益両建て表記を正規化する。検証は
+   報告セグメント計・連結計上額の表示値がタグ付け済みセグメント表の
+   値と表示単位の範囲で一致すること（アンカー照合）と、
+   セグメント計＋調整内訳の合計＝連結計上額の恒等式
+   （許容幅 0.5×単位×(構成件数+1)）の両方を通す。通らない指標は
+   取り込まず理由コードつきで記録し、数値は出さない。調整額列が
+   タグ付けされている書類では解析を行わない（二重計上の防止）。
+   取り込んだ調整内訳は source: segment_reconciliation_textblock
+   として出所を区別して記録する。
+
+部分生成の扱い（無音の部分生成の禁止）:
+- 生成後、書類の DTS に存在する諸表ロール（期待される表）と生成された
+  statements を突き合わせ、欠けた表がある書類は status=partial として
+  理由コードつきで台帳 (generation-ledger.jsonl) に記録する。
+- 連結諸表がテキストブロックでしか提出されていない書類（米国基準、
+  旧様式 IFRS）は、textblock.py でテキストブロック解析を試行する。
+  検証（貸借一致・全小計のスタック検算・要約数値との照合・金額セルの
+  厳格文法）を通った種別は source: textblock として出力する。通らな
+  かった種別は TEXTBLOCK_VERIFY_FAILED:<種別>/consolidated:<検証名>
+  （構造が決定的に特定できない場合は TEXTBLOCK_LAYOUT_UNSUPPORTED）
+  の理由コードで partial として記録し、不合格の数値は出さない。
+  テキストブロック要素自体が特定できない場合は従来どおり
+  textblock_parse_pending:<種別>/consolidated で記録する。
+- 書類単位の例外は隔離し、その書類を status=failed + 理由コードで
+  台帳に残して残りの書類の生成を続ける。
+- ファンド書類（府令030）: 諸表ロール・要素は企業分と同じ jppfs
+  名前空間にあり、提出者拡張要素の接頭辞は fund_code（Gコード）。
+  投資法人の投資主資本等変動計算書は SE と同じ手順で取り込む。
+  複数インスタンス書類（ファミリーファンド等で複数の諸表セットを
+  含む書類）は、実測では主インスタンスが本文のみで諸表を持たず、
+  挿入インスタンスが各ファンドの諸表を持つ形だった。Silver は全
+  セットの事実を同じ doc_id・要素・期間・次元で混在させ、値の帰属を
+  区別できないため、複数インスタンス書類ではインスタンスごとに
+  ツリーと事実を抽出し、インスタンス自身の事実で値を結合して
+  instance の区別つきで取り込む。取り込めないセットがある場合は
+  MULTI_INSTANCE_NOT_INCORPORATED の理由コードつき partial とする。
+  単一インスタンス書類で同一キーに異なる値がある場合は競合として
+  検出し、そのキーの値は結合せず（行順依存の選択をしない）
+  SILVER_VALUE_CONFLICT の理由コードを付ける。
+
+使い方: python -m pipeline.statements.generator --workspace DIR \
+  --silver SILVER.parquet --catalog CATALOG.jsonl doc_id ...
+対象書類の zip は <workspace>/zips/<doc_id>.zip に置く。arelle 抽出は
+同じ Python 環境で subprocess 実行する（arelle-release が必要）。
+"""
+import hashlib
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import time
+import traceback
+import urllib.request
+import zipfile
+from datetime import date, datetime, timedelta, timezone
+
+try:
+    from . import textblock as textblock_parse
+except ImportError:  # スクリプトとして直接実行された場合
+    import textblock as textblock_parse
+
+GENERATOR_VERSION = "statements-generator-2"
+HF_DATASET = "Yoshi-Dai/financial-lakehouse-v2"
+_PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
+EXTRACTOR_DIR = os.path.join(_PACKAGE_DIR, "extractors")
+BASE = os.getcwd()
+ARELLE_PY = sys.executable
+WEBCACHE = os.path.join(BASE, "webcache")
+_PDF_INDEX = None
+
+
+def configure(workspace, webcache=None, python_executable=None,
+              pdf_index=None):
+    """書類ごとの作業場所と arelle の実行環境を設定する。
+
+    workspace/zips/<doc_id>.zip を入力とし、抽出結果のキャッシュを
+    workspace/work/ に置く。並行実行では書類ごとに workspace を分ける。
+    pdf_index は {"YYYY/MM/DD": {"<doc_id>.pdf", ...}} 形式で渡すと、
+    PDF 実在確認のネットワーク取得を行わない。None の場合は提出日ごとに
+    HF tree API で確認する。
+    """
+    global BASE, ARELLE_PY, WEBCACHE, _PDF_INDEX
+    BASE = os.path.abspath(workspace)
+    WEBCACHE = os.path.abspath(webcache) if webcache else os.path.join(
+        BASE, "webcache")
+    ARELLE_PY = python_executable or sys.executable
+    _PDF_INDEX = pdf_index
+    os.makedirs(os.path.join(BASE, "zips"), exist_ok=True)
+    os.makedirs(os.path.join(BASE, "work"), exist_ok=True)
+    os.makedirs(WEBCACHE, exist_ok=True)
+    return BASE
+NONCONS_DIM = "jppfs_cor:NonConsolidatedMember"
+# 諸表ロールの属するタクソノミ群（注記ロール等の jpcrp は対象外）
+ROLE_FAMILIES = ("/role/jppfs/", "/role/jpigp/")
+# 個別（非連結）の次元メンバーはタクソノミ群ごとに接頭辞が違う
+NONCONS_BY_FAMILY = {
+    "jppfs": "jppfs_cor:NonConsolidatedMember",
+    "jpigp": "jpigp_cor:NonConsolidatedMember",
+}
+NONCONS_ALL = frozenset(NONCONS_BY_FAMILY.values())
+# SE の合計列は軸の既定メンバー（次元なしの事実）で表される
+SE_DEFAULT_MEMBERS = {"jppfs_cor:NetAssetsMember", "jpigp_cor:EquityIFRSMember"}
+# SE ツリーの目印要素（日本基準 / IFRS）
+SE_AXIS_LOCALS = {"ComponentsOfEquityAxis", "ComponentsOfEquityIFRSAxis"}
+SE_ITEMS_LOCALS = {"StatementOfChangesInEquityLineItems",
+                   "StatementOfChangesInEquityIFRSLineItems",
+                   # 投資法人（ファンド）の投資主資本等変動計算書
+                   "StatementOfUnitholdersEquityLineItems",
+                   # 社員資本等変動計算書（082000 等）
+                   "StatementOfMembersEquityLineItems"}
+
+
+def _load_json(path):
+    with open(path, encoding="utf-8") as fh:
+        return json.load(fh)
+
+
+def role_family(uri):
+    return "jpigp" if "/jpigp/" in uri else "jppfs"
+
+
+def is_consolidated_role(uri):
+    """諸表ロールの連結／個別を判定する。
+
+    連結ロールは名前に Consolidated を含む（rol_Consolidated〜、
+    四半期の rol_QuarterlyConsolidatedStatementOfCashFlows-direct 等。
+    直接法 CF の連結ロールも同じ形）。個別ロールは Consolidated を
+    含まない（rol_StatementOfCashFlows-direct 等）。「rol_Consolidated」
+    の部分一致では四半期連結を取りこぼすため、ロール名全体で見る。
+    """
+    return "Consolidated" in uri.rsplit("/", 1)[-1]
+
+
+def silver_element(ns, local):
+    if "/jppfs/" in ns:
+        return f"jppfs_cor:{local}"
+    if "/jpigp/" in ns:
+        return f"jpigp_cor:{local}"
+    if "/jpcrp/" in ns:
+        return f"jpcrp_cor:{local}"
+    if "/jpdei/" in ns:
+        return f"jpdei_cor:{local}"
+    # 提出者拡張名前空間: 企業分は Eコード、ファンド分は fund_code
+    # （Gコード）。Silver はどちらもコード接頭辞で格納する（実測）。
+    # 例: .../jpcrp030000/asr/E01031-000/...（企業）
+    #     .../jpsps090000/asr/001/G15054-000/...（ファンド）
+    #     .../jpsps060900/drs/001/G09416-000/...（様式により drs）
+    m = re.search(r"/(?:asr|drs)/(?:\d+/)?([EG]\d+-\d+)/", ns)
+    if m:
+        return f"{m.group(1)}:{local}"
+    return local
+
+
+def silver_member(ns, local):
+    """Silver の dimension 文字列に現れるメンバー表記に寄せる。
+
+    標準メンバーは jpcrp_cor:ReportableSegmentsMember の形、提出者拡張
+    メンバーは jpcrp030000-asr_E01031-000:ChinaReportableSegmentsMember
+    の形で Silver に入っている（実測。pre_tree_segments.py と同一規則）。
+    ファンド分の拡張メンバーは標本に無く未実測のため、同じ形
+    （<様式>-asr_<Gコード>:<メンバー>）へ一般化する。
+    """
+    m = re.search(r"/(jp[a-z]+\d*)/(asr|drs)/.*?/([EG]\d+-\d+)/", ns)
+    if m:
+        return f"{m.group(1)}-{m.group(2)}_{m.group(3)}:{local}"
+    return silver_element(ns, local)
+
+
+def is_scaffold(local):
+    return (
+        local.endswith("Heading")
+        or local.endswith("Table")
+        or local.endswith("Axis")
+        or local.endswith("Member")
+        or local.endswith("LineItems")
+    )
+
+
+def dim_members(dim_str):
+    """Silver の dimension 文字列をメンバー集合に正規化する。
+
+    Silver の dimension はメンバーを ';' で結合した文字列で、結合順序は
+    一定しない（例: 'A;B' と 'B;A' が同じ事実を指すことがある）。集合化して
+    順序不同で照合する。'' は空集合。
+    """
+    if not dim_str:
+        return frozenset()
+    return frozenset(m.strip() for m in dim_str.split(";") if m.strip())
+
+
+def split_se_tree(rows_raw):
+    """SE ツリーの平坦な行列を、列（内訳項目）と行（変動項目）に分ける。
+
+    ツリーは StatementOfChangesInEquityTable の配下に
+    ComponentsOfEquityAxis（列）と StatementOfChangesInEquityLineItems
+    （行）を持つ。目印の行が見つからない場合は (None, None) を返す。
+    戻り値: (components, line_items)
+    components は {member, label_ja, depth} の列で、深さは軸からの相対値。
+    line_items は行の生データ（ツリー順そのまま）。
+    """
+    axis_idx = None
+    items_idx = None
+    for i, r in enumerate(rows_raw):
+        if r["local"] in SE_AXIS_LOCALS:
+            axis_idx = i
+        elif r["local"] in SE_ITEMS_LOCALS:
+            items_idx = i
+    if axis_idx is None or items_idx is None:
+        return None, None
+    axis_depth = rows_raw[axis_idx]["depth"]
+    components = []
+    for r in rows_raw[axis_idx + 1:]:
+        if r["depth"] <= axis_depth:
+            break
+        components.append({
+            "member": silver_element(r["ns"], r["local"]),
+            "label_ja": r["label_ja"],
+            "depth": r["depth"] - axis_depth,
+        })
+    items_depth = rows_raw[items_idx]["depth"]
+    line_items = []
+    for r in rows_raw[items_idx + 1:]:
+        if r["depth"] <= items_depth:
+            break
+        line_items.append(r)
+    return components, line_items
+
+
+def load_catalog(path):
+    byid = {}
+    for line in open(path, encoding="utf-8"):
+        r = json.loads(line)
+        prev = byid.get(r["docID"])
+        if prev is None or (prev.get("source") != "edinet_api" and r.get("source") == "edinet_api"):
+            byid[r["docID"]] = r
+    return byid
+
+
+_pdf_cache = {}
+
+
+def pdf_url_for(doc_id, submit_at):
+    """提出日の pdf/ 一覧に実在すれば resolve URL を返す。"""
+    if not submit_at:
+        return None
+    date = submit_at[:10].replace("-", "/")
+    if _PDF_INDEX is not None:
+        if f"{doc_id}.pdf" in _PDF_INDEX.get(date, set()):
+            return (f"https://huggingface.co/datasets/{HF_DATASET}"
+                    f"/resolve/main/raw/edinet/{date}/pdf/{doc_id}.pdf")
+        return None
+    if date not in _pdf_cache:
+        url = f"https://huggingface.co/api/datasets/{HF_DATASET}/tree/main/raw/edinet/{date}/pdf"
+        try:
+            with urllib.request.urlopen(url) as fh:
+                _pdf_cache[date] = {x["path"].split("/")[-1] for x in json.load(fh)}
+        except Exception:
+            _pdf_cache[date] = set()
+    if f"{doc_id}.pdf" in _pdf_cache[date]:
+        return f"https://huggingface.co/datasets/{HF_DATASET}/resolve/main/raw/edinet/{date}/pdf/{doc_id}.pdf"
+    return None
+
+
+def zip_instances(doc_id):
+    """zip 内 PublicDoc のインスタンス一覧を manifest の順で返す。
+
+    戻り値: [{"id": ..., "filename": ...}, ...]。先頭が主セット。
+    複数インスタンス書類（ファミリーファンド等）では、主セット以外の
+    諸表セットが FinancialInformationOfFundHeading 配下に挿入される。
+    manifest が無い場合は PublicDoc の .xbrl ファイル一覧で代替する。
+    zip 自体が無い場合は空リスト。
+    """
+    zip_path = os.path.join(BASE, "zips", f"{doc_id}.zip")
+    if not os.path.exists(zip_path):
+        return []
+    try:
+        with zipfile.ZipFile(zip_path) as z:
+            names = z.namelist()
+            manifest = [n for n in names
+                        if n.endswith("manifest_PublicDoc.xml")]
+            if manifest:
+                x = z.read(manifest[0]).decode("utf-8", "replace")
+                insts = [{"id": m.group(1), "filename": m.group(2)}
+                         for m in re.finditer(
+                             r'<instance[^>]*\bid="([^"]+)"[^>]*'
+                             r'preferredFilename="([^"]+\.xbrl)"', x)]
+                if insts:
+                    return insts
+            return [{"id": None, "filename": os.path.basename(n)}
+                    for n in sorted(names)
+                    if "/PublicDoc/" in n and n.endswith(".xbrl")]
+    except Exception:
+        return []
+
+
+def _tree_cache_ok(out, doc_id):
+    """ツリー抽出キャッシュが主インスタンスのものかを確認する。
+
+    抽出器が追加セットを読んでいた時期のキャッシュ（複数インスタンス
+    書類で主セット以外を読んだもの）を再利用しないため。instance を
+    記録していない旧キャッシュは、単一インスタンス書類の場合のみ使う。
+    """
+    insts = zip_instances(doc_id)
+    if not insts:
+        return True
+    try:
+        cached = _load_json(out)
+    except Exception:
+        return False
+    inst = cached.get("instance")
+    if inst is None:
+        return len(insts) <= 1
+    return inst == insts[0]["filename"]
+
+
+def extract_tree(doc_id):
+    out = os.path.join(BASE, "work", f"tree-{doc_id}.json")
+    if os.path.exists(out) and _tree_cache_ok(out, doc_id):
+        return out
+    zip_path = os.path.join(BASE, "zips", f"{doc_id}.zip")
+    if not os.path.exists(zip_path):
+        raise FileNotFoundError(f"zip not found: {zip_path}")
+    cmd = [ARELLE_PY, os.path.join(EXTRACTOR_DIR, "pre_tree_all.py"), zip_path, WEBCACHE, out]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=1200)
+    print(f"  arelle: {r.stdout.strip()}")
+    if r.returncode != 0:
+        raise RuntimeError(f"arelle failed for {doc_id}: {r.stderr[-500:]}")
+    return out
+
+
+def extract_se_tree(doc_id):
+    """SE ロールのツリー抽出（pre_tree_se.py）。既存ファイルがあれば再利用する。
+
+    投資主資本等変動計算書ロール対応前のキャッシュは se_roles_all を
+    持たないため、その場合は再抽出する（07B で SE が無音で欠けるのを
+    防ぐ。extract_segments_tree の segment_roles_all と同じ扱い）。
+    """
+    out = os.path.join(BASE, "work", f"se-tree-{doc_id}.json")
+    if os.path.exists(out):
+        try:
+            cached = _load_json(out)
+        except Exception:
+            cached = {}
+        if "se_roles_all" in cached \
+                and cached.get("se_version", 0) >= 2 \
+                and _tree_cache_ok(out, doc_id):
+            return out
+    zip_path = os.path.join(BASE, "zips", f"{doc_id}.zip")
+    if not os.path.exists(zip_path):
+        raise FileNotFoundError(f"zip not found: {zip_path}")
+    cmd = [ARELLE_PY, os.path.join(EXTRACTOR_DIR, "pre_tree_se.py"), zip_path, WEBCACHE, out]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=1200)
+    print(f"  arelle SE: {r.stdout.strip()}")
+    if r.returncode != 0:
+        raise RuntimeError(f"arelle SE failed for {doc_id}: {r.stderr[-500:]}")
+    return out
+
+
+def extract_notes_tree(doc_id):
+    """注記ロールのツリー抽出（pre_tree_notes.py）。既存ファイルがあれば再利用する。
+
+    jpigp トピック別注記ロール対応前のキャッシュは notes_version が
+    3 未満のため、その場合は再抽出する（IFRS 書類で連結注記が無音で
+    欠けるのを防ぐ。extract_segments_tree の segment_roles_all と
+    同じ扱い）。
+    """
+    out = os.path.join(BASE, "work", f"notes-tree-{doc_id}.json")
+    if os.path.exists(out):
+        try:
+            cached = _load_json(out)
+        except Exception:
+            cached = {}
+        if cached.get("notes_version", 0) >= 3 \
+                and _tree_cache_ok(out, doc_id):
+            return out
+    zip_path = os.path.join(BASE, "zips", f"{doc_id}.zip")
+    if not os.path.exists(zip_path):
+        raise FileNotFoundError(f"zip not found: {zip_path}")
+    cmd = [ARELLE_PY, os.path.join(EXTRACTOR_DIR, "pre_tree_notes.py"), zip_path, WEBCACHE, out]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=1200)
+    print(f"  arelle notes: {r.stdout.strip()}")
+    if r.returncode != 0:
+        raise RuntimeError(f"arelle notes failed for {doc_id}: {r.stderr[-500:]}")
+    return out
+
+
+def extract_segments_tree(doc_id):
+    """セグメント注記ロールのツリー抽出（pre_tree_segments.py）。既存ファイルがあれば再利用する。
+
+    抽出器の対象ロールを広げた前（jpigp 対応前）のキャッシュは
+    segment_roles_all を持たないため、その場合は再抽出する
+    （IFRS 書類で trees 空のまま無音で欠けるのを防ぐ）。
+    """
+    out = os.path.join(BASE, "work", f"segments-tree-{doc_id}.json")
+    if os.path.exists(out):
+        try:
+            cached = _load_json(out)
+        except Exception:
+            cached = {}
+        if "segment_roles_all" in cached \
+                and cached.get("segments_version", 0) >= 3 \
+                and _tree_cache_ok(out, doc_id):
+            return out
+    zip_path = os.path.join(BASE, "zips", f"{doc_id}.zip")
+    if not os.path.exists(zip_path):
+        raise FileNotFoundError(f"zip not found: {zip_path}")
+    cmd = [ARELLE_PY, os.path.join(EXTRACTOR_DIR, "pre_tree_segments.py"), zip_path, WEBCACHE, out]
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=1200)
+    print(f"  arelle segments: {r.stdout.strip()}")
+    if r.returncode != 0:
+        raise RuntimeError(f"arelle segments failed for {doc_id}: {r.stderr[-500:]}")
+    return out
+
+
+# 差異調整表（報告セグメント合計額と連結財務諸表計上額との差額及び
+# 当該差額の主な内容）のテキストブロック要素（ローカル名）
+SEG_RECON_LOCAL = ("DescriptionOfNatureAndAmountsOfDifferencesBetween"
+                   "ReportableSegmentsTotalAndFinancialStatementsTextBlock")
+
+
+def _unit_declaration(text):
+    """文字列全体が単位宣言（（単位：百万円）等）なら円換算係数を返す。"""
+    m = re.fullmatch(r"[（(]?\s*単位\s*[:：]\s*([^\s）)]+)\s*[）)]?",
+                     textblock_parse.norm(text or ""))
+    if m and m.group(1) in textblock_parse.UNITS:
+        return textblock_parse.UNITS[m.group(1)]
+    return None
+
+
+def load_segment_reconciliation(zip_path):
+    """zip 内の PublicDoc iXBRL から差異調整表テキストブロックの表を集める。
+
+    戻り値: (要素が見つかったか, [(表, 継承単位), ...])。表は行×セルの
+    文字列リスト。単位宣言は表の中の単位行のほか、表の直前の段落や
+    単位だけの別表に置かれる様式があるため、文書順に辿って直近の
+    単位宣言を各表へ継承させる（表内に単位行があればそちらが優先。
+    単位が特定できない表は解析側で不合格になる）。
+    """
+    from lxml import etree
+    tables = []
+    found = False
+    z = zipfile.ZipFile(zip_path)
+    for name in z.namelist():
+        if "/PublicDoc/" not in name or not name.endswith("_ixbrl.htm"):
+            continue
+        data = z.read(name)
+        if b"DescriptionOfNatureAndAmountsOfDifferences" not in data:
+            continue
+        tree = etree.parse(io.BytesIO(data), etree.HTMLParser(encoding="utf-8"))
+        for el in tree.iter():
+            full = el.get("name") or ""
+            if full.split(":")[-1] != SEG_RECON_LOCAL:
+                continue
+            found = True
+            current_unit = None
+
+            def walk(node, in_table):
+                nonlocal current_unit
+                for child in node:
+                    if child.tag == "table" and not in_table:
+                        rows = []
+                        for tr in child.iter("tr"):
+                            cells = [textblock_parse.norm("".join(c.itertext()))
+                                     for c in tr if c.tag in ("td", "th")]
+                            if any(cells):
+                                rows.append(cells)
+                        units = {_unit_declaration(c) for row in rows
+                                 for c in row} - {None}
+                        if rows and len(rows) == 1 and len(units) == 1 \
+                                and all(_unit_declaration(c) is not None
+                                        or not c
+                                        for c in rows[0]):
+                            # 単位だけの表は後続の表への単位宣言
+                            current_unit = units.pop()
+                        elif rows:
+                            tables.append((rows, current_unit))
+                        continue
+                    if not in_table:
+                        u = _unit_declaration(child.text)
+                        if u is not None:
+                            current_unit = u
+                    walk(child, in_table)
+
+            walk(el, False)
+    return found, tables
+
+
+def parse_segment_reconciliation_table(raw, inherited_unit=None):
+    """差異調整表1表を決定的規則で解釈する。解釈できなければ None。
+
+    様式: 単位行（（単位：百万円）等）、見出し行（指標名＋前／当の期間列）、
+    報告セグメント計の行、調整内訳の行（1行以上）、連結財務諸表の
+    計上額の行。単位行が表内に無い様式では、表の直前の単位宣言
+    （inherited_unit）を継承する。表内に複数の異なる単位宣言があれば
+    特定できないものとして不合格にする。金額セルは
+    textblock_parse.parse_amount の厳格文法で読み、解釈できないセルが
+    あれば表全体を不合格にする（推測しない）。金額は円単位に換算して
+    返す。期間は当期=0、前期=1。
+    """
+    units = set()
+    for row in raw:
+        for c in row:
+            m = re.search(r"単位\s*[:：]\s*([^\s）)]+)", c)
+            if m and m.group(1) in textblock_parse.UNITS:
+                units.add(textblock_parse.UNITS[m.group(1)])
+    if len(units) > 1:
+        return None
+    unit = units.pop() if units else inherited_unit
+    if unit is None:
+        return None
+    header_idx = None
+    col_period = {}
+    for i, row in enumerate(raw):
+        cp = {}
+        for j, c in enumerate(row):
+            if j == 0:
+                continue
+            if "当" in c and any(k in c for k in ("年度", "期間", "期末")):
+                cp[j] = 0
+            elif "前" in c and any(k in c for k in ("年度", "期間", "期末")):
+                cp[j] = 1
+        if cp and row[0]:
+            header_idx = i
+            col_period = cp
+            break
+    if header_idx is None:
+        return None
+    data = []
+    for row in raw[header_idx + 1:]:
+        if not row or not row[0]:
+            continue
+        vals = {}
+        try:
+            for j, pi in col_period.items():
+                cell = row[j] if j < len(row) else ""
+                v = textblock_parse.parse_amount(cell)
+                vals[pi] = None if v is None else v * unit
+        except ValueError:
+            return None
+        data.append((row[0], vals))
+    if len(data) < 3:
+        return None
+    first_key = textblock_parse.label_key(data[0][0])
+    if not (("報告セグメント" in first_key and "計" in first_key)
+            or first_key == "合計"):
+        return None
+    if "財務諸表" not in textblock_parse.label_key(data[-1][0]):
+        return None
+    items = [{"label_ja": lab, "values": vals} for lab, vals in data[1:-1]]
+    if not items:
+        return None
+    return {"metric_label": raw[header_idx][0], "unit_yen": unit,
+            "segment_total": data[0][1], "consolidated": data[-1][1],
+            "items": items}
+
+
+def seg_recon_metric_candidates(metric_label, rows):
+    """差異調整表の指標名に対応しうるセグメント表の行を返す。
+
+    ラベルの対応は一般規則（指標名そのもの・「合計」「総額」付き・
+    既知の言い換え）で候補を出し、最終的な特定は値のアンカー照合で
+    一意に決める（候補が複数残れば取り込まない）。
+    """
+    def norm_label(s):
+        # 「営業利益又は営業損失（△）」等の損益両建て表記を正規化する
+        lk = re.sub(r"[（(]△[）)]$", "", textblock_parse.label_key(s))
+        return re.sub(r"又は(営業)?(利益|損失)$", "", lk)
+
+    base = norm_label(metric_label)
+    aliases = {base, base + "合計", base + "総額"}
+    aliases |= {
+        "売上高": {"営業収益", "営業収益合計", "売上収益", "売上収益合計"},
+        "営業収益": {"売上高", "売上高合計"},
+        "売上収益": {"売上高", "売上高合計"},
+        "営業利益": {"セグメント利益"},
+        "利益": {"セグメント利益", "営業利益"},
+        "資産": {"セグメント資産", "資産合計"},
+        "負債": {"セグメント負債", "負債合計"},
+    }.get(base, set())
+    out = []
+    for r in rows:
+        if r["abstract"] or not r["element"]:
+            continue
+        if norm_label(r["label_ja"]) in aliases:
+            out.append(r)
+    return out
+
+
+def expected_kind_from_uri(uri):
+    """リンクロール URI から諸表の種別を判定する（期待される表の算出用）。
+
+    pre_tree_all.py の分類より広く取り、分類漏れそのものを検出できる
+    ようにする。注記ロールや対象外のロールは None を返す。
+    """
+    if not any(f in uri for f in ROLE_FAMILIES) or "Notes" in uri:
+        return None
+    if "StatementOfChangesInEquity" in uri \
+            or "StatementOfUnitholdersEquity" in uri \
+            or "StatementOfMembersEquity" in uri:
+        return "SE"
+    if "BalanceSheet" in uri or "FinancialPosition" in uri:
+        return "BS"
+    if "CashFlows" in uri:
+        return "CF"
+    if "ComprehensiveIncome" in uri and "ProfitOrLoss" not in uri:
+        return "CI"
+    if "StatementOfIncome" in uri or "ProfitOrLoss" in uri:
+        return "PL"
+    return None
+
+
+def extract_tree_instance(doc_id, inst):
+    """複数インスタンス書類の各セットのツリー抽出（pre_tree_all.py に
+    インスタンスのファイル名を渡す）。キャッシュはセットごとに分ける。"""
+    suffix = re.sub(r"[^A-Za-z0-9_-]", "_", inst["id"])
+    out = os.path.join(BASE, "work", f"tree-{doc_id}-{suffix}.json")
+    if os.path.exists(out):
+        try:
+            cached = _load_json(out)
+        except Exception:
+            cached = {}
+        if cached.get("instance") == inst["filename"]:
+            return out
+    zip_path = os.path.join(BASE, "zips", f"{doc_id}.zip")
+    subprocess.run(
+        [ARELLE_PY, os.path.join(EXTRACTOR_DIR, "pre_tree_all.py"),
+         zip_path, WEBCACHE, out, inst["filename"]],
+        check=True, capture_output=True, text=True, timeout=1200)
+    return out
+
+
+def instance_sidx(tree):
+    """インスタンス自身の事実から Silver と同じキー形式の索引を作る。
+
+    複数インスタンス書類では Silver が全セットの事実を混在させ値の
+    帰属を区別できないため、値はインスタンスの事実から直接結合する。
+    次元はメンバー名だけが分かるため、標準メンバーは jppfs_cor 形に
+    寄せる（BS/PL/CF/CI の結合で使うのは次元なしと
+    NonConsolidatedMember のみ。多次元の事実は結合対象にならない）。
+    同一キーに異なる値がある場合は競合として結合しない。
+    """
+    sidx = {}
+    conflict = set()
+    for f in tree.get("facts", []):
+        el = silver_element(f["ns"], f["local"])
+        members = []
+        for d in f.get("dims", []):
+            member = d.split("=", 1)[-1]
+            members.append(f"jppfs_cor:{member}")
+        dim = ";".join(sorted(members))
+        try:
+            value = float(f["value"])
+        except (TypeError, ValueError):
+            continue
+        k = (el, f["start"], f["end"], dim)
+        if k in sidx and sidx[k] != value:
+            conflict.add(k)
+        else:
+            sidx[k] = value
+    for k in conflict:
+        del sidx[k]
+    return sidx
+
+
+def build_statements(tree, sidx, instance=None):
+    """BS/PL/CF/CI の諸表をツリーと値索引から組み立てる。"""
+    statements = []
+    for key, tdata in sorted(tree["trees"].items()):
+        kind, uri = key.split(":", 1)
+        if not any(f in uri for f in ROLE_FAMILIES) or "Notes" in uri \
+                or kind not in ("BS", "PL", "CF", "CI"):
+            continue  # 注記ロール (jpcrp) は対象外
+        basis = "consolidated" if is_consolidated_role(uri) else "non_consolidated"
+        dim = "" if basis == "consolidated" else NONCONS_BY_FAMILY[role_family(uri)]
+        method = None
+        if kind == "CF":
+            if uri.endswith("-indirect"):
+                method = "indirect"
+            elif uri.endswith("-direct"):
+                method = "direct"
+        rows_raw = tdata["rows"]
+        # 期間の決定: 明細行の要素について、この次元で存在する期間を集める
+        period_keys = set()
+        for r in rows_raw:
+            if r["abstract"]:
+                continue
+            el = silver_element(r["ns"], r["local"])
+            for (e, s, en, d) in sidx:
+                if e == el and d == dim:
+                    period_keys.add((s, en))
+        if kind == "BS":
+            keys = sorted({en for (s, en) in period_keys if s == en}, reverse=True)[:2]
+            periods = [{"type": "instant", "end": en,
+                        "label": ["当期末", "前期末"][i]} for i, en in enumerate(keys)]
+            lookup = [(en, en) for en in keys]
+        else:
+            keys = sorted({(s, en) for (s, en) in period_keys if s != en},
+                          key=lambda p: (p[1], p[0]), reverse=True)[:2]
+            periods = [{"type": "duration", "start": s, "end": en,
+                        "label": ["当期", "前期"][i]} for i, (s, en) in enumerate(keys)]
+            lookup = list(keys)
+        rows = []
+        filled = 0
+        for r in rows_raw:
+            el = None if r["abstract"] else silver_element(r["ns"], r["local"])
+            values = []
+            for (s, en) in lookup:
+                v = sidx.get((el, s, en, dim)) if el else None
+                if v is None and el and kind in ("CF", "PL", "CI"):
+                    # 残高系は instant の事実。期末残高は期間の終了日、
+                    # 期首残高は期間の開始日の前日（前期末日）で引く。
+                    # 終了日しか引かないと期首残高に期末の値が入る誤りになる。
+                    # PL 内の残高系行（ファンドの期首・期末剰余金、
+                    # 投資法人の前期繰越利益・当期未処分利益）も同じ。
+                    label = r["label_ja"] or ""
+                    opening = (date.fromisoformat(s) - timedelta(days=1)).isoformat()
+                    if "期首" in label or "前期繰越" in label:
+                        v = sidx.get((el, opening, opening, dim))
+                        if v is None:
+                            # 期首残高を期間終了日の instant でタグ付け
+                            # する書類がある（実測）。開始日前日に無い
+                            # 場合だけ終了日で引く。
+                            v = sidx.get((el, en, en, dim))
+                    else:
+                        v = sidx.get((el, en, en, dim))
+                        if v is None:
+                            v = sidx.get((el, opening, opening, dim))
+                values.append(v)
+                if v is not None:
+                    filled += 1
+            rows.append({
+                "depth": r["depth"],
+                "label_ja": r["label_ja"],
+                "element": el,
+                "abstract": bool(r["abstract"]),
+                "scaffold": is_scaffold(r["local"]),
+                "values": values,
+            })
+        stmt = {
+            "kind": kind, "basis": basis, "role": uri, "method": method,
+            "periods": periods, "rows": rows,
+            "_filled": filled,
+        }
+        if instance is not None:
+            stmt["instance"] = instance["id"]
+            stmt["instance_filename"] = instance["filename"]
+        statements.append(stmt)
+    return statements
+
+
+def build(doc_id, catalog, silver_rows):
+    meta = catalog[doc_id]
+    tree = _load_json(extract_tree(doc_id))
+    problems = []  # 部分生成の理由コード
+    # 複数インスタンス書類（ファミリーファンド等）: 実測では主
+    # インスタンスが本文のみで諸表を持たず、挿入インスタンスが各
+    # ファンドの諸表を持つ。Silver は全セットの事実を同じ doc_id で
+    # 混在させ値の帰属を区別できないため、セットごとにツリーと事実を
+    # 抽出し、インスタンス自身の事実で値を結合して取り込む。
+    instances = zip_instances(doc_id)
+    multi_instance = len(instances) > 1
+    instance_results = []  # セットごとの取り込み結果（doc へ記録）
+    all_linkroles = []     # 期待表判定用（全セットのロールの和集合）
+    # Silver 索引: (element, start, end, dimension) -> value。
+    # 同一キーに異なる値がある場合は競合（複数インスタンス混在等）と
+    # して検出し、そのキーは結合しない（Silver の行順で最後の値を
+    # 採る無音の選択をしない）。
+    sidx = {}
+    conflict_keys = set()
+    for r in silver_rows:
+        k = (r["element"], r["context_start"], r["context_end"],
+             r["dimension"])
+        if k in sidx and sidx[k] != r["value"]:
+            conflict_keys.add(k)
+        else:
+            sidx[k] = r["value"]
+    for k in conflict_keys:
+        del sidx[k]
+    # 正規化索引: dimension をメンバー集合化したもの（SE 用。';' 結合の順序不同）。
+    # 競合キーはこちらでも結合しない。次元の結合順序だけが違う行どうしの
+    # 競合（生キーでは競合にならないもの）も検出する。
+    sidx_norm = {}
+    norm_conflict_keys = set()
+    for r in silver_rows:
+        k = (r["element"], r["context_start"], r["context_end"],
+             dim_members(r["dimension"]))
+        if k in sidx_norm and sidx_norm[k] != r["value"]:
+            norm_conflict_keys.add(k)
+        else:
+            sidx_norm[k] = r["value"]
+    for k in norm_conflict_keys:
+        del sidx_norm[k]
+    if conflict_keys and not multi_instance:
+        problems.append(f"SILVER_VALUE_CONFLICT:{len(conflict_keys)}")
+    if norm_conflict_keys and not multi_instance:
+        problems.append(
+            f"SILVER_VALUE_CONFLICT_NORM:{len(norm_conflict_keys)}")
+    # 複数インスタンス書類の競合は Silver の混在によるもので、値は
+    # インスタンスの事実から結合するため生成の欠けではない。件数は
+    # doc の silver_conflict_keys に情報として記録する。
+
+    if multi_instance:
+        statements = []
+        for inst in instances:
+            itree = _load_json(extract_tree_instance(doc_id, inst))
+            all_linkroles.extend(itree.get("linkroles", []))
+            stmts = build_statements(itree, instance_sidx(itree),
+                                     instance=inst)
+            has_statement_role = any(
+                key.split(":", 1)[0] in ("BS", "PL", "CF", "CI")
+                and "Notes" not in key
+                for key in itree.get("trees", {}))
+            incorporated = bool(stmts) and any(
+                s["_filled"] > 0 for s in stmts)
+            if has_statement_role and not incorporated:
+                problems.append(
+                    f"MULTI_INSTANCE_NOT_INCORPORATED:{inst['filename']}")
+            instance_results.append({
+                **inst,
+                "has_statement_role": has_statement_role,
+                "incorporated": incorporated,
+                "statements": [f"{s['kind']}/{s['basis']}" for s in stmts],
+            })
+            statements.extend(stmts)
+    else:
+        statements = build_statements(tree, sidx)
+    # --- 株主資本等変動計算書 / 投資主資本等変動計算書 (SE) ---
+    se_tree = _load_json(extract_se_tree(doc_id))
+    for uri, tdata in sorted(se_tree["trees"].items()):
+        if not any(f in uri for f in ROLE_FAMILIES) \
+                or ("StatementOfChangesInEquity" not in uri
+                    and "StatementOfUnitholdersEquity" not in uri
+                    and "StatementOfMembersEquity" not in uri):
+            continue
+        basis = "consolidated" if is_consolidated_role(uri) else "non_consolidated"
+        noncons_member = NONCONS_BY_FAMILY[role_family(uri)]
+        components, line_items = split_se_tree(tdata["rows"])
+        if components is None or not components or not line_items:
+            print(f"  SE skipped for {doc_id} {uri}: column/row split markers not found")
+            problems.append(f"SE_SPLIT_FAILED:{basis}")
+            continue
+        comp_members = {c["member"] for c in components}
+        # 期間の決定: 行の要素について、この SE に属する事実の期間を集める
+        # （次元は内訳メンバー＋連結個別のみ、または軸の既定＝次元なし）。
+        period_keys = set()
+        for r in line_items:
+            if r["abstract"]:
+                continue
+            el = silver_element(r["ns"], r["local"])
+            for (e, s, en, mset) in sidx_norm:
+                if e != el:
+                    continue
+                if (mset - NONCONS_ALL) <= comp_members:
+                    period_keys.add((s, en))
+        keys = sorted({(s, en) for (s, en) in period_keys if s != en},
+                      key=lambda p: (p[1], p[0]), reverse=True)[:2]
+        if not keys:
+            print(f"  SE skipped for {doc_id} {uri}: no display periods found")
+            problems.append(f"SE_NO_PERIODS:{basis}")
+            continue
+        periods = [{"type": "duration", "start": s, "end": en,
+                    "label": ["当期", "前期"][i]} for i, (s, en) in enumerate(keys)]
+        lookup = list(keys)
+
+        def se_value(el, label, s, en, comp_member):
+            # 内訳列の次元集合。合計列（SE_DEFAULT_MEMBERS）は軸の既定で、
+            # 明示の次元が付かない事実（連結は次元なし、個別は
+            # NonConsolidatedMember のみ）で表される。明示の次元があれば
+            # そちらを優先する。
+            if comp_member in SE_DEFAULT_MEMBERS:
+                cand = [frozenset({comp_member}), frozenset()]
+            else:
+                cand = [frozenset({comp_member})]
+            if basis == "non_consolidated":
+                cand = [c | {noncons_member} for c in cand]
+            if "期首" in (label or ""):
+                opening = (date.fromisoformat(s) - timedelta(days=1)).isoformat()
+                for c in cand:
+                    v = sidx_norm.get((el, opening, opening, c))
+                    if v is not None:
+                        return v
+                return None
+            if "期末" in (label or ""):
+                for c in cand:
+                    v = sidx_norm.get((el, en, en, c))
+                    if v is not None:
+                        return v
+                return None
+            for c in cand:
+                v = sidx_norm.get((el, s, en, c))
+                if v is not None:
+                    return v
+            return None
+
+        rows = []
+        filled = 0
+        for r in line_items:
+            el = None if r["abstract"] else silver_element(r["ns"], r["local"])
+            values = []
+            for (s, en) in lookup:
+                per_comp = []
+                for c in components:
+                    v = se_value(el, r["label_ja"], s, en, c["member"]) if el else None
+                    per_comp.append(v)
+                    if v is not None:
+                        filled += 1
+                values.append(per_comp)
+            rows.append({
+                "depth": r["depth"],
+                "label_ja": r["label_ja"],
+                "element": el,
+                "abstract": bool(r["abstract"]),
+                "scaffold": is_scaffold(r["local"]),
+                "values": values,
+            })
+        statements.append({
+            "kind": "SE", "basis": basis, "role": uri, "method": None,
+            "periods": periods, "components": components, "rows": rows,
+            "_filled": filled,
+        })
+    # --- 注記（財務諸表の内訳注記） ---
+    # 注記ロールのツリーを節（TextBlock 見出し）単位に分け、数値項目行に
+    # 対応する本体表の期間・次元で値を結合して、その表の notes に付ける。
+    # 本体表が無い (kind, basis) の注記は、期間が決められないため値を
+    # 結合せず、構造だけを notes_unattached に残して理由コードを付ける。
+    notes_data = _load_json(extract_notes_tree(doc_id))
+    stmt_by_key = {(s["kind"], s["basis"]): s for s in statements}
+    notes_filled = {}
+    unattached_notes = []
+    # 期待表判定: jpigp の注記ロールがあるのに対象パターンに合わず
+    # 抽出できていない場合は、無音で欠けさせず理由コードつき partial
+    # にする（セグメント情報はセグメント経路の担当のため除く）。
+    for uri in notes_data.get("notes_roles_all", []):
+        if uri not in notes_data["trees"] \
+                and "SegmentInformation" not in uri:
+            code = f"NOTES_ROLE_UNSUPPORTED:{uri.rsplit('/', 1)[-1]}"
+            if code not in problems:
+                problems.append(code)
+    for uri, tdata in sorted(notes_data["trees"].items()):
+        kind, basis = tdata["kind"], tdata["basis"]
+        if kind is None:
+            # トピック→対応表の対応表に無い jpigp 注記ロール。
+            # 対応する表が決められないため値を結合せず、理由コード
+            # つき partial として記録する（無音で欠けさせない）。
+            code = f"NOTES_ROLE_UNSUPPORTED:{uri.rsplit('/', 1)[-1]}"
+            if code not in problems:
+                problems.append(code)
+            continue
+        target = stmt_by_key.get((kind, basis))
+        rows_raw = tdata["rows"]
+        items_idx = None
+        for i, r in enumerate(rows_raw):
+            if r["local"].endswith("LineItems"):
+                items_idx = i
+                break
+        if items_idx is None:
+            continue
+        items_depth = rows_raw[items_idx]["depth"]
+        sections = []
+        cur = None
+        for r in rows_raw[items_idx + 1:]:
+            if r["depth"] <= items_depth:
+                break
+            if r["local"].endswith("TextBlock"):
+                cur = {"section_element": silver_element(r["ns"], r["local"]),
+                       "section_label_ja": r["label_ja"], "role": uri, "_rows": []}
+                sections.append(cur)
+                continue
+            if is_scaffold(r["local"]):
+                continue
+            if cur is None:
+                # TextBlock 見出しの無い注記（jpigp のトピック別ロールは
+                # ロール自体が節）。節見出しはロールの見出し要素を使う。
+                cur = {"section_element": tdata.get("heading_element"),
+                       "section_label_ja": tdata.get("heading_label_ja"),
+                       "role": uri, "_rows": []}
+                sections.append(cur)
+            cur["_rows"].append(r)
+        # 数値項目行（非抽象行）を持つ節だけが構造化の対象。
+        # 本文テキストだけの節はテキスト層の範囲として残さない。
+        sections = [sec for sec in sections
+                    if any(not r["abstract"] for r in sec["_rows"])]
+        if not sections:
+            continue
+        if target is None:
+            for sec in sections:
+                sec["rows"] = [{
+                    "depth": r["depth"], "label_ja": r["label_ja"],
+                    "element": None if r["abstract"] else silver_element(r["ns"], r["local"]),
+                    "abstract": bool(r["abstract"]),
+                    "scaffold": is_scaffold(r["local"]),
+                } for r in sec.pop("_rows")]
+            unattached_notes.append({"kind": kind, "basis": basis, "role": uri,
+                                     "sections": sections})
+            code = f"NOTES_WITHOUT_STATEMENT:{kind}/{basis}"
+            if code not in problems:
+                problems.append(code)
+            continue
+        family = role_family(target["role"])
+        dim = "" if basis == "consolidated" else NONCONS_BY_FAMILY[family]
+        # 本体表の期間から注記の結合キーを作る（期間ごとに候補キーの列）。
+        # 残高系（instant の事実）は本体 CF と同じ引き方: 期首残高は
+        # 開始日前日、期末等の残高は終了日を候補に含める。
+        period_cands = []
+        for p in target["periods"]:
+            if p["type"] == "instant":
+                period_cands.append([(p["end"], p["end"])])
+            else:
+                s, en = p["start"], p["end"]
+                opening = (date.fromisoformat(s) - timedelta(days=1)).isoformat()
+                period_cands.append([(s, en), (en, en), (opening, opening)])
+        filled_key = f"{kind}/{basis}"
+        for sec in sections:
+            rows = []
+            for r in sec.pop("_rows"):
+                el = None if r["abstract"] else silver_element(r["ns"], r["local"])
+                values = []
+                for cands in period_cands:
+                    if el and "期首残高" in (r["label_ja"] or "") and len(cands) == 3:
+                        # 期首残高は開始日前日の instant を最優先する
+                        # （本体 CF の期首残高と同じ引き方）。
+                        cands = [cands[2], cands[1], cands[0]]
+                    v = None
+                    if el:
+                        for (s, en) in cands:
+                            v = sidx.get((el, s, en, dim))
+                            if v is not None:
+                                break
+                    values.append(v)
+                    if v is not None:
+                        notes_filled[filled_key] = notes_filled.get(filled_key, 0) + 1
+                rows.append({
+                    "depth": r["depth"], "label_ja": r["label_ja"],
+                    "element": el, "abstract": bool(r["abstract"]),
+                    "scaffold": is_scaffold(r["local"]), "values": values,
+                })
+            sec["rows"] = rows
+        target.setdefault("notes", []).extend(sections)
+    for s in statements:
+        s.setdefault("notes", [])
+    # --- セグメント情報 ---
+    # セグメント注記ロールのうち OperatingSegmentsAxis を持つ表を、
+    # 軸メンバー階層＝列、LineItems の指標行＝行として取り込む。
+    # 列の値は次元集合 {メンバー}（個別は +NonConsolidatedMember）で引き、
+    # 連結財務諸表計上額（EntityTotalMember）は軸の既定として
+    # 次元なし（連結）／NonConsolidatedMember のみ（個別）の事実で引く。
+    seg_data = _load_json(extract_segments_tree(doc_id))
+    segment_tables = []
+    segment_filled = {}
+    single_segment = False
+    # 期待表判定: セグメント情報を含むロールがあるのに対象パターンに
+    # 合わず抽出できていない場合は、無音で欠けさせず理由コードつき
+    # partial にする（IFRS の jpigp ロールが対象外だった欠陥の再発防止）。
+    for uri in seg_data.get("segment_roles_all", []):
+        if uri not in seg_data["trees"]:
+            code = f"SEGMENT_ROLE_UNSUPPORTED:{uri.rsplit('/', 1)[-1]}"
+            if code not in problems:
+                problems.append(code)
+    for uri, tdata in sorted(seg_data["trees"].items()):
+        basis, section = tdata["basis"], tdata["section"]
+        rows_raw = tdata["rows"]
+        if any("SingleSegment" in r["local"] for r in rows_raw):
+            single_segment = True
+        axis_idx = None
+        items_idx = None
+        for i, r in enumerate(rows_raw):
+            if r["local"] == "OperatingSegmentsAxis":
+                axis_idx = i
+            elif r["local"].endswith("LineItems"):
+                items_idx = i
+        if axis_idx is None or items_idx is None:
+            continue  # 概要・関連情報等のテキストのみのロール
+        # 列: 軸配下のメンバー階層（ツリー順そのまま。深さは軸からの相対値）
+        axis_depth = rows_raw[axis_idx]["depth"]
+        columns = []
+        stack = []  # (depth, local)
+        for r in rows_raw[axis_idx + 1:]:
+            if r["depth"] <= axis_depth:
+                break
+            while stack and stack[-1][0] >= r["depth"]:
+                stack.pop()
+            parent = stack[-1][1] if stack else None
+            columns.append({
+                "member": None if r["local"] == "EntityTotalMember"
+                          else silver_member(r["ns"], r["local"]),
+                "local": r["local"],
+                "label_ja": r["label_ja"],
+                "depth": r["depth"] - axis_depth,
+                "parent": parent,
+            })
+            stack.append((r["depth"], r["local"]))
+        # 行: LineItems 配下（TextBlock 行は本文テキストのため除く）
+        items_depth = rows_raw[items_idx]["depth"]
+        line_items = []
+        for r in rows_raw[items_idx + 1:]:
+            if r["depth"] <= items_depth:
+                break
+            if r["local"].endswith("TextBlock"):
+                continue
+            line_items.append(r)
+        metric_els = [silver_element(r["ns"], r["local"])
+                      for r in line_items if not r["abstract"]]
+        if not columns or not metric_els:
+            continue
+        # 期間の決定: 指標要素のセグメント次元つき事実が存在する
+        # duration 期間の直近2期（資産等の instant 指標は期間末で引く）。
+        member_set = {c["member"] for c in columns if c["member"]}
+        period_keys = set()
+        for (e, s, en, mset) in sidx_norm:
+            if e in metric_els and s != en and (mset - NONCONS_ALL) \
+                    and (mset - NONCONS_ALL) <= member_set:
+                period_keys.add((s, en))
+        keys = sorted(period_keys, key=lambda p: (p[1], p[0]), reverse=True)[:2]
+        if not keys:
+            # 数値行はあるのにセグメント事実が無い表は、無音で落とさず記録する
+            code = f"SEGMENT_EMPTY:{section}/{basis}"
+            if code not in problems:
+                problems.append(code)
+            continue
+        periods = [{"type": "duration", "start": s, "end": en,
+                    "label": ["当期", "前期"][i]} for i, (s, en) in enumerate(keys)]
+
+        def seg_value(el, s, en, col):
+            if col["member"] is None:
+                cand = [frozenset()]
+            else:
+                cand = [frozenset({col["member"]})]
+            if basis == "non_consolidated":
+                cand = [c | {NONCONS_DIM} for c in cand]
+            for c in cand:
+                v = sidx_norm.get((el, s, en, c))
+                if v is not None:
+                    return v
+            for c in cand:  # 資産等の instant 指標は期間末日で引く
+                v = sidx_norm.get((el, en, en, c))
+                if v is not None:
+                    return v
+            return None
+
+        rows = []
+        filled = 0
+        for r in line_items:
+            el = None if r["abstract"] else silver_element(r["ns"], r["local"])
+            values = []
+            for (s, en) in keys:
+                per_col = []
+                for c in columns:
+                    v = seg_value(el, s, en, c) if el else None
+                    per_col.append(v)
+                    if v is not None:
+                        filled += 1
+                values.append(per_col)
+            rows.append({
+                "depth": r["depth"], "label_ja": r["label_ja"],
+                "element": el, "abstract": bool(r["abstract"]),
+                "scaffold": is_scaffold(r["local"]), "values": values,
+            })
+        if filled == 0:
+            code = f"SEGMENT_EMPTY:{section}/{basis}"
+            if code not in problems:
+                problems.append(code)
+            continue
+        segment_tables.append({
+            "kind": "SEGMENT", "basis": basis, "role": uri, "section": section,
+            "definition": tdata.get("definition"),
+            "periods": periods, "columns": columns, "rows": rows,
+        })
+        segment_filled[f"{section}/{basis}"] = filled
+    # 恒等式の検算: 内部列の値 = 子列の合計（合計＋調整額＝計上額を含む）。
+    # 事実の無い中間列はその子列へ展開する（合計列に事実が無く報告
+    # セグメント計と調整額だけがある様式等）。許容幅は表示単位の丸めから
+    # 0.5×単位×(構成件数+1)。単位は表の全値が割り切れる最大の
+    # 100万／千／1円から推定する。不一致は記録のみで数値は差し止めない
+    # （タグ付け済み事実そのものであり、調整額列がタグ付けされていない
+    # 様式では恒等式が構造上成り立たないため）。
+    seg_checks = []
+    for tbl in segment_tables:
+        vals = [v for r in tbl["rows"] for per in r["values"] for v in per
+                if v is not None]
+        unit = 1
+        for cand_unit in (1000000, 1000):
+            if vals and all(v % cand_unit == 0 for v in vals):
+                unit = cand_unit
+                break
+        col_idx = {c["local"]: j for j, c in enumerate(tbl["columns"])}
+
+        def run_identity_checks(children):
+            def effective_children(local, per_values):
+                """値のある子列へ展開する。戻り値 (値の列, 値の無い末端列の数)。"""
+                out, missing = [], 0
+                for child in children.get(local, []):
+                    v = per_values[col_idx[child]]
+                    if v is not None:
+                        out.append(v)
+                    elif child in children:
+                        sub, sub_missing = effective_children(child, per_values)
+                        out.extend(sub)
+                        missing += sub_missing
+                    else:
+                        missing += 1
+                return out, missing
+
+            checks = []
+            for r in tbl["rows"]:
+                if r["abstract"] or r["element"] is None:
+                    continue
+                for i, per_values in enumerate(r["values"]):
+                    for c in tbl["columns"]:
+                        if c["local"] not in children:
+                            continue
+                        pv = per_values[col_idx[c["local"]]]
+                        if pv is None:
+                            continue
+                        child_vals, missing = effective_children(
+                            c["local"], per_values)
+                        if not child_vals:
+                            continue
+                        diff = pv - sum(child_vals)
+                        tol = 0.5 * unit * (len(child_vals) + 1)
+                        status = ("exact" if diff == 0
+                                  else "within_tolerance" if abs(diff) <= tol
+                                  else "failed")
+                        checks.append({
+                            "section": tbl["section"], "basis": tbl["basis"],
+                            "element": r["element"], "label_ja": r["label_ja"],
+                            "period_idx": i, "column": c["local"],
+                            "column_label_ja": c["label_ja"],
+                            "value": pv, "sum_children": sum(child_vals),
+                            "diff": diff, "tolerance": tol,
+                            "n_components": len(child_vals),
+                            "missing_leaf_columns": missing,
+                            "unit_yen": unit, "status": status,
+                        })
+            return checks
+
+        def children_map(others_outside_total=False):
+            children = {}
+            for c in tbl["columns"]:
+                parent = c["parent"]
+                if others_outside_total and parent == \
+                        "TotalOfReportableSegmentsAndOthersMember" and \
+                        c["local"].startswith(
+                            "OperatingSegmentsNotIncludedInReportableSegments"):
+                    parent = "EntityTotalMember"
+                if parent:
+                    children.setdefault(parent, []).append(c["local"])
+            return children
+
+        # 「その他」列の置き場所は提出者で揺れる: 合計に含める様式と、
+        # 合計＝報告セグメント計のみでその他を合計の外（計上額の子）に
+        # 置く様式（ファーストリテイリング IFRS で実測）がある。ツリーの
+        # 階層は前者だが、算術が後者でしか合わない書類があるため、
+        # 両候補で検算し、不一致の少ない方を採用して置き場所を記録する。
+        checks = run_identity_checks(children_map())
+        if any(c["local"].startswith(
+                "OperatingSegmentsNotIncludedInReportableSegments")
+               and c["parent"] == "TotalOfReportableSegmentsAndOthersMember"
+               for c in tbl["columns"]):
+            alt = run_identity_checks(children_map(others_outside_total=True))
+            failed = sum(1 for c in checks if c["status"] == "failed")
+            alt_failed = sum(1 for c in alt if c["status"] == "failed")
+            if alt_failed < failed:
+                checks = alt
+                tbl["identity_others_placement"] = "outside_total"
+            else:
+                tbl["identity_others_placement"] = "inside_total"
+        seg_checks.extend(checks)
+    # 差異調整表（調整額の内訳）の取り込み:
+    # セグメント表本体（-02）にタグ付けされた調整額列の値が無く、
+    # 計上額列の恒等式が不一致になる書類について、セグメント注記内の
+    # 差異調整表を決定的規則で解析する。調整額列がタグ付けされている
+    # 書類では解析を行わない（二重計上の防止）。検証は (a) 報告
+    # セグメント計・連結計上額の表示値がタグ付け済みセグメント表の値と
+    # 表示単位の範囲（1単位）で一致すること、(b) セグメント計＋調整
+    # 内訳の合計＝連結計上額（許容幅 0.5×単位×(構成件数+1)）の両方を
+    # 通す。通らない指標は取り込まず理由コードつきで記録し、数値は
+    # 出さない。通った指標は恒等式検算へ調整内訳を組み込んで再判定し、
+    # 出所を source: segment_reconciliation_textblock として区別する。
+    seg_recon_cells = 0
+    for tbl in segment_tables:
+        if tbl["section"] != "02":
+            continue
+        col_idx = {c["local"]: j for j, c in enumerate(tbl["columns"])}
+        adj_j = col_idx.get("ReconcilingItemsMember")
+        if adj_j is not None and any(
+                r["values"][i][adj_j] is not None
+                for r in tbl["rows"] for i in range(len(tbl["periods"]))):
+            continue  # 調整額列がタグ付け済み（二重計上の防止）
+        failed_checks = [
+            c for c in seg_checks
+            if c["section"] == tbl["section"] and c["basis"] == tbl["basis"]
+            and c["column"] == "EntityTotalMember"
+            and c["status"] == "failed"]
+        if not failed_checks:
+            continue
+        zip_path = os.path.join(BASE, "zips", f"{doc_id}.zip")
+        found, raw_tables = (False, [])
+        if os.path.exists(zip_path):
+            found, raw_tables = load_segment_reconciliation(zip_path)
+        if not found:
+            problems.append(
+                f"SEGMENT_RECONCILIATION_NOT_FOUND:{tbl['basis']}")
+            continue
+        parsed = [p for p in (parse_segment_reconciliation_table(raw, unit)
+                              for raw, unit in raw_tables) if p]
+        if not parsed:
+            problems.append(
+                f"SEGMENT_RECONCILIATION_LAYOUT_UNSUPPORTED:{tbl['basis']}")
+            continue
+        metrics_out = []
+        attempted_elements = set()
+        for p in parsed:
+            cands = seg_recon_metric_candidates(p["metric_label"],
+                                                tbl["rows"])
+            attempted_elements |= {r["element"] for r in cands}
+            # 値のアンカー照合で対象行と基準列（合計／報告セグメント計）を
+            # 一意に特定する。両方に一致する場合は合計列を優先する。
+            matches = []
+            for r in cands:
+                for base_local in (
+                        "TotalOfReportableSegmentsAndOthersMember",
+                        "ReportableSegmentsMember"):
+                    bj = col_idx.get(base_local)
+                    ej = col_idx.get("EntityTotalMember")
+                    if bj is None or ej is None:
+                        continue
+                    ok = True
+                    for pi in p["segment_total"]:
+                        if pi >= len(tbl["periods"]):
+                            ok = False
+                            break
+                        base_tag = r["values"][pi][bj]
+                        cons_tag = r["values"][pi][ej]
+                        if base_tag is None or cons_tag is None \
+                                or p["segment_total"][pi] is None \
+                                or p["consolidated"].get(pi) is None \
+                                or abs(p["segment_total"][pi] - base_tag) \
+                                > p["unit_yen"] \
+                                or abs(p["consolidated"][pi] - cons_tag) \
+                                > p["unit_yen"]:
+                            ok = False
+                            break
+                    if ok:
+                        matches.append((r, base_local))
+                        break
+            if len(matches) != 1:
+                problems.append(
+                    f"SEGMENT_RECONCILIATION_VERIFY_FAILED:"
+                    f"{tbl['basis']}:{p['metric_label']}:anchor")
+                continue
+            r, base_local = matches[0]
+            bj = col_idx[base_local]
+            ej = col_idx["EntityTotalMember"]
+            verifs = []
+            all_ok = True
+            for pi in sorted(p["segment_total"]):
+                base_tag = r["values"][pi][bj]
+                cons_tag = r["values"][pi][ej]
+                item_vals = [it["values"].get(pi) or 0 for it in p["items"]]
+                diff = cons_tag - (base_tag + sum(item_vals))
+                tol = 0.5 * p["unit_yen"] * (1 + len(item_vals) + 1)
+                st = ("exact" if diff == 0
+                      else "within_tolerance" if abs(diff) <= tol
+                      else "failed")
+                verifs.append({"period_idx": pi, "diff": diff,
+                               "tolerance": tol, "status": st})
+                if st == "failed":
+                    all_ok = False
+            if not all_ok:
+                problems.append(
+                    f"SEGMENT_RECONCILIATION_VERIFY_FAILED:"
+                    f"{tbl['basis']}:{p['metric_label']}:identity")
+                continue
+
+            def per_list(d):
+                return [d.get(i) for i in range(len(tbl["periods"]))]
+
+            metrics_out.append({
+                "metric_label": p["metric_label"],
+                "element": r["element"], "label_ja": r["label_ja"],
+                "unit_yen": p["unit_yen"], "base_column": base_local,
+                "segment_total": per_list(p["segment_total"]),
+                "items": [{"label_ja": it["label_ja"],
+                           "values": per_list(it["values"])}
+                          for it in p["items"]],
+                "consolidated": per_list(p["consolidated"]),
+                "verification": verifs,
+            })
+            seg_recon_cells += sum(
+                1 for it in p["items"] for v in it["values"].values()
+                if v is not None)
+            # 恒等式検算へ調整内訳を組み込んで再判定する
+            for c in seg_checks:
+                if c["section"] != tbl["section"] \
+                        or c["basis"] != tbl["basis"] \
+                        or c["column"] != "EntityTotalMember" \
+                        or c["element"] != r["element"]:
+                    continue
+                pi = c["period_idx"]
+                if pi not in p["segment_total"]:
+                    continue
+                base_tag = r["values"][pi][bj]
+                item_vals = [it["values"].get(pi) or 0 for it in p["items"]]
+                c["sum_children"] = base_tag + sum(item_vals)
+                c["n_components"] = 1 + len(item_vals)
+                c["diff"] = c["value"] - c["sum_children"]
+                unit = max(c["unit_yen"], p["unit_yen"])
+                c["tolerance"] = 0.5 * unit * (c["n_components"] + 1)
+                c["status"] = (
+                    "exact" if c["diff"] == 0
+                    else "within_tolerance"
+                    if abs(c["diff"]) <= c["tolerance"] else "failed")
+                c["reconciliation"] = {
+                    "source": "segment_reconciliation_textblock",
+                    "base_column": base_local,
+                    "items": [{"label_ja": it["label_ja"],
+                               "value": it["values"].get(pi)}
+                              for it in p["items"]],
+                }
+        if metrics_out:
+            tbl["reconciliation"] = {
+                "source": "segment_reconciliation_textblock",
+                "element": f"jpcrp_cor:{SEG_RECON_LOCAL}",
+                "metrics": metrics_out,
+            }
+        resolved = {m["element"] for m in metrics_out}
+        for el in sorted({c["element"] for c in failed_checks}
+                         - resolved - attempted_elements):
+            problems.append(
+                f"SEGMENT_RECONCILIATION_MISSING_METRIC:"
+                f"{tbl['basis']}:{el}")
+    segment_verification = {
+        "checks": len(seg_checks),
+        "exact": sum(1 for c in seg_checks if c["status"] == "exact"),
+        "within_tolerance": sum(1 for c in seg_checks
+                                if c["status"] == "within_tolerance"),
+        "failed": [c for c in seg_checks if c["status"] == "failed"],
+    }
+    # --- 部分生成の検出（無音の部分生成の禁止） ---
+    # DTS に存在する諸表ロール（期待される表）と生成結果を突き合わせる。
+    expected = set()
+    # 複数インスタンス書類は全セットのロールの和集合で期待を判定する。
+    linkroles_for_expected = all_linkroles if multi_instance \
+        else tree.get("linkroles", [])
+    for lr in linkroles_for_expected:
+        k = expected_kind_from_uri(lr["uri"])
+        if k:
+            b = "consolidated" if is_consolidated_role(lr["uri"]) else "non_consolidated"
+            expected.add((k, b, lr["uri"]))
+    generated = {(s["kind"], s["basis"], s["role"]) for s in statements}
+    for (k, b, uri) in sorted(expected - generated):
+        code = f"MISSING_STATEMENT:{k}/{b}"
+        if code not in problems:
+            problems.append(code)
+    # 生成はされたが値が1件も結合できなかった表は、名前空間の不一致等の
+    # 兆候なので partial として残す。
+    for s in statements:
+        if s["_filled"] == 0:
+            code = f"EMPTY_STATEMENT:{s['kind']}/{s['basis']}"
+            if code not in problems:
+                problems.append(code)
+    # 連結諸表がテキストブロックでしか提出されていない書類（米国基準・
+    # 旧様式 IFRS）の分類。連結の表が生成できておらず、対応する
+    # Consolidated〜TextBlock 要素が存在する場合に、後段のテキスト
+    # ブロック解析工程への引き継ぎとして理由コードを付ける
+    # （生成不可として確定する分類ではない）。
+    tb_keywords = {
+        "BS": ("BalanceSheet", "FinancialPosition"),
+        "PL": ("StatementOfIncome",),
+        "CF": ("CashFlows",),
+        "SE": ("ChangesInEquity", "StatementOfEquity"),
+    }
+    textblocks = tree.get("textblocks", [])
+    for k, kws in tb_keywords.items():
+        if any(s["kind"] == k and s["basis"] == "consolidated" for s in statements):
+            continue
+        if any(tb.startswith("Consolidated") and any(kw in tb for kw in kws)
+               for tb in textblocks):
+            problems.append(f"textblock_parse_pending:{k}/consolidated")
+    # テキストブロック解析の試行（後段工程の組み込み）:
+    # pending の種別について textblock_parse で解析し、検証（貸借一致・
+    # スタック検算・要約照合・金額セルの厳格文法）を通れば source:
+    # textblock として statements に加える。通らなければ理由コードを
+    # TEXTBLOCK_VERIFY_FAILED:<種別>/consolidated:<検証名>（構造が決定的に
+    # 特定できない場合は TEXTBLOCK_LAYOUT_UNSUPPORTED:<種別>/consolidated）
+    # に置き換えて記録し、不合格の数値は出さない。テキストブロック要素
+    # 自体が特定できない種別は pending のまま残す。
+    tb_report = None
+    tb_kinds = [k for k in ("BS", "PL", "CF", "SE")
+                if f"textblock_parse_pending:{k}/consolidated" in problems]
+    if tb_kinds:
+        tb_zip = os.path.join(BASE, "zips", f"{doc_id}.zip")
+        if os.path.exists(tb_zip):
+            tb_statements, tb_report = \
+                textblock_parse.generate_textblock_statements(
+                    tb_zip, silver_rows, meta)
+            for kind in tb_kinds:
+                code = f"textblock_parse_pending:{kind}/consolidated"
+                rep = (tb_report or {}).get(kind)
+                if kind in tb_statements:
+                    st = tb_statements[kind]
+                    filled = 0
+                    for r in st["rows"]:
+                        for v in r["values"]:
+                            if isinstance(v, list):
+                                filled += sum(1 for x in v if x is not None)
+                            elif v is not None:
+                                filled += 1
+                    st["_filled"] = filled
+                    statements.append(st)
+                    problems.remove(code)
+                elif rep and rep.get("status") == "failed":
+                    problems.remove(code)
+                    if rep.get("failure") == "layout":
+                        problems.append(
+                            f"TEXTBLOCK_LAYOUT_UNSUPPORTED:{kind}/consolidated")
+                    else:
+                        problems.append(
+                            f"TEXTBLOCK_VERIFY_FAILED:{kind}/consolidated:"
+                            f"{rep.get('failure')}")
+    if not statements and not expected:
+        problems.append("NO_STATEMENTS")
+    status = "partial" if problems else "ok"
+
+    # BS は連結→個別、PL・CI・CF・SE も同じ並びに整える
+    order = {"BS": 0, "PL": 1, "CI": 2, "CF": 3, "SE": 4}
+    statements.sort(key=lambda s: (order[s["kind"]], 0 if s["basis"] == "consolidated" else 1))
+    stats = {f"{s['kind']}/{s['basis']}": s.pop("_filled") for s in statements}
+    for k, n in notes_filled.items():
+        stats[f"notes:{k}"] = n
+    for k, n in segment_filled.items():
+        stats[f"segments:{k}"] = n
+    if seg_recon_cells:
+        stats["segments:reconciliation"] = seg_recon_cells
+    doc = {
+        "schema_version": 1,
+        "doc_id": doc_id,
+        "parent_doc_id": meta.get("parentDocID"),
+        "edinet_code": meta.get("edinetCode"),
+        "sec_code": meta.get("secCode"),
+        "filer_name": meta.get("filerName"),
+        "doc_type": meta.get("docTypeCode"),
+        "doc_description": meta.get("docDescription"),
+        "period": {"start": meta.get("periodStart"), "end": meta.get("periodEnd")},
+        "fiscal_year_end": meta.get("periodEnd"),
+        "submit_at": meta.get("submitDateTime"),
+        "pdf_url": pdf_url_for(doc_id, meta.get("submitDateTime")),
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generation_status": status,
+        "generation_reasons": problems,
+        "statements": statements,
+        "notes_unattached": unattached_notes,
+        "segments": segment_tables,
+        "single_segment": single_segment and not segment_tables,
+        "segment_verification": segment_verification,
+    }
+    if meta.get("fundCode"):
+        doc["fund_code"] = meta["fundCode"]
+    if len(instances) > 1:
+        # セットごとに取り込み結果を記録する（諸表には instance の
+        # 区別が付く）。Silver の混在による競合キー数は情報として残す。
+        doc["instances"] = instance_results
+        doc["silver_conflict_keys"] = len(conflict_keys)
+    if tb_report:
+        doc["textblock_verification"] = tb_report
+    return doc, stats, status, problems
+
+
+
+def main(argv=None):
+    import argparse
+
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+
+    parser = argparse.ArgumentParser(
+        description="書類単位の財務諸表 JSON を生成する")
+    parser.add_argument("--workspace", required=True,
+                        help="zips/<doc_id>.zip を置く作業ディレクトリ")
+    parser.add_argument("--silver", required=True, help="Silver parquet")
+    parser.add_argument("--catalog", required=True,
+                        help="catalog 形式の書類メタ JSONL")
+    parser.add_argument("--webcache", help="arelle webcache")
+    parser.add_argument("--out-dir", help="出力先（既定: workspace/data）")
+    parser.add_argument("docs", nargs="+", help="対象 doc_id")
+    args = parser.parse_args(argv)
+    configure(args.workspace, webcache=args.webcache)
+    out_dir = args.out_dir or os.path.join(BASE, "data")
+    os.makedirs(out_dir, exist_ok=True)
+    catalog = load_catalog(args.catalog)
+    table = pq.read_table(args.silver)
+    ledger_path = os.path.join(BASE, "generation-ledger.jsonl")
+    failed = 0
+    with open(ledger_path, "a", encoding="utf-8") as lfh:
+        for doc_id in args.docs:
+            t0 = time.perf_counter()
+            rec = {"doc_id": doc_id,
+                   "generated_at": datetime.now(timezone.utc).isoformat(),
+                   "generator": GENERATOR_VERSION}
+            try:
+                if doc_id not in catalog:
+                    raise KeyError(f"doc not in catalog: {doc_id}")
+                sub = table.filter(pc.field("doc_id") == doc_id).to_pylist()
+                if not sub:
+                    rec.update(status="failed", reasons=["E_SILVER_MISSING"])
+                else:
+                    doc, stats, status, reasons = build(doc_id, catalog, sub)
+                    out = os.path.join(out_dir, f"{doc_id}.json")
+                    tmp = out + ".tmp"
+                    with open(tmp, "w", encoding="utf-8") as fh:
+                        json.dump(doc, fh, ensure_ascii=False,
+                                  separators=(",", ":"))
+                    os.replace(tmp, out)
+                    with open(out, "rb") as fh:
+                        payload = fh.read()
+                    rec.update(
+                        status=status, reasons=reasons,
+                        statements=sorted(
+                            f"{s['kind']}/{s['basis']}"
+                            + ("(textblock)"
+                               if s.get("source") == "textblock" else "")
+                            for s in doc["statements"]),
+                        bytes=len(payload),
+                        sha256=hashlib.sha256(payload).hexdigest())
+                    print(f"{doc_id} {doc['filer_name']} status={status} "
+                          f"filled={stats} json={len(payload)}B "
+                          f"({time.perf_counter() - t0:.1f}s)")
+                    if reasons:
+                        print(f"  reasons: {reasons}")
+            except FileNotFoundError as e:
+                rec.update(status="failed", reasons=[f"E_ZIP_MISSING:{e}"])
+                print(f"{doc_id} FAILED E_ZIP_MISSING: {e}")
+            except KeyError as e:
+                rec.update(status="failed",
+                           reasons=[f"E_CATALOG_MISSING:{e}"])
+                print(f"{doc_id} FAILED E_CATALOG_MISSING: {e}")
+            except Exception as e:
+                rec.update(status="failed",
+                           reasons=[f"E_EXCEPTION:{type(e).__name__}:{e}"],
+                           traceback=traceback.format_exc()[-1500:])
+                print(f"{doc_id} FAILED E_EXCEPTION: "
+                      f"{type(e).__name__}: {e}")
+            if rec.get("status") == "failed":
+                failed += 1
+            rec["elapsed_sec"] = round(time.perf_counter() - t0, 1)
+            lfh.write(json.dumps(rec, ensure_ascii=False) + "\n")
+            lfh.flush()
+    return 1 if failed else 0
+
+if __name__ == "__main__":
+    raise SystemExit(main())

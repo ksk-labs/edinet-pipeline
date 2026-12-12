@@ -1,0 +1,226 @@
+name: statements_campaign
+
+# 工程3 財務諸表 JSON の全社・全年度生成キャンペーン。
+# - manifest: v1 索引（固定リビジョン・SHA-256 照合）と v2 catalog 台帳から
+#   statements/manifest.jsonl を作る。段階1は企業分の全社直近年度とその訂正、
+#   段階2は企業分の残り、段階3はファンド分。
+# - run: 提出月ごとに並行生成する。台帳で ok / skipped の書類は飛ばし、
+#   partial / failed は理由コードつきで台帳に残して再実行で再試行する。
+#   HF へのコミットは checkpoint_docs 件ごとにまとめる。
+# - aggregate: 台帳と書類 JSON を突き合わせ、会社ファイルと索引を再構築する。
+# 同じ提出月の run は台帳ファイルを共有するため直列化し、異なる提出月は
+# 並行実行する。並行上限20は計画の仮置きであり、ksk-labs の同時実行上限は
+# 段階1の実 dispatch で測る。
+
+on:
+  workflow_dispatch:
+    inputs:
+      command:
+        description: "実行するコマンド"
+        required: true
+        type: choice
+        options:
+          - manifest
+          - run
+          - aggregate
+      months_json:
+        description: "run の対象提出月 JSON 配列（例: [\"2026-11\",\"2026-10\"]）"
+        required: false
+        type: string
+        default: '["2026-11"]'
+      stage:
+        description: "run の段階（0=全段階、1=直近年度、2=企業分の残り、3=ファンド）"
+        required: false
+        type: choice
+        options:
+          - "0"
+          - "1"
+          - "2"
+          - "3"
+        default: "1"
+      workers:
+        description: "1ジョブ内の並行プロセス数"
+        required: false
+        type: string
+        default: "3"
+      max_docs:
+        description: "1か月あたりの処理書類数の上限（空なら無制限）"
+        required: false
+        type: string
+        default: ""
+      checkpoint_docs:
+        description: "HF へまとめて配置する書類数"
+        required: false
+        type: string
+        default: "500"
+      checkpoint_min_interval_sec:
+        description: "HF コミット間隔の下限秒（最大20並行・約128件/時から570秒）"
+        required: false
+        type: string
+        default: "570"
+      include_partial:
+        description: "aggregate に partial の書類も含める"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  manifest:
+    if: inputs.command == 'manifest'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    concurrency:
+      group: statements-manifest
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Download pinned index from HF v1 (read-only)
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          curl -fL --retry 5 --retry-all-errors --retry-delay 5 -o work/index.parquet \
+            "https://huggingface.co/datasets/Yoshi-Dai/financial-lakehouse/resolve/43540407ea82f792551e145598b1cf50cde6cb78/catalog/documents_index.parquet"
+          echo "68a8c01ea8cc1c952eeeb4b3b1eebf2dd52a3b56b511c45a8f9154b601512997  work/index.parquet" | sha256sum -c -
+      - name: Build statements manifest
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          set -euo pipefail
+          python -m pipeline.statements.campaign manifest \
+            --index work/index.parquet \
+            --work-dir work/statements \
+            --fetch-catalog \
+            --upload | tee work/statements-manifest-result.json
+      - name: Upload manifest evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: statements-manifest
+          path: |
+            work/statements-manifest-result.json
+            work/statements/out/statements/manifest-summary.json
+          if-no-files-found: warn
+
+  run:
+    if: inputs.command == 'run'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 20
+      matrix:
+        month: ${{ fromJSON(inputs.months_json) }}
+    concurrency:
+      group: statements-run-${{ matrix.month }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install arelle-release==2.47.5
+      - name: Restore arelle taxonomy cache
+        uses: actions/cache@v4
+        with:
+          path: work/statements/webcache
+          key: statements-arelle-2.47.5-${{ matrix.month }}
+          restore-keys: |
+            statements-arelle-2.47.5-
+      - name: Generate statements for one submission month
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          MONTH: ${{ matrix.month }}
+          STAGE: ${{ inputs.stage }}
+          WORKERS: ${{ inputs.workers }}
+          MAX_DOCS: ${{ inputs.max_docs }}
+          CHECKPOINT_DOCS: ${{ inputs.checkpoint_docs }}
+          CHECKPOINT_MIN_INTERVAL_SEC: ${{ inputs.checkpoint_min_interval_sec }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$MONTH" =~ ^[0-9]{4}-(0[1-9]|1[0-2])$ ]]; then
+            echo "month must be in YYYY-MM format: $MONTH" >&2
+            exit 1
+          fi
+          if ! [[ "$WORKERS" =~ ^[1-9][0-9]*$ ]]; then
+            echo "workers must be a positive integer: $WORKERS" >&2
+            exit 1
+          fi
+          if ! [[ "$CHECKPOINT_DOCS" =~ ^[1-9][0-9]*$ ]]; then
+            echo "checkpoint_docs must be a positive integer: $CHECKPOINT_DOCS" >&2
+            exit 1
+          fi
+          if ! [[ "$CHECKPOINT_MIN_INTERVAL_SEC" =~ ^[0-9]+$ ]]; then
+            echo "checkpoint_min_interval_sec must be a non-negative integer: $CHECKPOINT_MIN_INTERVAL_SEC" >&2
+            exit 1
+          fi
+          args=(run --month "$MONTH" --stage "$STAGE"
+                --work-dir work/statements --workers "$WORKERS"
+                --checkpoint-docs "$CHECKPOINT_DOCS"
+                --checkpoint-min-interval-sec "$CHECKPOINT_MIN_INTERVAL_SEC"
+                --upload)
+          if [ -n "$MAX_DOCS" ]; then
+            if ! [[ "$MAX_DOCS" =~ ^[1-9][0-9]*$ ]]; then
+              echo "max_docs must be a positive integer: $MAX_DOCS" >&2
+              exit 1
+            fi
+            args+=(--max-docs "$MAX_DOCS")
+          fi
+          python -m pipeline.statements.campaign "${args[@]}" \
+            | tee "work/statements-result-${MONTH}.json"
+      - name: Upload ledger evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: statements-ledger-${{ matrix.month }}
+          path: |
+            work/statements-result-${{ matrix.month }}.json
+            work/statements/out/statements/ledger/month=${{ matrix.month }}.jsonl
+            work/statements/out/statements/ledger/month=${{ matrix.month }}.summary.json
+          if-no-files-found: warn
+
+  aggregate:
+    if: inputs.command == 'aggregate'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    concurrency:
+      group: statements-aggregate
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Aggregate company files and index
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          INCLUDE_PARTIAL: ${{ inputs.include_partial }}
+        run: |
+          set -euo pipefail
+          args=(aggregate --work-dir work/statements --upload)
+          if [ "$INCLUDE_PARTIAL" = "true" ]; then
+            args+=(--include-partial)
+          fi
+          python -m pipeline.statements.campaign "${args[@]}" \
+            | tee work/statements-aggregate-result.json
+      - name: Upload aggregate evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: statements-aggregate
+          path: |
+            work/statements-aggregate-result.json
+            work/statements/out/statements/index.json
+          if-no-files-found: warn
