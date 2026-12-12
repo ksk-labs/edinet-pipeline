@@ -97,6 +97,7 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           set -euo pipefail
+          mkdir -p work
           python -m pipeline.statements.campaign manifest \
             --index work/index.parquet \
             --work-dir work/statements \
@@ -154,6 +155,7 @@ jobs:
           CHECKPOINT_MIN_INTERVAL_SEC: ${{ inputs.checkpoint_min_interval_sec }}
         run: |
           set -euo pipefail
+          mkdir -p work
           if ! [[ "$MONTH" =~ ^[0-9]{4}-(0[1-9]|1[0-2])$ ]]; then
             echo "month must be in YYYY-MM format: $MONTH" >&2
             exit 1
@@ -218,6 +220,7 @@ jobs:
           INCLUDE_PARTIAL: ${{ inputs.include_partial }}
         run: |
           set -euo pipefail
+          mkdir -p work
           args=(aggregate --work-dir work/statements --upload)
           if [ "$INCLUDE_PARTIAL" = "true" ]; then
             args+=(--include-partial)
