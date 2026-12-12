@@ -57,6 +57,7 @@ LEDGER_PATH = "statements/ledger/month={month}.jsonl"
 SUMMARY_PATH = "statements/ledger/month={month}.summary.json"
 COMPANY_PATH = "statements/company/{key}.json"
 INDEX_PATH = "statements/index.json"
+FAILURE_PATH = "statements/failure/{name}"
 
 TARGET_DOC_TYPES = ("120", "130")
 DONE_STATUSES = ("ok", "skipped")
@@ -1341,6 +1342,76 @@ def _non_negative_float(value):
     return number
 
 
+_SECRET_PATTERNS = (
+    # HF トークンの形。例外本文へ混ざっても記録に残さない。
+    re.compile(r"hf_[A-Za-z0-9]{10,}"),
+    # Authorization ヘッダの値。
+    re.compile(r"(?i)(authorization\s*[:=]\s*(?:bearer\s+)?)\S+"),
+)
+
+
+def _redact_secrets(text):
+    """失敗記録へ秘密が混ざらないよう伏せる。
+
+    環境変数 HF_TOKEN の実値が本文に現れた場合はそのまま置換し、
+    トークンの形をした文字列と Authorization の値も伏せる。
+    """
+    token = os.environ.get("HF_TOKEN")
+    if token:
+        text = text.replace(token, "[redacted]")
+    for pattern in _SECRET_PATTERNS:
+        text = pattern.sub(
+            lambda m: (m.group(1) + "[redacted]")
+            if m.lastindex else "[redacted]", text)
+    return text
+
+
+def _write_failure_record(work_dir, exc):
+    """例外のトレースバックを作業ディレクトリへ残す。
+
+    ジョブのログ本文を取得できない経路があるため、失敗の実物を
+    成果物（artifact）へ載せられる形でファイルに書く。書き出しに
+    失敗しても元の例外を隠さないよう、ここでは例外を伝播させない。
+    戻り値は書いたファイルのパスで、書けなかった場合は None。
+    """
+    try:
+        os.makedirs(work_dir, exist_ok=True)
+        path = os.path.join(work_dir, "failure.txt")
+        header = (f"failed_at: {datetime.now(timezone.utc).isoformat()}\n"
+                  f"exception: {type(exc).__name__}: {exc}\n\n")
+        body = "".join(traceback.format_exception(
+            type(exc), exc, exc.__traceback__))
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write(_redact_secrets(header + body))
+        print(f"failure record written: {path}", file=sys.stderr)
+        return path
+    except Exception as write_exc:  # noqa: BLE001 元の例外を隠さない
+        print(f"failure record could not be written: {write_exc!r}",
+              file=sys.stderr)
+        return None
+
+
+def _publish_failure_record(args, local_path):
+    """失敗記録を HF へ配置する。配置の失敗は元の例外を隠さない。
+
+    成果物（artifact）は取得経路の制約で読めない場合があるため、
+    確実に読める HF の statements/failure/ へも置く。ファイル名は
+    コマンド・対象・日時で一意にし、並行ジョブどうしで衝突しない。
+    """
+    target = args.month if args.command == "run" else "all"
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    name = f"{args.command}-{target}-{stamp}.txt"
+    try:
+        publish_files(
+            [(FAILURE_PATH.format(name=name), local_path)],
+            f"statements: failure record {args.command} {target}")
+        print(f"failure record published: "
+              f"{FAILURE_PATH.format(name=name)}", file=sys.stderr)
+    except Exception as publish_exc:  # noqa: BLE001 元の例外を隠さない
+        print(f"failure record could not be published: {publish_exc!r}",
+              file=sys.stderr)
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="財務諸表 JSON 生成キャンペーン")
@@ -1386,28 +1457,37 @@ def main(argv=None):
     p.add_argument("--upload", action="store_true")
 
     args = parser.parse_args(argv)
-    if args.command == "manifest":
-        result = run_manifest(
-            args.index, work_dir=args.work_dir, out_dir=args.out_dir,
-            catalog_dir=args.catalog_dir,
-            fetch_catalog=args.fetch_catalog, upload=args.upload)
-    elif args.command == "run":
-        result = run_month(
-            args.month, stage=args.stage, work_dir=args.work_dir,
-            out_dir=args.out_dir, manifest_file=args.manifest_file,
-            silver_file=args.silver_file, zip_dir=args.zip_dir,
-            workers=args.workers, max_docs=args.max_docs,
-            doc_ids=args.doc_ids, upload=args.upload,
-            fetch_ledger=not args.no_fetch_ledger,
-            checkpoint_docs=args.checkpoint_docs,
-            checkpoint_min_interval_sec=
-            args.checkpoint_min_interval_sec)
-    else:
-        result = run_aggregate(
-            work_dir=args.work_dir, input_dir=args.input_dir,
-            out_dir=args.out_dir, include_partial=args.include_partial,
-            upload=args.upload, publish_chunk=args.publish_chunk,
-            publish_min_interval_sec=args.publish_min_interval_sec)
+    try:
+        if args.command == "manifest":
+            result = run_manifest(
+                args.index, work_dir=args.work_dir, out_dir=args.out_dir,
+                catalog_dir=args.catalog_dir,
+                fetch_catalog=args.fetch_catalog, upload=args.upload)
+        elif args.command == "run":
+            result = run_month(
+                args.month, stage=args.stage, work_dir=args.work_dir,
+                out_dir=args.out_dir, manifest_file=args.manifest_file,
+                silver_file=args.silver_file, zip_dir=args.zip_dir,
+                workers=args.workers, max_docs=args.max_docs,
+                doc_ids=args.doc_ids, upload=args.upload,
+                fetch_ledger=not args.no_fetch_ledger,
+                checkpoint_docs=args.checkpoint_docs,
+                checkpoint_min_interval_sec=
+                args.checkpoint_min_interval_sec)
+        else:
+            result = run_aggregate(
+                work_dir=args.work_dir, input_dir=args.input_dir,
+                out_dir=args.out_dir, include_partial=args.include_partial,
+                upload=args.upload, publish_chunk=args.publish_chunk,
+                publish_min_interval_sec=args.publish_min_interval_sec)
+    except Exception as exc:
+        # 失敗の実物を成果物へ残してから、従来どおり失敗として伝える。
+        # upload 有効時は HF へも配置し、成果物が読めない経路でも
+        # エラー本文を確認できるようにする。
+        local_path = _write_failure_record(args.work_dir, exc)
+        if args.upload and local_path:
+            _publish_failure_record(args, local_path)
+        raise
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 

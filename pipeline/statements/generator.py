@@ -139,7 +139,7 @@ try:
 except ImportError:  # スクリプトとして直接実行された場合
     import textblock as textblock_parse
 
-GENERATOR_VERSION = "statements-generator-2"
+GENERATOR_VERSION = "statements-generator-3"
 HF_DATASET = "Yoshi-Dai/financial-lakehouse-v2"
 _PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 EXTRACTOR_DIR = os.path.join(_PACKAGE_DIR, "extractors")
