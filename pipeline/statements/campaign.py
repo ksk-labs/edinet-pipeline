@@ -1,0 +1,1375 @@
+"""財務諸表 JSON の全社・全年度生成キャンペーン。
+
+段階と配置は 2026-12-12 の生成計画に従う。
+
+- 母数は有価証券報告書（120）と訂正有価証券報告書（130）の全件。
+  マニフェスト（statements/manifest.jsonl）に提出月と段階を持たせる。
+  段階1は企業分（府令010、証券コードあり、XBRL あり）の全社直近年度と
+  その訂正書類。段階2は
+  企業分の残り、段階3はファンド分（府令030）。
+- 生成は提出月単位。書類 zip は v1 日次 tar を主経路とし、v1 索引に
+  無い直近書類は v2 raw/ の個別 zip を使う。Silver は提出月の
+  silver/month=<提出月>/silver.parquet を1回だけ読む。
+- 再開判定は「マニフェスト − 台帳で完了した分」。完了は ok と
+  XBRL なしの skipped。partial / failed は理由コードつきで台帳に残し、
+  再実行で再試行する。書類 JSON を書いてから台帳へ記録する。
+- HF への配置は statements/doc/<doc_id>.json と
+  statements/ledger/month=<提出月>.jsonl。月次ジョブ内では一定件数ごとに
+  まとめて1コミットにし、書類ごとのコミットはしない。
+- 集約は台帳と書類 JSON を突き合わせ、statements/company/<キー>.json と
+  statements/index.json を決定的に再構築する。既定では ok 分だけを入れ、
+  partial を含める場合は明示指定する。
+"""
+import argparse
+import concurrent.futures
+import hashlib
+import json
+import multiprocessing
+import os
+import re
+import shutil
+import sys
+import tarfile
+import time
+import traceback
+from collections import Counter, defaultdict
+from datetime import date, datetime, timezone
+
+import pyarrow.parquet as pq
+from huggingface_hub import CommitOperationAdd, HfApi, hf_hub_download, \
+    snapshot_download
+from huggingface_hub.errors import EntryNotFoundError
+
+from ..hf_sync import _with_retry
+from ..ledger import JsonlLedger
+from . import generator
+
+V1_REPO = "Yoshi-Dai/financial-lakehouse"
+V2_REPO = "Yoshi-Dai/financial-lakehouse-v2"
+# v1 は既存バックフィルと同じ固定リビジョンだけを読む。索引の照合は
+# ワークフロー側で SHA-256 を確認してから渡す。
+V1_REVISION = "43540407ea82f792551e145598b1cf50cde6cb78"
+
+MANIFEST_PATH = "statements/manifest.jsonl"
+MANIFEST_SUMMARY_PATH = "statements/manifest-summary.json"
+DOC_PATH = "statements/doc/{doc_id}.json"
+LEDGER_PATH = "statements/ledger/month={month}.jsonl"
+SUMMARY_PATH = "statements/ledger/month={month}.summary.json"
+COMPANY_PATH = "statements/company/{key}.json"
+INDEX_PATH = "statements/index.json"
+
+TARGET_DOC_TYPES = ("120", "130")
+DONE_STATUSES = ("ok", "skipped")
+DEFAULT_CHECKPOINT_DOCS = 500
+# HF のコミット作成レート制限（約128件/時、2026-11-20 実測）に対し、
+# 月次ジョブの通常規模（平均677件）では2コミット、最大規模
+# （3,274件）でも7コミットに収まる件数として選んだ。件数だけでは
+# 生成が速い場合に頻度が上がるため、時間間隔の下限も併用する。
+# run は最大20ジョブ並行を前提に 20 * 3600 / 128 = 562.5 秒を
+# 切り上げて570秒、aggregate は単独実行を前提に 3600 / 128 =
+# 28.125 秒を切り上げて30秒とする。並行度を変える場合はこの導出で
+# --checkpoint-min-interval-sec も変える。
+DEFAULT_CHECKPOINT_MIN_INTERVAL_SEC = 570
+DEFAULT_AGGREGATE_MIN_INTERVAL_SEC = 30
+_TAR_RE = re.compile(
+    r"raw/edinet/year=(\d{4})/month=(\d{2})/day=(\d{2})/zip/")
+
+
+def _now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def _text(value):
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return value.isoformat(sep=" ", timespec="seconds")
+    if isinstance(value, date):
+        return value.isoformat()
+    text = str(value).strip()
+    return text or None
+
+
+def _bool(value):
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return False
+    return str(value).strip().lower() in ("1", "true", "yes", "y")
+
+
+def _sec_code(value):
+    text = _text(value)
+    if text and text.startswith("JP:"):
+        return text[3:]
+    return text
+
+
+def _submit_month(submit_at):
+    text = _text(submit_at)
+    return text[:7] if text and len(text) >= 7 else None
+
+
+def _company_key(row):
+    return row.get("fund_code") or row.get("edinet_code") or \
+        row.get("sec_code") or row.get("doc_id")
+
+
+def tar_path_of(raw_zip_path):
+    """v1 索引の raw_zip_path から日次 tar の配置先を作る。"""
+    if not raw_zip_path:
+        return None
+    match = _TAR_RE.match(raw_zip_path)
+    if not match:
+        return None
+    year, month, day = match.groups()
+    return f"raw/edinet/{year}/{month}/{day}.tar"
+
+
+def _manifest_row_from_index(row):
+    submit_at = _text(row.get("submit_at"))
+    return {
+        "doc_id": row["doc_id"],
+        "submit_month": _submit_month(submit_at),
+        "submit_at": submit_at,
+        "doc_type": _text(row.get("doc_type")),
+        "ordinance_code": _text(row.get("ordinance_code")),
+        "form_code": _text(row.get("form_code")),
+        "edinet_code": _text(row.get("edinet_code")),
+        "fund_code": _text(row.get("fund_code")),
+        "sec_code": _sec_code(row.get("code")),
+        "filer_name": _text(row.get("company_name")),
+        "doc_description": _text(row.get("title")),
+        "period_start": _text(row.get("period_start")),
+        "period_end": _text(row.get("period_end")),
+        "parent_doc_id": _text(row.get("parent_doc_id")),
+        "xbrl_flag": _bool(row.get("xbrl_flag")),
+        "raw_zip_path": _text(row.get("raw_zip_path")),
+        "accounting_standard": _text(row.get("accounting_standard")),
+        "source": "v1_index",
+    }
+
+
+def _manifest_row_from_catalog(row):
+    submit_at = _text(row.get("submitDateTime"))
+    return {
+        "doc_id": row["docID"],
+        "submit_month": _submit_month(submit_at),
+        "submit_at": submit_at,
+        "doc_type": _text(row.get("docTypeCode")),
+        "ordinance_code": _text(row.get("ordinanceCode")),
+        "form_code": _text(row.get("formCode")),
+        "edinet_code": _text(row.get("edinetCode")),
+        "fund_code": _text(row.get("fundCode")),
+        "sec_code": _sec_code(row.get("secCode")),
+        "filer_name": _text(row.get("filerName")),
+        "doc_description": _text(row.get("docDescription")),
+        "period_start": _text(row.get("periodStart")),
+        "period_end": _text(row.get("periodEnd")),
+        "parent_doc_id": _text(row.get("parentDocID")),
+        "xbrl_flag": _bool(row.get("xbrlFlag")),
+        "raw_zip_path": None,
+        "accounting_standard": None,
+        "source": "v2_catalog",
+    }
+
+
+def assign_stages(rows):
+    """マニフェスト行へ生成段階を付ける。
+
+    段階1は府令010・証券コードあり・XBRL ありの有報から会社ごとに
+    直近年度を選び、その書類を親とする訂正有報も含める。XBRL なしの
+    有報は直近年度の候補にしないため、直近有報が XBRL なしの会社では
+    XBRL ありの前年度が段階1になる。訂正の親が訂正である連鎖も、
+    親を辿って段階1へ含める。訂正だけを後回しにすると直近年度の
+    確定値が画面に出ないためである。ファンドは段階3、それ以外
+    （府令020を含む）は段階2とする。
+    """
+    latest = {}
+    for row in rows:
+        if row.get("doc_type") != "120" or not row.get("xbrl_flag"):
+            continue
+        if row.get("ordinance_code") != "010" or not row.get("sec_code"):
+            continue
+        key = row.get("edinet_code") or row.get("sec_code")
+        if not key:
+            continue
+        rank = (row.get("period_end") or "", row.get("submit_at") or "",
+                row["doc_id"])
+        if key not in latest or rank > latest[key][0]:
+            latest[key] = (rank, row["doc_id"])
+    stage1 = {doc_id for _rank, doc_id in latest.values()}
+    # parent_doc_id が原本を指す場合も直前の訂正を指す場合も拾えるよう、
+    # 追加が止まるまで連鎖を辿る。
+    changed = True
+    while changed:
+        changed = False
+        for row in rows:
+            if row.get("doc_type") == "130" and \
+                    row["doc_id"] not in stage1 and \
+                    row.get("parent_doc_id") in stage1:
+                stage1.add(row["doc_id"])
+                changed = True
+    for row in rows:
+        if row["doc_id"] in stage1:
+            row["stage"] = 1
+        elif row.get("ordinance_code") == "030" or row.get("fund_code"):
+            row["stage"] = 3
+        else:
+            row["stage"] = 2
+    return rows
+
+
+def build_manifest(index_rows, catalog_rows=()):
+    """v1 索引と v2 catalog 台帳から対象書類マニフェストを作る。"""
+    by_id = {}
+    for row in index_rows:
+        if _text(row.get("doc_type")) not in TARGET_DOC_TYPES:
+            continue
+        item = _manifest_row_from_index(row)
+        by_id[item["doc_id"]] = item
+    for row in catalog_rows:
+        if _text(row.get("docTypeCode")) not in TARGET_DOC_TYPES:
+            continue
+        if not row.get("docID"):
+            continue
+        item = _manifest_row_from_catalog(row)
+        existing = by_id.get(item["doc_id"])
+        if existing is None:
+            by_id[item["doc_id"]] = item
+            continue
+        for key, value in item.items():
+            if existing.get(key) in (None, "") and value not in (None, ""):
+                existing[key] = value
+        existing["source"] = "v1_index+v2_catalog"
+    rows = sorted(by_id.values(),
+                  key=lambda r: (r.get("submit_at") or "", r["doc_id"]))
+    return assign_stages(rows)
+
+
+def manifest_summary(rows):
+    return {
+        "generated_at": _now(),
+        "generator_version": generator.GENERATOR_VERSION,
+        "documents": len(rows),
+        "xbrl_documents": sum(1 for r in rows if r.get("xbrl_flag")),
+        "without_xbrl": sum(1 for r in rows if not r.get("xbrl_flag")),
+        "by_stage": dict(sorted(Counter(
+            str(r.get("stage")) for r in rows).items())),
+        "by_doc_type": dict(sorted(Counter(
+            r.get("doc_type") or "" for r in rows).items())),
+        "by_ordinance": dict(sorted(Counter(
+            r.get("ordinance_code") or "" for r in rows).items())),
+        "submit_months": sorted({r["submit_month"] for r in rows
+                                  if r.get("submit_month")}),
+        # 提出月が取れない行はどの月次ジョブでも処理されないため、
+        # 件数を要約へ明示して無音で残さない。
+        "without_submit_month": sum(
+            1 for r in rows if not r.get("submit_month")),
+        "without_submit_month_doc_ids": [
+            r["doc_id"] for r in rows if not r.get("submit_month")][:20],
+    }
+
+
+def catalog_meta(row):
+    """マニフェスト行を生成器が読む catalog 形式へ写す。"""
+    return {
+        "docID": row["doc_id"],
+        "edinetCode": row.get("edinet_code"),
+        "secCode": row.get("sec_code"),
+        "filerName": row.get("filer_name"),
+        "fundCode": row.get("fund_code"),
+        "docTypeCode": row.get("doc_type"),
+        "docDescription": row.get("doc_description"),
+        "periodStart": row.get("period_start"),
+        "periodEnd": row.get("period_end"),
+        "submitDateTime": row.get("submit_at"),
+        "parentDocID": row.get("parent_doc_id"),
+    }
+
+
+def write_json(path, value):
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(value, fh, ensure_ascii=False, separators=(",", ":"))
+        fh.write("\n")
+    os.replace(tmp, path)
+
+
+def write_jsonl(path, rows):
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        for row in rows:
+            fh.write(json.dumps(row, ensure_ascii=False) + "\n")
+    os.replace(tmp, path)
+
+
+def read_jsonl(path, strict=False):
+    """JSONL を読む。
+
+    台帳は壊れた行を「記録なし」として再生成側へ倒せるため既定では
+    読み飛ばす。マニフェストや catalog のように、行を落とすと対象
+    書類が無音で外れる入力は strict=True で例外にする。
+    """
+    rows = []
+    if not path or not os.path.exists(path):
+        return rows
+    with open(path, encoding="utf-8") as fh:
+        for lineno, line in enumerate(fh, 1):
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                rows.append(json.loads(line))
+            except ValueError:
+                if strict:
+                    raise ValueError(
+                        f"JSONL の壊れた行があります: {path}:{lineno}")
+                continue
+    return rows
+
+
+def latest_ledger_entries(entries):
+    """台帳行から doc_id ごとの最新状態を作る。"""
+    latest = {}
+    for entry in entries:
+        doc_id = entry.get("doc_id")
+        if not doc_id:
+            continue
+        rank = (entry.get("processed_at") or entry.get("generated_at") or "",
+                entry.get("generator_version") or "")
+        if doc_id not in latest or rank >= latest[doc_id][0]:
+            latest[doc_id] = (rank, entry)
+    return {doc_id: entry for doc_id, (_rank, entry) in latest.items()}
+
+
+def pending_rows(rows, ledger_entries, stage=0, doc_ids=None,
+                 max_docs=None):
+    """再開判定を通った未完了行を返す。
+
+    ok / skipped は飛ばす。ただし ok は生成器の版が現行と一致する
+    場合だけ完了とし、生成器を直した後の旧版 ok は再生成する
+    （版混在の防止）。doc_ids 明示時は完了判定と stage フィルタの
+    両方を迂回する明示再実行とする。
+    """
+    latest = latest_ledger_entries(ledger_entries)
+    wanted = set(doc_ids or ())
+    pending = []
+    for row in rows:
+        if wanted:
+            if row["doc_id"] not in wanted:
+                continue
+        else:
+            if stage and row.get("stage") != stage:
+                continue
+            entry = latest.get(row["doc_id"])
+            if entry and entry.get("status") == "skipped":
+                continue
+            if entry and entry.get("status") == "ok" and \
+                    entry.get("generator_version") == \
+                    generator.GENERATOR_VERSION:
+                continue
+        pending.append(row)
+    pending.sort(key=lambda r: (r.get("submit_at") or "", r["doc_id"]))
+    if max_docs:
+        pending = pending[:max_docs]
+    return pending
+
+
+def _download_or_none(repo_id, filename, local_dir, revision=None):
+    try:
+        return _with_retry(
+            f"download {filename}",
+            lambda: hf_hub_download(
+                repo_id=repo_id, filename=filename, repo_type="dataset",
+                revision=revision, local_dir=local_dir))
+    except EntryNotFoundError:
+        return None
+
+
+_LAST_PUBLISH_AT = None
+
+
+def publish_files(files, message, api=None, min_interval_sec=0):
+    """(配置先, ローカルパス) の列を HF へ1コミットで置く。
+
+    min_interval_sec は同一プロセス内のコミット間隔の下限。HF の
+    コミット作成レート制限（約128件/時）に対する時間基準の歯止めで、
+    生成が速い場合でも頻度が上限を超えないようにする。
+    """
+    global _LAST_PUBLISH_AT
+    if not files:
+        return None
+    if min_interval_sec and _LAST_PUBLISH_AT is not None:
+        wait = min_interval_sec - (time.monotonic() - _LAST_PUBLISH_AT)
+        if wait > 0:
+            time.sleep(wait)
+    api = api or HfApi()
+    operations = [CommitOperationAdd(path_in_repo=path,
+                                     path_or_fileobj=local)
+                  for path, local in files]
+    result = _with_retry(
+        "statements commit",
+        lambda: api.create_commit(
+            repo_id=V2_REPO, repo_type="dataset", operations=operations,
+            commit_message=message))
+    _LAST_PUBLISH_AT = time.monotonic()
+    return result
+
+
+def fetch_catalog_rows(work_dir):
+    """v2 catalog 台帳の全行を読む。直近書類の補完に使う。"""
+    local_dir = os.path.join(work_dir, "catalog-snapshot")
+    _with_retry(
+        "catalog snapshot",
+        lambda: snapshot_download(
+            repo_id=V2_REPO, repo_type="dataset", local_dir=local_dir,
+            allow_patterns=["catalog/month=*/ledger.jsonl"]))
+    rows = []
+    for root, _dirs, files in os.walk(local_dir):
+        for name in sorted(files):
+            if name == "ledger.jsonl":
+                rows.extend(read_jsonl(os.path.join(root, name), strict=True))
+    return rows
+
+
+def load_catalog_dir(path):
+    rows = []
+    for root, _dirs, files in os.walk(path):
+        for name in sorted(files):
+            if name.endswith(".jsonl"):
+                rows.extend(read_jsonl(os.path.join(root, name), strict=True))
+    return rows
+
+
+def load_silver_by_doc(path, wanted=None):
+    """Silver parquet を doc_id ごとの行列へ分ける。"""
+    table = pq.read_table(path)
+    wanted = set(wanted) if wanted is not None else None
+    grouped = defaultdict(list)
+    for row in table.to_pylist():
+        doc_id = row.get("doc_id")
+        if wanted is not None and doc_id not in wanted:
+            continue
+        grouped[doc_id].append({
+            "element": row.get("element"),
+            "context_start": _text(row.get("context_start")),
+            "context_end": _text(row.get("context_end")),
+            "dimension": row.get("dimension") or "",
+            "value": row.get("value"),
+        })
+    return dict(grouped)
+
+
+def fetch_pdf_index(rows, api=None):
+    """提出日ごとの PDF 実在一覧を1回ずつ取得する。
+
+    一覧取得は HfApi.list_repo_tree を使い、tree API のページングを
+    ライブラリ側で辿らせる（繁忙日でも切り捨てない）。取得に失敗した
+    日は pdf_url が付かない劣化になるため、黙って空集合にせず
+    標準エラーへ理由を出す。提出日ごとに最大31回の取得が月次ジョブ
+    ごとに発生し、20ジョブ並行では未認証 API 取得が集中する点は
+    作業記録に残す。
+    """
+    index = {}
+    dates = sorted({(r.get("submit_at") or "")[:10].replace("-", "/")
+                    for r in rows if r.get("submit_at")})
+    api = api or HfApi()
+    for day in dates:
+        try:
+            items = api.list_repo_tree(
+                V2_REPO, path_in_repo=f"raw/edinet/{day}/pdf",
+                repo_type="dataset", recursive=False)
+            index[day] = {item.path.rsplit("/", 1)[-1] for item in items
+                          if getattr(item, "path", "").endswith(".pdf")}
+        except Exception as exc:
+            print(f"warning: PDF 実在確認に失敗しました {day}: "
+                  f"{type(exc).__name__}: {exc}", file=sys.stderr)
+            index[day] = set()
+    return index
+
+
+_SILVER_BY_DOC = {}
+_WORKER_SLOT = 0
+
+
+def _init_worker(counter):
+    """プロセスプールのワーカーへ安定したスロット番号を割り当てる。
+
+    arelle webcache を worker-<slot> で分けることで、actions/cache から
+    復元した前回ジョブのキャッシュを今回も使えるようにする
+    （pid で分けると復元分が使われない）。
+    """
+    global _WORKER_SLOT
+    with counter.get_lock():
+        _WORKER_SLOT = counter.value
+        counter.value += 1
+
+
+def _ledger_entry(row, status, reasons, started, **extra):
+    entry = {
+        "doc_id": row["doc_id"],
+        "submit_month": row.get("submit_month"),
+        "stage": row.get("stage"),
+        "status": status,
+        "reasons": list(reasons),
+        "generator_version": generator.GENERATOR_VERSION,
+        "processed_at": _now(),
+        "elapsed_sec": round(time.perf_counter() - started, 3),
+    }
+    entry.update(extra)
+    return entry
+
+
+def _generate_one(task):
+    """1書類を生成する。失敗は月次ジョブを落とさず理由コードで返す。
+
+    configure・zip コピー・生成・出力書き込みのすべてを隔離し、
+    書類ごとの作業ディレクトリ（zip 写しと抽出ツリー）は成否に
+    かかわらず消す。書類 JSON は out_dir 側に残るため、checkpoint
+    前に消しても成果物は失われない。
+    """
+    row, zip_path, work_dir, out_dir, webcache, pdf_index = task
+    started = time.perf_counter()
+    doc_id = row["doc_id"]
+    doc_workspace = os.path.join(work_dir, "docs", doc_id)
+    try:
+        silver_rows = _SILVER_BY_DOC.get(doc_id) or []
+        if not silver_rows:
+            return _ledger_entry(row, "failed", ["E_SILVER_MISSING"],
+                                 started)
+        try:
+            generator.configure(
+                doc_workspace,
+                webcache=os.path.join(webcache,
+                                      f"worker-{_WORKER_SLOT}"),
+                pdf_index=pdf_index)
+        except Exception as exc:
+            return _ledger_entry(
+                row, "failed",
+                [f"E_WORKSPACE:{type(exc).__name__}:{exc}"], started,
+                traceback=traceback.format_exc()[-1500:])
+        dest_zip = os.path.join(doc_workspace, "zips", f"{doc_id}.zip")
+        try:
+            if os.path.abspath(zip_path) != os.path.abspath(dest_zip):
+                shutil.copyfile(zip_path, dest_zip)
+        except FileNotFoundError as exc:
+            return _ledger_entry(
+                row, "failed", [f"E_ZIP_MISSING:{exc}"], started)
+        except Exception as exc:
+            return _ledger_entry(
+                row, "failed",
+                [f"E_ZIP_COPY:{type(exc).__name__}:{exc}"], started,
+                traceback=traceback.format_exc()[-1500:])
+        try:
+            doc, stats, status, reasons = generator.build(
+                doc_id, {doc_id: catalog_meta(row)}, silver_rows)
+        except FileNotFoundError as exc:
+            return _ledger_entry(
+                row, "failed", [f"E_ZIP_MISSING:{exc}"], started)
+        except Exception as exc:
+            return _ledger_entry(
+                row, "failed",
+                [f"E_EXCEPTION:{type(exc).__name__}:{exc}"], started,
+                traceback=traceback.format_exc()[-1500:])
+        out_path = os.path.join(out_dir, "doc", f"{doc_id}.json")
+        try:
+            write_json(out_path, doc)
+            with open(out_path, "rb") as fh:
+                payload = fh.read()
+        except Exception as exc:
+            return _ledger_entry(
+                row, "failed",
+                [f"E_OUTPUT_WRITE:{type(exc).__name__}:{exc}"], started,
+                traceback=traceback.format_exc()[-1500:])
+        return _ledger_entry(
+            row, status, reasons, started,
+            statements=sorted(
+                f"{s['kind']}/{s['basis']}"
+                + ("(textblock)" if s.get("source") == "textblock" else "")
+                for s in doc.get("statements", [])),
+            filled=stats,
+            bytes=len(payload),
+            sha256=hashlib.sha256(payload).hexdigest(),
+            local_path=out_path)
+    finally:
+        shutil.rmtree(doc_workspace, ignore_errors=True)
+
+
+def _direct_zip_path(row):
+    day = (row.get("submit_at") or "")[:10].replace("-", "/")
+    if len(day) != 10:
+        return None
+    return f"raw/edinet/{day}/zip/{row['doc_id']}.zip"
+
+
+def _acquire_direct(row, work_dir):
+    """v2 raw の個別 zip を取得する。失敗は理由コードで返し伝播させない。"""
+    filename = _direct_zip_path(row)
+    if not filename:
+        return None, "E_ZIP_PATH_MISSING"
+    local_dir = os.path.join(work_dir, "downloads")
+    try:
+        path = _download_or_none(V2_REPO, filename, local_dir)
+        if not path:
+            return None, "E_ZIP_MISSING:v2_raw"
+        dest = os.path.join(work_dir, "zips", f"{row['doc_id']}.zip")
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        # downloads 側に写しを残さないよう移動する。
+        shutil.move(path, dest)
+        return dest, "v2_raw"
+    except Exception as exc:
+        return None, f"E_ZIP_ACQUIRE:{type(exc).__name__}:{exc}"
+
+
+def _acquire_tar_group(rows, tar_path, work_dir):
+    """日次 tar を1回取得し、必要な zip だけを取り出す。
+
+    tar の取得・展開の失敗はグループ全体を落とさず、書類ごとに
+    v2 raw へフォールバックし、それも失敗すれば理由コードで返す。
+    tar 内の対象は zip/ 配下の項目だけに限る（同名ファイルの後勝ちを
+    防ぐ）。
+    """
+    local_dir = os.path.join(work_dir, "downloads")
+    found = {}
+    tar_local = None
+    try:
+        tar_local = _download_or_none(
+            V1_REPO, tar_path, local_dir, revision=V1_REVISION)
+    except Exception as exc:
+        print(f"warning: tar 取得に失敗しました {tar_path}: "
+              f"{type(exc).__name__}: {exc}", file=sys.stderr)
+    if tar_local:
+        wanted = {r["doc_id"] for r in rows}
+        try:
+            with tarfile.open(tar_local) as tf:
+                for member in tf.getmembers():
+                    parts = member.name.replace(chr(92), "/").split("/")
+                    if "zip" not in parts[:-1]:
+                        continue
+                    base = parts[-1]
+                    doc_id = base[:-4] if base.endswith(".zip") else None
+                    if doc_id not in wanted or not member.isfile() \
+                            or doc_id in found:
+                        continue
+                    dest = os.path.join(work_dir, "zips",
+                                        f"{doc_id}.zip")
+                    try:
+                        os.makedirs(os.path.dirname(dest), exist_ok=True)
+                        src = tf.extractfile(member)
+                        if src is None:
+                            continue
+                        with src, open(dest, "wb") as fh:
+                            shutil.copyfileobj(src, fh)
+                    except Exception as exc:
+                        print(f"warning: tar 内 zip の取り出しに失敗"
+                              f"しました {doc_id}: "
+                              f"{type(exc).__name__}: {exc}",
+                              file=sys.stderr)
+                        continue
+                    found[doc_id] = (dest, "v1_tar")
+        except Exception as exc:
+            print(f"warning: tar 展開に失敗しました {tar_path}: "
+                  f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        finally:
+            try:
+                os.remove(tar_local)
+            except OSError:
+                pass
+    for row in rows:
+        if row["doc_id"] not in found:
+            path, source = _acquire_direct(row, work_dir)
+            if not path and source == "E_ZIP_MISSING:v2_raw":
+                source = "E_ZIP_MISSING:v1_tar+v2_raw"
+            found[row["doc_id"]] = (path, source)
+    return found
+
+
+def acquire_zips(rows, work_dir, zip_dir=None):
+    """対象書類の zip を取得し doc_id -> (path, source/reason) を返す。"""
+    acquired = {}
+    tar_groups = defaultdict(list)
+    direct_rows = []
+    for row in rows:
+        doc_id = row["doc_id"]
+        if zip_dir:
+            local = os.path.join(zip_dir, f"{doc_id}.zip")
+            if os.path.exists(local):
+                acquired[doc_id] = (local, "local")
+                continue
+        tar_path = tar_path_of(row.get("raw_zip_path"))
+        if tar_path:
+            tar_groups[tar_path].append(row)
+        else:
+            direct_rows.append(row)
+    for tar_path in sorted(tar_groups):
+        acquired.update(_acquire_tar_group(
+            tar_groups[tar_path], tar_path, work_dir))
+    if direct_rows:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            futures = {pool.submit(_acquire_direct, row, work_dir):
+                       row["doc_id"] for row in direct_rows}
+            for future in concurrent.futures.as_completed(futures):
+                doc_id = futures[future]
+                try:
+                    acquired[doc_id] = future.result()
+                except Exception as exc:
+                    acquired[doc_id] = (
+                        None,
+                        f"E_ZIP_ACQUIRE:{type(exc).__name__}:{exc}")
+    return acquired
+
+
+def _merge_ledger_file(path, remote_entries):
+    """ローカル台帳とリモート台帳の履歴を統合して書き戻す。"""
+    entries = read_jsonl(path)
+    seen = {json.dumps(e, ensure_ascii=False, sort_keys=True)
+            for e in entries}
+    for entry in remote_entries:
+        key = json.dumps(entry, ensure_ascii=False, sort_keys=True)
+        if key not in seen:
+            entries.append(entry)
+            seen.add(key)
+    entries.sort(key=lambda e: (
+        e.get("processed_at") or e.get("generated_at") or "",
+        e.get("doc_id") or ""))
+    write_jsonl(path, entries)
+    return entries
+
+
+def _run_summary(month, stage, target, pending, entries, started,
+                 silver_sha256=None):
+    latest = latest_ledger_entries(entries)
+    target_ids = {r["doc_id"] for r in target}
+    status_counts = Counter(
+        latest[d].get("status") for d in target_ids if d in latest)
+    reason_counts = Counter()
+    for doc_id in target_ids:
+        entry = latest.get(doc_id)
+        if not entry:
+            continue
+        for reason in entry.get("reasons") or []:
+            reason_counts[str(reason).split(":", 1)[0]] += 1
+    return {
+        "month": month,
+        "stage": stage,
+        "generator_version": generator.GENERATOR_VERSION,
+        "updated_at": _now(),
+        "elapsed_sec": round(time.perf_counter() - started, 3),
+        "target_documents": len(target),
+        "pending_at_start": len(pending),
+        "status_counts": dict(sorted(status_counts.items())),
+        "unprocessed": len(target_ids - set(latest)),
+        "reason_counts": dict(sorted(reason_counts.items())),
+        # Silver 入力の版を記録し、再開をまたいだ入力変化を検出できる
+        # ようにする（台帳の sha256 は出力側の照合である）。
+        "silver_sha256": silver_sha256,
+    }
+
+
+def run_month(month, stage=0, work_dir="work/statements", out_dir=None,
+              manifest_file=None, silver_file=None, zip_dir=None,
+              workers=3, max_docs=None, doc_ids=None, upload=False,
+              fetch_ledger=True, checkpoint_docs=DEFAULT_CHECKPOINT_DOCS,
+              checkpoint_min_interval_sec=
+              DEFAULT_CHECKPOINT_MIN_INTERVAL_SEC,
+              pdf_index=None, api=None):
+    """提出月1か月分の未完了書類を生成する。"""
+    global _SILVER_BY_DOC
+    started = time.perf_counter()
+    work_dir = os.path.abspath(work_dir)
+    out_dir = os.path.abspath(out_dir or os.path.join(work_dir, "out",
+                                                      "statements"))
+    os.makedirs(work_dir, exist_ok=True)
+    os.makedirs(os.path.join(out_dir, "doc"), exist_ok=True)
+    os.makedirs(os.path.join(out_dir, "ledger"), exist_ok=True)
+
+    if not manifest_file:
+        manifest_file = _download_or_none(
+            V2_REPO, MANIFEST_PATH, os.path.join(work_dir, "downloads"))
+        if not manifest_file:
+            raise FileNotFoundError(
+                f"{MANIFEST_PATH} がありません。先に manifest を実行して"
+                "ください")
+    manifest = [r for r in read_jsonl(manifest_file, strict=True)
+                if r.get("submit_month") == month]
+    if not manifest:
+        raise ValueError(f"マニフェストに提出月 {month} の書類がありません")
+    if doc_ids:
+        # 明示再実行は stage フィルタも迂回する（pending_rows と同じ扱い）。
+        wanted = set(doc_ids)
+        target = [r for r in manifest if r["doc_id"] in wanted]
+    else:
+        target = [r for r in manifest
+                  if not stage or r.get("stage") == stage]
+    if not target:
+        raise ValueError(
+            f"提出月 {month}・段階 {stage} の対象書類がありません")
+
+    ledger_local = os.path.join(out_dir, "ledger", f"month={month}.jsonl")
+    remote_entries = []
+    if fetch_ledger:
+        remote = _download_or_none(
+            V2_REPO, LEDGER_PATH.format(month=month),
+            os.path.join(work_dir, "downloads"))
+        if remote:
+            remote_entries = read_jsonl(remote)
+    entries = _merge_ledger_file(ledger_local, remote_entries)
+    ledger = JsonlLedger(ledger_local, lambda e: e.get("doc_id"))
+    pending = pending_rows(manifest, entries, stage=stage,
+                           doc_ids=doc_ids, max_docs=max_docs)
+
+    unpublished = []
+    processed_since_checkpoint = 0
+    last_checkpoint_at = None
+    silver_sha256 = None
+
+    def checkpoint(force=False):
+        nonlocal processed_since_checkpoint, last_checkpoint_at
+        if not upload:
+            return
+        if not force and processed_since_checkpoint < checkpoint_docs:
+            return
+        if not unpublished and processed_since_checkpoint == 0:
+            return
+        if last_checkpoint_at is not None and checkpoint_min_interval_sec:
+            wait = checkpoint_min_interval_sec - \
+                (time.monotonic() - last_checkpoint_at)
+            if wait > 0:
+                if not force:
+                    # 生成を止めず、次回の記録時にまとめて配置する。
+                    return
+                time.sleep(wait)
+        summary = _run_summary(month, stage, target, pending,
+                               read_jsonl(ledger_local), started,
+                               silver_sha256=silver_sha256)
+        summary_local = os.path.join(
+            out_dir, "ledger", f"month={month}.summary.json")
+        write_json(summary_local, summary)
+        files = [(DOC_PATH.format(doc_id=doc_id), path)
+                 for doc_id, path in unpublished]
+        files.append((LEDGER_PATH.format(month=month), ledger_local))
+        files.append((SUMMARY_PATH.format(month=month), summary_local))
+        publish_files(
+            files,
+            f"statements: {month} stage={stage} "
+            f"{len(unpublished)} documents",
+            api=api)
+        unpublished.clear()
+        processed_since_checkpoint = 0
+        last_checkpoint_at = time.monotonic()
+
+    def record(entry):
+        nonlocal processed_since_checkpoint
+        local_path = entry.pop("local_path", None)
+        if silver_sha256:
+            entry["silver_sha256"] = silver_sha256
+        ledger.append(entry)
+        if local_path:
+            unpublished.append((entry["doc_id"], local_path))
+        processed_since_checkpoint += 1
+        checkpoint()
+
+    generatable = []
+    for row in pending:
+        if not row.get("xbrl_flag"):
+            record(_ledger_entry(row, "skipped", ["XBRL_MISSING"],
+                                 time.perf_counter()))
+        else:
+            generatable.append(row)
+
+    if generatable:
+        if not silver_file:
+            silver_file = _download_or_none(
+                V2_REPO, f"silver/month={month}/silver.parquet",
+                os.path.join(work_dir, "downloads"))
+        if not silver_file or not os.path.exists(silver_file):
+            for row in generatable:
+                record(_ledger_entry(
+                    row, "failed", ["E_SILVER_MONTH_MISSING"],
+                    time.perf_counter()))
+        else:
+            with open(silver_file, "rb") as fh:
+                silver_sha256 = hashlib.sha256(fh.read()).hexdigest()
+            _SILVER_BY_DOC = load_silver_by_doc(
+                silver_file, wanted={r["doc_id"] for r in generatable})
+            if pdf_index is None:
+                pdf_index = fetch_pdf_index(generatable)
+            acquired = acquire_zips(generatable, work_dir, zip_dir=zip_dir)
+            tasks = []
+            for row in generatable:
+                zip_path, source = acquired.get(
+                    row["doc_id"], (None, "E_ZIP_MISSING"))
+                if not zip_path:
+                    reason = source if str(source).startswith("E_") \
+                        else f"E_ZIP_MISSING:{source}"
+                    record(_ledger_entry(
+                        row, "failed", [reason], time.perf_counter()))
+                else:
+                    tasks.append((row, zip_path, work_dir, out_dir,
+                                  os.path.join(work_dir, "webcache"),
+                                  pdf_index, source))
+            def finish(task, entry):
+                entry["source_zip"] = task[6]
+                record(entry)
+                # 取得した zip は書類ごとに消し、月次ジョブの終わりまで
+                # 残さない。zip_dir 指定のローカル写しは消さない。
+                if task[6] != "local":
+                    try:
+                        os.remove(task[1])
+                    except OSError:
+                        pass
+
+            if workers <= 1:
+                for task in tasks:
+                    finish(task, _generate_one(task[:6]))
+            else:
+                ctx = multiprocessing.get_context("fork")
+                counter = ctx.Value("i", 0)
+                with concurrent.futures.ProcessPoolExecutor(
+                        max_workers=workers, mp_context=ctx,
+                        initializer=_init_worker,
+                        initargs=(counter,)) as pool:
+                    futures = {pool.submit(_generate_one, task[:6]): task
+                               for task in tasks}
+                    for future in concurrent.futures.as_completed(futures):
+                        task = futures[future]
+                        try:
+                            entry = future.result()
+                        except Exception as exc:
+                            entry = _ledger_entry(
+                                task[0], "failed",
+                                [f"E_WORKER_EXCEPTION:"
+                                 f"{type(exc).__name__}:{exc}"],
+                                time.perf_counter(),
+                                traceback=traceback.format_exc()[-1500:])
+                        finish(task, entry)
+    checkpoint(force=True)
+    summary = _run_summary(month, stage, target, pending,
+                           read_jsonl(ledger_local), started,
+                           silver_sha256=silver_sha256)
+    summary_local = os.path.join(out_dir, "ledger",
+                                 f"month={month}.summary.json")
+    write_json(summary_local, summary)
+    summary["ledger_path"] = ledger_local
+    summary["summary_path"] = summary_local
+    summary["out_dir"] = out_dir
+    return summary
+
+
+def run_manifest(index_file, work_dir="work/statements", out_dir=None,
+                 catalog_dir=None, fetch_catalog=False, upload=False,
+                 api=None):
+    """全対象書類のマニフェストを作る。"""
+    work_dir = os.path.abspath(work_dir)
+    out_dir = os.path.abspath(out_dir or os.path.join(work_dir, "out",
+                                                      "statements"))
+    os.makedirs(work_dir, exist_ok=True)
+    index_rows = pq.read_table(index_file).to_pylist()
+    catalog_rows = []
+    if catalog_dir:
+        catalog_rows.extend(load_catalog_dir(catalog_dir))
+    if fetch_catalog:
+        catalog_rows.extend(fetch_catalog_rows(work_dir))
+    rows = build_manifest(index_rows, catalog_rows)
+    summary = manifest_summary(rows)
+    manifest_local = os.path.join(out_dir, "manifest.jsonl")
+    summary_local = os.path.join(out_dir, "manifest-summary.json")
+    write_jsonl(manifest_local, rows)
+    write_json(summary_local, summary)
+    if upload:
+        publish_files(
+            [(MANIFEST_PATH, manifest_local),
+             (MANIFEST_SUMMARY_PATH, summary_local)],
+            f"statements: manifest {len(rows)} documents", api=api)
+    summary["manifest_path"] = manifest_local
+    summary["summary_path"] = summary_local
+    return summary
+
+
+def _merged_company_fields(row, doc, doc_id):
+    """会社キーの材料を合流する。None は相手側の値を上書きしない。
+
+    マニフェスト側を正とし、欠けている項目だけ書類 JSON で補う。
+    旧版生成器の書類 JSON に fund_code が無くても、マニフェストの
+    fund_code で集約され、複数ファンドが提出者単位で混ざらない。
+    """
+    merged = {"doc_id": doc_id}
+    for field in ("fund_code", "edinet_code", "sec_code", "filer_name"):
+        merged[field] = row.get(field) or doc.get(field)
+    return merged
+
+
+def _index_document(entry, doc, sha256):
+    return {
+        "doc_id": doc.get("doc_id"),
+        "parent_doc_id": doc.get("parent_doc_id"),
+        "doc_type": doc.get("doc_type"),
+        "period_start": doc.get("period", {}).get("start"),
+        "period_end": doc.get("period", {}).get("end"),
+        "submit_at": doc.get("submit_at"),
+        "generated_at": entry.get("processed_at"),
+        "status": entry.get("status"),
+        "reasons": entry.get("reasons") or [],
+        "sha256": sha256,
+    }
+
+
+def aggregate_documents(manifest_rows, ledger_entries, documents,
+                        include_partial=False):
+    """台帳と書類 JSON から会社ファイルと索引の中身を作る。
+
+    documents は doc_id -> (書類 JSON, sha256)。台帳で対象なのに
+    書類 JSON が無い、または sha256 が合わない場合は例外にして、
+    欠けた集約を公開しない。マニフェストに無い台帳書類は対象外とし、
+    件数を索引へ記録する（マニフェスト再生成で外れた書類を会社
+    ファイルへ残し続けないため）。
+    """
+    manifest = {r["doc_id"]: r for r in manifest_rows}
+    latest = latest_ledger_entries(ledger_entries)
+    included_statuses = ("ok", "partial") if include_partial else ("ok",)
+    by_company = defaultdict(list)
+    missing = []
+    mismatched = []
+    orphan_excluded = []
+    for doc_id, entry in sorted(latest.items()):
+        if entry.get("status") not in included_statuses:
+            continue
+        if doc_id not in manifest:
+            orphan_excluded.append(doc_id)
+            continue
+        if doc_id not in documents:
+            missing.append(doc_id)
+            continue
+        doc, sha256 = documents[doc_id]
+        if entry.get("sha256") and entry["sha256"] != sha256:
+            mismatched.append(doc_id)
+            continue
+        row = manifest[doc_id]
+        fields = _merged_company_fields(row, doc, doc_id)
+        by_company[_company_key(fields)].append(
+            (row, entry, doc, sha256, fields))
+    if missing or mismatched:
+        raise ValueError(
+            f"集約対象の書類 JSON が不足または不一致です: "
+            f"missing={missing[:20]} mismatched={mismatched[:20]}")
+
+    companies = {}
+    index_companies = {}
+    for key in sorted(by_company):
+        items = sorted(
+            by_company[key],
+            key=lambda x: (x[2].get("period", {}).get("end") or
+                           x[0].get("period_end") or "",
+                           x[2].get("submit_at") or "",
+                           x[2].get("doc_id") or ""))
+        latest_fields = items[-1][4]
+        companies[key] = {
+            "schema_version": 1,
+            "company_key": key,
+            "edinet_code": latest_fields.get("edinet_code"),
+            "fund_code": latest_fields.get("fund_code"),
+            "sec_code": latest_fields.get("sec_code"),
+            "filer_name": latest_fields.get("filer_name"),
+            "generated_at": _now(),
+            "documents": [doc for _row, _entry, doc, _sha, _f in items],
+        }
+        index_companies[key] = {
+            "company_key": key,
+            "edinet_code": latest_fields.get("edinet_code"),
+            "fund_code": latest_fields.get("fund_code"),
+            "sec_code": latest_fields.get("sec_code"),
+            "filer_name": latest_fields.get("filer_name"),
+            "documents": [_index_document(entry, doc, sha256)
+                          for _row, entry, doc, sha256, _f in items],
+        }
+    index = {
+        "schema_version": 1,
+        "generated_at": _now(),
+        "include_partial": include_partial,
+        "orphan_excluded": len(orphan_excluded),
+        "companies": index_companies,
+    }
+    return companies, index
+
+
+def _load_aggregate_input(input_dir):
+    manifest = read_jsonl(os.path.join(input_dir, "manifest.jsonl"),
+                          strict=True)
+    entries = []
+    ledger_dir = os.path.join(input_dir, "ledger")
+    if os.path.isdir(ledger_dir):
+        for name in sorted(os.listdir(ledger_dir)):
+            if name.endswith(".jsonl"):
+                entries.extend(read_jsonl(os.path.join(ledger_dir, name)))
+    documents = {}
+    doc_dir = os.path.join(input_dir, "doc")
+    if os.path.isdir(doc_dir):
+        for name in sorted(os.listdir(doc_dir)):
+            if not name.endswith(".json"):
+                continue
+            path = os.path.join(doc_dir, name)
+            with open(path, "rb") as fh:
+                payload = fh.read()
+            doc = json.loads(payload.decode("utf-8"))
+            documents[doc["doc_id"]] = (
+                doc, hashlib.sha256(payload).hexdigest())
+    return manifest, entries, documents
+
+
+def _aggregate_plan(input_dir, include_partial=False):
+    """集約対象を1書類ずつ検証し、会社ごとのメタデータだけを保持する。
+
+    全書類 JSON をメモリへ載せないための前段。書類本体は会社ごとに
+    書き出す段階で改めて1件ずつ読む。
+    """
+    manifest_rows = read_jsonl(
+        os.path.join(input_dir, "manifest.jsonl"), strict=True)
+    manifest = {r["doc_id"]: r for r in manifest_rows}
+    entries = []
+    ledger_dir = os.path.join(input_dir, "ledger")
+    if os.path.isdir(ledger_dir):
+        for name in sorted(os.listdir(ledger_dir)):
+            if name.endswith(".jsonl"):
+                entries.extend(read_jsonl(os.path.join(ledger_dir, name)))
+    latest = latest_ledger_entries(entries)
+    included_statuses = ("ok", "partial") if include_partial else ("ok",)
+    by_company = defaultdict(list)
+    missing = []
+    mismatched = []
+    orphan_excluded = []
+    for doc_id, entry in sorted(latest.items()):
+        if entry.get("status") not in included_statuses:
+            continue
+        if doc_id not in manifest:
+            orphan_excluded.append(doc_id)
+            continue
+        path = os.path.join(input_dir, "doc", f"{doc_id}.json")
+        if not os.path.exists(path):
+            missing.append(doc_id)
+            continue
+        with open(path, "rb") as fh:
+            payload = fh.read()
+        sha256 = hashlib.sha256(payload).hexdigest()
+        if entry.get("sha256") and entry["sha256"] != sha256:
+            mismatched.append(doc_id)
+            continue
+        doc = json.loads(payload.decode("utf-8"))
+        row = manifest[doc_id]
+        fields = _merged_company_fields(row, doc, doc_id)
+        by_company[_company_key(fields)].append({
+            "doc_id": doc_id,
+            "path": path,
+            "sha256": sha256,
+            "entry": entry,
+            "fields": fields,
+            "sort_key": (doc.get("period", {}).get("end") or
+                         row.get("period_end") or "",
+                         doc.get("submit_at") or "", doc_id),
+            "index_document": _index_document(entry, doc, sha256),
+        })
+    if missing or mismatched:
+        raise ValueError(
+            f"集約対象の書類 JSON が不足または不一致です: "
+            f"missing={missing[:20]} mismatched={mismatched[:20]}")
+    return by_company, orphan_excluded
+
+
+def _write_json_if_changed(path, value):
+    """generated_at 以外が同じ既存ファイルは書き直さない。"""
+    if os.path.exists(path):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                existing = json.load(fh)
+            strip = lambda v: {k: x for k, x in v.items()
+                               if k != "generated_at"}
+            if strip(existing) == strip(value):
+                return False
+        except Exception:
+            pass
+    write_json(path, value)
+    return True
+
+
+def run_aggregate(work_dir="work/statements", input_dir=None,
+                  out_dir=None, include_partial=False, upload=False,
+                  publish_chunk=250,
+                  publish_min_interval_sec=
+                  DEFAULT_AGGREGATE_MIN_INTERVAL_SEC,
+                  api=None):
+    """書類 JSON 群から会社ファイルと索引を再構築する。
+
+    書類本体は会社単位で逐次読み、全量をメモリへ載せない。
+    snapshot のダウンロード自体は全量分がディスクに残る。
+    """
+    work_dir = os.path.abspath(work_dir)
+    out_dir = os.path.abspath(out_dir or os.path.join(work_dir, "out",
+                                                      "statements"))
+    os.makedirs(work_dir, exist_ok=True)
+    if not input_dir:
+        snapshot_dir = os.path.join(work_dir, "aggregate-snapshot")
+        _with_retry(
+            "statements snapshot",
+            lambda: snapshot_download(
+                repo_id=V2_REPO, repo_type="dataset",
+                local_dir=snapshot_dir,
+                allow_patterns=[MANIFEST_PATH,
+                                "statements/ledger/month=*.jsonl",
+                                "statements/doc/*.json"]))
+        input_dir = os.path.join(snapshot_dir, "statements")
+    by_company, orphan_excluded = _aggregate_plan(
+        input_dir, include_partial=include_partial)
+    files = []
+    index_companies = {}
+    documents_count = 0
+    for key in sorted(by_company):
+        items = sorted(by_company[key], key=lambda x: x["sort_key"])
+        documents_count += len(items)
+        docs = []
+        for item in items:
+            with open(item["path"], encoding="utf-8") as fh:
+                docs.append(json.load(fh))
+        latest_fields = items[-1]["fields"]
+        company = {
+            "schema_version": 1,
+            "company_key": key,
+            "edinet_code": latest_fields.get("edinet_code"),
+            "fund_code": latest_fields.get("fund_code"),
+            "sec_code": latest_fields.get("sec_code"),
+            "filer_name": latest_fields.get("filer_name"),
+            "generated_at": _now(),
+            "documents": docs,
+        }
+        local = os.path.join(out_dir, "company", f"{key}.json")
+        if _write_json_if_changed(local, company):
+            files.append((COMPANY_PATH.format(key=key), local))
+        index_companies[key] = {
+            "company_key": key,
+            "edinet_code": latest_fields.get("edinet_code"),
+            "fund_code": latest_fields.get("fund_code"),
+            "sec_code": latest_fields.get("sec_code"),
+            "filer_name": latest_fields.get("filer_name"),
+            "documents": [item["index_document"] for item in items],
+        }
+    index = {
+        "schema_version": 1,
+        "generated_at": _now(),
+        "include_partial": include_partial,
+        "orphan_excluded": len(orphan_excluded),
+        "companies": index_companies,
+    }
+    index_local = os.path.join(out_dir, "index.json")
+    index_changed = _write_json_if_changed(index_local, index)
+    if upload:
+        for start in range(0, len(files), publish_chunk):
+            chunk = files[start:start + publish_chunk]
+            publish_files(
+                chunk,
+                f"statements: aggregate companies "
+                f"{start + 1}-{start + len(chunk)} of {len(files)}",
+                api=api, min_interval_sec=publish_min_interval_sec)
+        if index_changed:
+            publish_files(
+                [(INDEX_PATH, index_local)],
+                "statements: aggregate index", api=api,
+                min_interval_sec=publish_min_interval_sec)
+    return {
+        "companies": len(by_company),
+        "changed_companies": len(files),
+        "documents": documents_count,
+        "orphan_excluded": len(orphan_excluded),
+        "include_partial": include_partial,
+        "index_path": index_local,
+        "out_dir": out_dir,
+    }
+
+
+def _positive_int(value):
+    number = int(value)
+    if number < 1:
+        raise argparse.ArgumentTypeError("1以上で指定してください")
+    return number
+
+
+def _non_negative_float(value):
+    number = float(value)
+    if number < 0:
+        raise argparse.ArgumentTypeError("0以上で指定してください")
+    return number
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="財務諸表 JSON 生成キャンペーン")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("manifest", help="対象書類マニフェストを作る")
+    p.add_argument("--index", required=True, help="v1 documents_index.parquet")
+    p.add_argument("--work-dir", default="work/statements")
+    p.add_argument("--out-dir")
+    p.add_argument("--catalog-dir")
+    p.add_argument("--fetch-catalog", action="store_true")
+    p.add_argument("--upload", action="store_true")
+
+    p = sub.add_parser("run", help="提出月1か月分を生成する")
+    p.add_argument("--month", required=True, help="提出月 YYYY-MM")
+    p.add_argument("--stage", type=int, default=0,
+                   help="0=全段階、1=直近年度、2=企業分の残り、3=ファンド")
+    p.add_argument("--work-dir", default="work/statements")
+    p.add_argument("--out-dir")
+    p.add_argument("--manifest-file")
+    p.add_argument("--silver-file")
+    p.add_argument("--zip-dir")
+    p.add_argument("--workers", type=_positive_int, default=3)
+    p.add_argument("--max-docs", type=_positive_int)
+    p.add_argument("--doc-id", action="append", dest="doc_ids")
+    p.add_argument("--checkpoint-docs", type=_positive_int,
+                   default=DEFAULT_CHECKPOINT_DOCS)
+    p.add_argument("--checkpoint-min-interval-sec",
+                   type=_non_negative_float,
+                   default=DEFAULT_CHECKPOINT_MIN_INTERVAL_SEC)
+    p.add_argument("--no-fetch-ledger", action="store_true")
+    p.add_argument("--upload", action="store_true")
+
+    p = sub.add_parser("aggregate", help="会社ファイルと索引を再構築する")
+    p.add_argument("--work-dir", default="work/statements")
+    p.add_argument("--input-dir", help="statements ディレクトリ")
+    p.add_argument("--out-dir")
+    p.add_argument("--include-partial", action="store_true")
+    p.add_argument("--publish-chunk", type=_positive_int, default=250)
+    p.add_argument("--publish-min-interval-sec",
+                   type=_non_negative_float,
+                   default=DEFAULT_AGGREGATE_MIN_INTERVAL_SEC)
+    p.add_argument("--upload", action="store_true")
+
+    args = parser.parse_args(argv)
+    if args.command == "manifest":
+        result = run_manifest(
+            args.index, work_dir=args.work_dir, out_dir=args.out_dir,
+            catalog_dir=args.catalog_dir,
+            fetch_catalog=args.fetch_catalog, upload=args.upload)
+    elif args.command == "run":
+        result = run_month(
+            args.month, stage=args.stage, work_dir=args.work_dir,
+            out_dir=args.out_dir, manifest_file=args.manifest_file,
+            silver_file=args.silver_file, zip_dir=args.zip_dir,
+            workers=args.workers, max_docs=args.max_docs,
+            doc_ids=args.doc_ids, upload=args.upload,
+            fetch_ledger=not args.no_fetch_ledger,
+            checkpoint_docs=args.checkpoint_docs,
+            checkpoint_min_interval_sec=
+            args.checkpoint_min_interval_sec)
+    else:
+        result = run_aggregate(
+            work_dir=args.work_dir, input_dir=args.input_dir,
+            out_dir=args.out_dir, include_partial=args.include_partial,
+            upload=args.upload, publish_chunk=args.publish_chunk,
+            publish_min_interval_sec=args.publish_min_interval_sec)
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

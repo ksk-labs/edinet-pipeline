@@ -1,0 +1,587 @@
+"""工程3 財務諸表 JSON 生成キャンペーンの回帰テスト。
+
+- マニフェストは有報・訂正有報だけを対象とし、段階1に企業分の
+  全社直近年度とその訂正、段階3にファンド分を割り当てる。
+- 再開判定は台帳 ok / skipped を飛ばし、partial / failed を再試行する。
+- 月次生成は書類 JSON を書いてから台帳へ記録し、理由コードを残す。
+- 集約は台帳と書類 JSON の sha256 を突き合わせ、欠けを公開しない。
+- 生成器は作業場所を設定でき、抽出キャッシュから書類 JSON を組み立てる。
+"""
+import hashlib
+import io
+import json
+import os
+import shutil
+import tarfile
+import tempfile
+import unittest
+import zipfile
+from unittest import mock
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+
+from pipeline.statements import campaign, generator, textblock
+from pipeline.statements.extractors.common import safe_extract_zip
+
+
+def _index_row(doc_id, **overrides):
+    row = {
+        "doc_id": doc_id,
+        "edinet_code": "E00001",
+        "code": "JP:12340",
+        "company_name": "提出者株式会社",
+        "submit_at": "2026-11-16 09:00",
+        "title": "有価証券報告書",
+        "doc_type": "120",
+        "fund_code": None,
+        "period_start": "2025-04-01",
+        "period_end": "2026-03-31",
+        "accounting_standard": "日本基準",
+        "form_code": "030000",
+        "ordinance_code": "010",
+        "parent_doc_id": None,
+        "xbrl_flag": True,
+        "raw_zip_path": "raw/edinet/year=2026/month=11/day=16"
+                        f"/zip/{doc_id}.zip",
+    }
+    row.update(overrides)
+    return row
+
+
+class ManifestTest(unittest.TestCase):
+    def test_stages_latest_company_amendment_and_fund(self):
+        rows = campaign.build_manifest([
+            _index_row("OLD", submit_at="2025-11-16 09:00",
+                       period_start="2024-04-01",
+                       period_end="2025-03-31"),
+            _index_row("NEW"),
+            _index_row("AMEND", doc_type="130", parent_doc_id="NEW",
+                       submit_at="2026-12-01 09:00"),
+            _index_row("FUND", edinet_code="E00002", fund_code="G00001",
+                       ordinance_code="030"),
+            _index_row("OTHER", doc_type="140"),
+        ], catalog_rows=[{
+            "docID": "RECENT", "docTypeCode": "120",
+            "ordinanceCode": "010", "edinetCode": "E00003",
+            "secCode": "99990", "filerName": "直近株式会社",
+            "submitDateTime": "2026-12-10 09:00",
+            "periodStart": "2025-04-01", "periodEnd": "2026-03-31",
+            "xbrlFlag": "1",
+        }])
+        by_id = {r["doc_id"]: r for r in rows}
+        self.assertNotIn("OTHER", by_id)
+        self.assertEqual(by_id["OLD"]["stage"], 2)
+        self.assertEqual(by_id["NEW"]["stage"], 1)
+        self.assertEqual(by_id["AMEND"]["stage"], 1)
+        self.assertEqual(by_id["FUND"]["stage"], 3)
+        self.assertEqual(by_id["RECENT"]["stage"], 1)
+        self.assertEqual(by_id["NEW"]["sec_code"], "12340")
+        self.assertEqual(by_id["RECENT"]["source"], "v2_catalog")
+
+    def test_catalog_fills_missing_index_fields(self):
+        rows = campaign.build_manifest(
+            [_index_row("D1", period_end=None, title=None)],
+            catalog_rows=[{
+                "docID": "D1", "docTypeCode": "120",
+                "periodEnd": "2026-03-31",
+                "docDescription": "有価証券報告書",
+            }])
+        self.assertEqual(rows[0]["period_end"], "2026-03-31")
+        self.assertEqual(rows[0]["doc_description"], "有価証券報告書")
+        self.assertEqual(rows[0]["source"], "v1_index+v2_catalog")
+
+
+class ResumeTest(unittest.TestCase):
+    def test_ok_and_skipped_are_done_partial_and_failed_retry(self):
+        rows = [{"doc_id": d, "stage": 1, "submit_at": "2026-11-16"}
+                for d in ("OK", "SKIP", "PART", "FAIL", "NEW")]
+        entries = [
+            {"doc_id": "OK", "status": "ok",
+             "generator_version": generator.GENERATOR_VERSION,
+             "processed_at": "2026-12-12T00:00:00+00:00"},
+            {"doc_id": "SKIP", "status": "skipped",
+             "generator_version": generator.GENERATOR_VERSION,
+             "processed_at": "2026-12-12T00:00:00+00:00"},
+            {"doc_id": "PART", "status": "partial",
+             "generator_version": generator.GENERATOR_VERSION,
+             "processed_at": "2026-12-12T00:00:00+00:00"},
+            {"doc_id": "FAIL", "status": "failed",
+             "generator_version": generator.GENERATOR_VERSION,
+             "processed_at": "2026-12-12T00:00:00+00:00"},
+            # 古い ok より新しい partial が現在の状態になる。
+            {"doc_id": "PART", "status": "ok",
+             "generator_version": generator.GENERATOR_VERSION,
+             "processed_at": "2026-12-11T00:00:00+00:00"},
+        ]
+        pending = campaign.pending_rows(rows, entries, stage=1)
+        self.assertEqual([r["doc_id"] for r in pending],
+                         ["FAIL", "NEW", "PART"])
+
+
+class GeneratorTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def test_configure_pdf_index_and_build_from_extractor_cache(self):
+        workspace = os.path.join(self.tmp, "doc-work")
+        generator.configure(
+            workspace, pdf_index={"2026/11/16": {"D1.pdf"}})
+        self.assertEqual(
+            generator.pdf_url_for("D1", "2026-11-16 09:00"),
+            "https://huggingface.co/datasets/"
+            "Yoshi-Dai/financial-lakehouse-v2/resolve/main/"
+            "raw/edinet/2026/11/16/pdf/D1.pdf")
+        self.assertIsNone(generator.pdf_url_for("D2", "2026-11-16 09:00"))
+
+        zip_path = os.path.join(workspace, "zips", "D1.zip")
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
+        caches = {
+            "tree-D1.json": {
+                "instance": "main.xbrl", "linkroles": [], "trees": {},
+                "facts": [], "textblocks": [],
+            },
+            "se-tree-D1.json": {
+                "instance": "main.xbrl", "trees": {}, "se_roles_all": [],
+                "se_version": 2,
+            },
+            "notes-tree-D1.json": {
+                "instance": "main.xbrl", "trees": {},
+                "element_roles": {}, "notes_roles_all": [],
+                "notes_version": 3,
+            },
+            "segments-tree-D1.json": {
+                "instance": "main.xbrl", "trees": {},
+                "segment_facts": [], "members": {},
+                "segment_roles_all": [], "segments_version": 3,
+            },
+        }
+        for name, value in caches.items():
+            with open(os.path.join(workspace, "work", name), "w",
+                      encoding="utf-8") as fh:
+                json.dump(value, fh)
+        doc, _stats, status, reasons = generator.build(
+            "D1",
+            {"D1": {
+                "docID": "D1", "edinetCode": "E00001",
+                "secCode": "12340", "filerName": "提出者株式会社",
+                "docTypeCode": "120",
+                "periodStart": "2025-04-01", "periodEnd": "2026-03-31",
+                "submitDateTime": "2026-11-16 09:00",
+            }},
+            [{"element": "jppfs_cor:Assets",
+              "context_start": "2026-03-31", "context_end": "2026-03-31",
+              "dimension": "", "value": 100.0}])
+        self.assertEqual(status, "partial")
+        self.assertIn("NO_STATEMENTS", reasons)
+        self.assertEqual(doc["generation_status"], "partial")
+        self.assertTrue(doc["pdf_url"].endswith("/D1.pdf"))
+
+    def test_textblock_amount_grammar_rejects_unreadable_cells(self):
+        self.assertEqual(textblock.parse_amount("△1,234"), -1234)
+        with self.assertRaises(Exception):
+            textblock.parse_amount("約1,234")
+
+    def test_safe_extract_zip_rejects_parent_escape(self):
+        zip_path = os.path.join(self.tmp, "bad.zip")
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("../escape.txt", "x")
+        with zipfile.ZipFile(zip_path) as zf:
+            with self.assertRaises(ValueError):
+                safe_extract_zip(zf, os.path.join(self.tmp, "out"))
+
+
+class RunMonthTestBase:
+    """月次生成テストの共通 fixture。"""
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.work = os.path.join(self.tmp, "work")
+        self.out = os.path.join(self.tmp, "out", "statements")
+        self.zip_dir = os.path.join(self.tmp, "zips")
+        os.makedirs(self.zip_dir)
+        for doc_id in ("OKDOC", "PARTDOC", "FAILDOC"):
+            with zipfile.ZipFile(
+                    os.path.join(self.zip_dir, f"{doc_id}.zip"), "w") as zf:
+                zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
+        rows = campaign.build_manifest([
+            _index_row("OKDOC"),
+            _index_row("PARTDOC", edinet_code="E00002"),
+            _index_row("FAILDOC", edinet_code="E00003"),
+            _index_row("NOXBRL", doc_type="130", parent_doc_id="OKDOC",
+                       xbrl_flag=False),
+        ])
+        self.manifest = os.path.join(self.tmp, "manifest.jsonl")
+        campaign.write_jsonl(self.manifest, rows)
+        self.silver = os.path.join(self.tmp, "silver.parquet")
+        pq.write_table(pa.table({
+            "doc_id": ["OKDOC", "PARTDOC", "FAILDOC"],
+            "element": ["jppfs_cor:Assets"] * 3,
+            "value": [100.0, 200.0, 300.0],
+            "unit": ["JPY"] * 3,
+            "context_start": ["2026-03-31"] * 3,
+            "context_end": ["2026-03-31"] * 3,
+            "dimension": [""] * 3,
+            "submit_at": ["2026-11-16 09:00"] * 3,
+            "is_correction": [False] * 3,
+            "parent_doc_id": [None] * 3,
+            "superseded_by": [None] * 3,
+            "point_in_time": ["as_filed"] * 3,
+        }), self.silver)
+
+    def _fake_build(self, doc_id, catalog, silver_rows):
+        if doc_id == "FAILDOC":
+            raise RuntimeError("boom")
+        status = "partial" if doc_id == "PARTDOC" else "ok"
+        reasons = ["MISSING_STATEMENT:CF/consolidated"] \
+            if status == "partial" else []
+        doc = {
+            "schema_version": 1,
+            "doc_id": doc_id,
+            "parent_doc_id": None,
+            "edinet_code": catalog[doc_id]["edinetCode"],
+            "sec_code": catalog[doc_id]["secCode"],
+            "filer_name": catalog[doc_id]["filerName"],
+            "doc_type": "120",
+            "period": {"start": "2025-04-01", "end": "2026-03-31"},
+            "submit_at": "2026-11-16 09:00",
+            "generation_status": status,
+            "generation_reasons": reasons,
+            "statements": [{"kind": "BS", "basis": "consolidated"}],
+        }
+        return doc, {"BS/consolidated": 1}, status, reasons
+
+class RunMonthTest(RunMonthTestBase, unittest.TestCase):
+    def test_run_records_statuses_reasons_and_resumes(self):
+        with mock.patch.object(campaign.generator, "build",
+                               side_effect=self._fake_build):
+            summary = campaign.run_month(
+                "2026-11", stage=1, work_dir=self.work, out_dir=self.out,
+                manifest_file=self.manifest, silver_file=self.silver,
+                zip_dir=self.zip_dir, workers=1, fetch_ledger=False,
+                pdf_index={})
+        self.assertEqual(summary["status_counts"],
+                         {"failed": 1, "ok": 1, "partial": 1,
+                          "skipped": 1})
+        self.assertEqual(summary["reason_counts"]["XBRL_MISSING"], 1)
+        self.assertEqual(
+            summary["reason_counts"]["MISSING_STATEMENT"], 1)
+        self.assertEqual(summary["reason_counts"]["E_EXCEPTION"], 1)
+        ledger_path = os.path.join(
+            self.out, "ledger", "month=2026-11.jsonl")
+        entries = campaign.read_jsonl(ledger_path)
+        latest = campaign.latest_ledger_entries(entries)
+        self.assertTrue(os.path.exists(
+            os.path.join(self.out, "doc", "OKDOC.json")))
+        self.assertTrue(os.path.exists(
+            os.path.join(self.out, "doc", "PARTDOC.json")))
+        self.assertFalse(os.path.exists(
+            os.path.join(self.out, "doc", "FAILDOC.json")))
+        with open(os.path.join(self.out, "doc", "OKDOC.json"),
+                  "rb") as fh:
+            payload = fh.read()
+        self.assertEqual(latest["OKDOC"]["sha256"],
+                         hashlib.sha256(payload).hexdigest())
+
+        # 再実行では ok / skipped を飛ばし、partial / failed だけを試す。
+        calls = []
+
+        def build_again(doc_id, catalog, silver_rows):
+            calls.append(doc_id)
+            return self._fake_build(doc_id, catalog, silver_rows)
+
+        with mock.patch.object(campaign.generator, "build",
+                               side_effect=build_again):
+            campaign.run_month(
+                "2026-11", stage=1, work_dir=self.work, out_dir=self.out,
+                manifest_file=self.manifest, silver_file=self.silver,
+                zip_dir=self.zip_dir, workers=1, fetch_ledger=False,
+                pdf_index={})
+        self.assertEqual(sorted(calls), ["FAILDOC", "PARTDOC"])
+
+    def test_unknown_month_is_rejected(self):
+        with self.assertRaises(ValueError):
+            campaign.run_month(
+                "2026-10", stage=1, work_dir=self.work, out_dir=self.out,
+                manifest_file=self.manifest, silver_file=self.silver,
+                zip_dir=self.zip_dir, workers=1, fetch_ledger=False,
+                pdf_index={})
+
+    def test_publish_is_one_commit_for_checkpoint(self):
+        api = mock.Mock()
+        with mock.patch.object(campaign.generator, "build",
+                               side_effect=self._fake_build):
+            campaign.run_month(
+                "2026-11", stage=1, work_dir=self.work, out_dir=self.out,
+                manifest_file=self.manifest, silver_file=self.silver,
+                zip_dir=self.zip_dir, workers=1, fetch_ledger=False,
+                pdf_index={}, upload=True, checkpoint_docs=100, api=api)
+        self.assertEqual(api.create_commit.call_count, 1)
+        operations = api.create_commit.call_args.kwargs["operations"]
+        paths = [op.path_in_repo for op in operations]
+        self.assertIn("statements/doc/OKDOC.json", paths)
+        self.assertIn("statements/doc/PARTDOC.json", paths)
+        self.assertIn("statements/ledger/month=2026-11.jsonl", paths)
+        self.assertIn("statements/ledger/month=2026-11.summary.json",
+                      paths)
+
+    def test_tar_acquisition_extracts_only_wanted_zip(self):
+        tar_path = os.path.join(self.tmp, "day.tar")
+        with tarfile.open(tar_path, "w") as tf:
+            for doc_id in ("OKDOC", "OTHER"):
+                data = f"zip-{doc_id}".encode()
+                info = tarfile.TarInfo(f"zip/{doc_id}.zip")
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+        row = campaign.build_manifest([_index_row("OKDOC")])[0]
+        with mock.patch.object(campaign, "_download_or_none",
+                               return_value=tar_path):
+            acquired = campaign.acquire_zips([row], self.work)
+        path, source = acquired["OKDOC"]
+        self.assertEqual(source, "v1_tar")
+        with open(path, "rb") as fh:
+            self.assertEqual(fh.read(), b"zip-OKDOC")
+        self.assertFalse(os.path.exists(tar_path))
+
+
+class AggregateTest(unittest.TestCase):
+    def _doc(self, doc_id, status="ok"):
+        return {
+            "doc_id": doc_id,
+            "parent_doc_id": None,
+            "edinet_code": "E00001",
+            "fund_code": None,
+            "sec_code": "12340",
+            "filer_name": "提出者株式会社",
+            "doc_type": "120",
+            "period": {"start": "2025-04-01", "end": "2026-03-31"},
+            "submit_at": "2026-11-16 09:00",
+            "generation_status": status,
+            "generation_reasons": [],
+            "statements": [],
+        }
+
+    def test_aggregate_ok_only_by_default_and_partial_on_request(self):
+        manifest = campaign.build_manifest([
+            _index_row("OKDOC"),
+            _index_row("PARTDOC", submit_at="2026-11-17 09:00"),
+        ])
+        documents = {}
+        entries = []
+        for doc_id, status in (("OKDOC", "ok"), ("PARTDOC", "partial")):
+            doc = self._doc(doc_id, status)
+            payload = json.dumps(doc).encode()
+            sha = hashlib.sha256(payload).hexdigest()
+            documents[doc_id] = (doc, sha)
+            entries.append({"doc_id": doc_id, "status": status,
+                            "reasons": [], "sha256": sha,
+                            "processed_at": "2026-12-12T00:00:00+00:00"})
+        companies, index = campaign.aggregate_documents(
+            manifest, entries, documents)
+        self.assertEqual(len(companies["E00001"]["documents"]), 1)
+        self.assertFalse(index["include_partial"])
+        companies, index = campaign.aggregate_documents(
+            manifest, entries, documents, include_partial=True)
+        self.assertEqual(len(companies["E00001"]["documents"]), 2)
+        self.assertTrue(index["include_partial"])
+
+    def test_aggregate_rejects_missing_or_mismatched_document(self):
+        manifest = campaign.build_manifest([_index_row("OKDOC")])
+        entries = [{"doc_id": "OKDOC", "status": "ok", "reasons": [],
+                    "sha256": "0" * 64,
+                    "processed_at": "2026-12-12T00:00:00+00:00"}]
+        with self.assertRaises(ValueError):
+            campaign.aggregate_documents(manifest, entries, {})
+        doc = self._doc("OKDOC")
+        with self.assertRaises(ValueError):
+            campaign.aggregate_documents(
+                manifest, entries, {"OKDOC": (doc, "1" * 64)})
+
+
+class ReviewFixTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def test_amendment_chain_and_without_submit_month_summary(self):
+        rows = campaign.build_manifest([
+            _index_row("NEW"),
+            _index_row("AMEND1", doc_type="130", parent_doc_id="NEW"),
+            _index_row("AMEND2", doc_type="130", parent_doc_id="AMEND1"),
+            _index_row("NODATE", submit_at=None),
+        ])
+        by_id = {r["doc_id"]: r for r in rows}
+        self.assertEqual(by_id["AMEND2"]["stage"], 1)
+        summary = campaign.manifest_summary(rows)
+        self.assertEqual(summary["without_submit_month"], 1)
+        self.assertEqual(summary["without_submit_month_doc_ids"],
+                         ["NODATE"])
+
+    def test_read_jsonl_strict_rejects_broken_manifest_line(self):
+        path = os.path.join(self.tmp, "manifest.jsonl")
+        with open(path, "w", encoding="utf-8") as fh:
+            fh.write('{"doc_id": "D1"}\nnot-json\n')
+        self.assertEqual(len(campaign.read_jsonl(path)), 1)
+        with self.assertRaises(ValueError):
+            campaign.read_jsonl(path, strict=True)
+
+    def test_old_generator_ok_is_pending_and_doc_ids_bypass_stage(self):
+        rows = [{"doc_id": "OLD", "stage": 2,
+                 "submit_at": "2026-11-16"}]
+        entries = [{"doc_id": "OLD", "status": "ok",
+                    "generator_version": "old-version",
+                    "processed_at": "2026-12-12T00:00:00+00:00"}]
+        self.assertEqual(
+            [r["doc_id"] for r in campaign.pending_rows(
+                rows, entries, stage=2)], ["OLD"])
+        entries[0]["generator_version"] = generator.GENERATOR_VERSION
+        self.assertEqual(campaign.pending_rows(rows, entries, stage=2),
+                         [])
+        self.assertEqual(
+            [r["doc_id"] for r in campaign.pending_rows(
+                rows, entries, stage=1, doc_ids=["OLD"])], ["OLD"])
+
+    def test_fund_aggregate_uses_manifest_fund_code_when_doc_is_none(self):
+        manifest = campaign.build_manifest([
+            _index_row("FUND1", edinet_code="E00009",
+                       fund_code="G00001", ordinance_code="030"),
+            _index_row("FUND2", edinet_code="E00009",
+                       fund_code="G00002", ordinance_code="030"),
+        ])
+        documents = {}
+        entries = []
+        for doc_id in ("FUND1", "FUND2"):
+            doc = {
+                "doc_id": doc_id, "parent_doc_id": None,
+                "edinet_code": "E00009", "fund_code": None,
+                "sec_code": None, "filer_name": "提出者",
+                "doc_type": "120",
+                "period": {"start": "2025-04-01", "end": "2026-03-31"},
+                "submit_at": "2026-11-16 09:00",
+                "generation_status": "ok", "generation_reasons": [],
+                "statements": [],
+            }
+            sha = hashlib.sha256(json.dumps(doc).encode()).hexdigest()
+            documents[doc_id] = (doc, sha)
+            entries.append({"doc_id": doc_id, "status": "ok",
+                            "reasons": [], "sha256": sha,
+                            "processed_at": "2026-12-12T00:00:00+00:00"})
+        companies, index = campaign.aggregate_documents(
+            manifest, entries, documents)
+        self.assertEqual(sorted(companies), ["G00001", "G00002"])
+        self.assertEqual(companies["G00001"]["fund_code"], "G00001")
+        self.assertEqual(
+            index["companies"]["G00001"]["documents"][0]["generated_at"],
+            "2026-12-12T00:00:00+00:00")
+
+    def test_aggregate_excludes_orphan_ledger_document(self):
+        manifest = campaign.build_manifest([_index_row("OKDOC")])
+        doc = {"doc_id": "ORPHAN", "period": {}, "statements": []}
+        sha = hashlib.sha256(json.dumps(doc).encode()).hexdigest()
+        companies, index = campaign.aggregate_documents(
+            manifest,
+            [{"doc_id": "ORPHAN", "status": "ok", "sha256": sha,
+              "processed_at": "2026-12-12T00:00:00+00:00"}],
+            {"ORPHAN": (doc, sha)})
+        self.assertEqual(companies, {})
+        self.assertEqual(index["orphan_excluded"], 1)
+
+    def test_pdf_index_paginates_and_logs_failure(self):
+        class Item:
+            def __init__(self, path):
+                self.path = path
+
+        api = mock.Mock()
+        api.list_repo_tree.return_value = (
+            Item(f"raw/edinet/2026/11/16/pdf/D{i}.pdf")
+            for i in range(1005))
+        rows = [{"submit_at": "2026-11-16 09:00"}]
+        index = campaign.fetch_pdf_index(rows, api=api)
+        self.assertEqual(len(index["2026/11/16"]), 1005)
+        api.list_repo_tree.side_effect = RuntimeError("rate limited")
+        with mock.patch("sys.stderr") as stderr:
+            index = campaign.fetch_pdf_index(rows, api=api)
+        self.assertEqual(index["2026/11/16"], set())
+        self.assertTrue(stderr.write.called)
+
+    def test_acquire_failures_are_isolated_with_reason_codes(self):
+        row = campaign.build_manifest([_index_row("D1")])[0]
+        with mock.patch.object(campaign, "_download_or_none",
+                               side_effect=RuntimeError("boom")):
+            path, reason = campaign._acquire_direct(row, self.tmp)
+        self.assertIsNone(path)
+        self.assertTrue(reason.startswith("E_ZIP_ACQUIRE:RuntimeError"))
+        # tar が壊れていても v2 raw フォールバックへ進む。
+        tar_path = os.path.join(self.tmp, "broken.tar")
+        with open(tar_path, "wb") as fh:
+            fh.write(b"not a tar")
+        with mock.patch.object(campaign, "_download_or_none",
+                               return_value=tar_path), \
+                mock.patch.object(campaign, "_acquire_direct",
+                                  return_value=("/tmp/D1.zip", "v2_raw")):
+            acquired = campaign._acquire_tar_group(
+                [row], "raw/edinet/2026/11/16.tar", self.tmp)
+        self.assertEqual(acquired["D1"], ("/tmp/D1.zip", "v2_raw"))
+
+    def test_generate_one_isolates_configure_and_copy_failures(self):
+        row = campaign.build_manifest([_index_row("D1")])[0]
+        campaign._SILVER_BY_DOC = {"D1": [{"element": "x"}]}
+        task = (row, os.path.join(self.tmp, "missing.zip"), self.tmp,
+                os.path.join(self.tmp, "out"),
+                os.path.join(self.tmp, "webcache"), {})
+        with mock.patch.object(campaign.generator, "configure",
+                               side_effect=RuntimeError("no workspace")):
+            entry = campaign._generate_one(task)
+        self.assertTrue(entry["reasons"][0].startswith("E_WORKSPACE:"))
+        entry = campaign._generate_one(task)
+        self.assertTrue(entry["reasons"][0].startswith("E_ZIP_MISSING:"))
+        self.assertFalse(os.path.exists(
+            os.path.join(self.tmp, "docs", "D1")))
+
+    def test_publish_interval_waits(self):
+        api = mock.Mock()
+        campaign._LAST_PUBLISH_AT = 100.0
+        self.addCleanup(setattr, campaign, "_LAST_PUBLISH_AT", None)
+        with mock.patch.object(campaign.time, "monotonic",
+                               side_effect=[110.0, 130.0]), \
+                mock.patch.object(campaign.time, "sleep") as sleep:
+            campaign.publish_files(
+                [("statements/doc/D1.json", __file__)], "msg", api=api,
+                min_interval_sec=30)
+        sleep.assert_called_once_with(20.0)
+
+    def test_workflow_v1_revision_matches_campaign(self):
+        path = os.path.join(os.path.dirname(__file__), "..", ".github",
+                            "workflows", "statements_campaign.yml")
+        with open(path, encoding="utf-8") as fh:
+            self.assertIn(campaign.V1_REVISION, fh.read())
+
+    def test_cli_rejects_zero_checkpoint_docs(self):
+        with self.assertRaises(SystemExit):
+            campaign.main(["run", "--month", "2026-11",
+                           "--checkpoint-docs", "0"])
+
+
+class WorkersPoolTest(RunMonthTestBase, unittest.TestCase):
+    def test_run_month_workers_two_and_cleanup(self):
+        with mock.patch.object(campaign.generator, "build",
+                               side_effect=self._fake_build):
+            summary = campaign.run_month(
+                "2026-11", stage=1, work_dir=self.work, out_dir=self.out,
+                manifest_file=self.manifest, silver_file=self.silver,
+                zip_dir=self.zip_dir, workers=2, fetch_ledger=False,
+                pdf_index={})
+        self.assertEqual(summary["status_counts"],
+                         {"failed": 1, "ok": 1, "partial": 1,
+                          "skipped": 1})
+        self.assertFalse(os.path.exists(os.path.join(self.work, "docs",
+                                                     "OKDOC")))
+        # zip_dir のローカル写しは消さない。
+        self.assertTrue(os.path.exists(
+            os.path.join(self.zip_dir, "OKDOC.zip")))
+
+
+if __name__ == "__main__":
+    unittest.main()
