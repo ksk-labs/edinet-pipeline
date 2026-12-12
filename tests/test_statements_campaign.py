@@ -679,54 +679,120 @@ class FailureRecordTest(unittest.TestCase):
 
     def test_failure_record_published_to_hf_when_upload(self):
         # 成果物が読めない経路でもエラー本文を確認できるよう、
-        # upload 有効時は失敗記録を HF へも配置する。
+        # upload 有効時は失敗記録を HF へも配置する。配置は
+        # publish_files (create_commit) ではなく upload_file 経路。
         secret = "hf_" + "B" * 34
         error = RuntimeError(f"boom token={secret}")
+        fake_api = mock.Mock()
         with mock.patch.object(campaign, "run_month",
                                side_effect=error), \
+                mock.patch.object(campaign, "HfApi",
+                                  return_value=fake_api), \
                 mock.patch.object(campaign, "publish_files") as publish, \
                 mock.patch.dict(os.environ, {"HF_TOKEN": secret}), \
                 redirect_stderr(io.StringIO()):
             with self.assertRaises(RuntimeError):
                 campaign.main(["run", "--month", "2026-11",
                                "--work-dir", self.work, "--upload"])
-        publish.assert_called_once()
-        files, _message = publish.call_args.args
-        self.assertEqual(len(files), 1)
-        path_in_repo, local_path = files[0]
+        publish.assert_not_called()
+        fake_api.upload_file.assert_called_once()
+        kwargs = fake_api.upload_file.call_args.kwargs
         self.assertRegex(
-            path_in_repo,
+            kwargs["path_in_repo"],
             r"^statements/failure/run-2026-11-\d{8}T\d{12}Z\.txt$")
-        self.assertEqual(local_path,
+        self.assertEqual(kwargs["repo_id"], campaign.V2_REPO)
+        self.assertEqual(kwargs["repo_type"], "dataset")
+        self.assertEqual(kwargs["path_or_fileobj"],
                          os.path.join(self.work, "failure.txt"))
-        with open(local_path, encoding="utf-8") as fh:
+        with open(kwargs["path_or_fileobj"], encoding="utf-8") as fh:
             record = fh.read()
         self.assertIn("boom", record)
         self.assertNotIn(secret, record)
 
     def test_failure_record_not_published_without_upload(self):
+        fake_api = mock.Mock()
         with mock.patch.object(campaign, "run_month",
                                side_effect=RuntimeError("boom")), \
-                mock.patch.object(campaign, "publish_files") as publish, \
+                mock.patch.object(campaign, "HfApi",
+                                  return_value=fake_api), \
                 redirect_stderr(io.StringIO()):
             with self.assertRaises(RuntimeError):
                 campaign.main(["run", "--month", "2026-11",
                                "--work-dir", self.work])
-        publish.assert_not_called()
+        fake_api.upload_file.assert_not_called()
 
     def test_publish_failure_does_not_mask_original_error(self):
         # 配置自体が失敗しても、元の例外がそのまま伝播する。
+        # 再試行対象でない例外を使い、バックオフ待ちを避ける。
         stderr = io.StringIO()
+        fake_api = mock.Mock()
+        fake_api.upload_file.side_effect = RuntimeError("hf down")
         with mock.patch.object(campaign, "run_aggregate",
                                side_effect=ValueError("original")), \
-                mock.patch.object(
-                    campaign, "publish_files",
-                    side_effect=ConnectionError("hf down")), \
+                mock.patch.object(campaign, "HfApi",
+                                  return_value=fake_api), \
                 redirect_stderr(stderr):
             with self.assertRaises(ValueError):
                 campaign.main(["aggregate", "--work-dir", self.work,
                                "--upload"])
         self.assertIn("could not be published", stderr.getvalue())
+        self.assertIn("hf down", stderr.getvalue())
+
+    def test_success_marker_published_when_upload(self):
+        # 正常完了時は診断マーカーを upload_file 経路で配置する。
+        fake_api = mock.Mock()
+        stdout = io.StringIO()
+        with mock.patch.object(campaign, "run_month",
+                               return_value={"ok": True}), \
+                mock.patch.object(campaign, "HfApi",
+                                  return_value=fake_api), \
+                mock.patch("sys.stdout", stdout), \
+                redirect_stderr(io.StringIO()):
+            result = campaign.main(["run", "--month", "2026-11",
+                                    "--work-dir", self.work,
+                                    "--upload"])
+        self.assertEqual(result, 0)
+        self.assertIn('"ok": true', stdout.getvalue())
+        fake_api.upload_file.assert_called_once()
+        kwargs = fake_api.upload_file.call_args.kwargs
+        self.assertRegex(
+            kwargs["path_in_repo"],
+            r"^statements/diag/run-2026-11-\d{8}T\d{12}Z\.txt$")
+        self.assertEqual(kwargs["repo_id"], campaign.V2_REPO)
+        self.assertEqual(kwargs["repo_type"], "dataset")
+        with open(kwargs["path_or_fileobj"], encoding="utf-8") as fh:
+            marker = fh.read()
+        self.assertIn("command: run", marker)
+        self.assertIn("target: 2026-11", marker)
+        self.assertIn("completed_at: ", marker)
+
+    def test_success_marker_not_published_without_upload(self):
+        fake_api = mock.Mock()
+        with mock.patch.object(campaign, "run_month",
+                               return_value={"ok": True}), \
+                mock.patch.object(campaign, "HfApi",
+                                  return_value=fake_api), \
+                redirect_stderr(io.StringIO()):
+            result = campaign.main(["run", "--month", "2026-11",
+                                    "--work-dir", self.work])
+        self.assertEqual(result, 0)
+        fake_api.upload_file.assert_not_called()
+
+    def test_success_marker_failure_does_not_fail_job(self):
+        # マーカー配置の失敗はジョブを失敗させず、stderr へ残す。
+        stderr = io.StringIO()
+        fake_api = mock.Mock()
+        fake_api.upload_file.side_effect = RuntimeError("hf down")
+        with mock.patch.object(campaign, "run_aggregate",
+                               return_value={"ok": True}), \
+                mock.patch.object(campaign, "HfApi",
+                                  return_value=fake_api), \
+                redirect_stderr(stderr):
+            result = campaign.main(["aggregate", "--work-dir", self.work,
+                                    "--upload"])
+        self.assertEqual(result, 0)
+        self.assertIn("success marker could not be published",
+                      stderr.getvalue())
         self.assertIn("hf down", stderr.getvalue())
 
 
