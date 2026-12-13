@@ -1021,12 +1021,12 @@ class RunMonthTest(RunMonthTestBase, unittest.TestCase):
         entries = campaign.read_jsonl(ledger_path)
         latest = campaign.latest_ledger_entries(entries)
         self.assertTrue(os.path.exists(
-            os.path.join(self.out, "doc", "OKDOC.json")))
+            os.path.join(self.out, "doc", "2026-11", "OKDOC.json")))
         self.assertTrue(os.path.exists(
-            os.path.join(self.out, "doc", "PARTDOC.json")))
+            os.path.join(self.out, "doc", "2026-11", "PARTDOC.json")))
         self.assertFalse(os.path.exists(
-            os.path.join(self.out, "doc", "FAILDOC.json")))
-        with open(os.path.join(self.out, "doc", "OKDOC.json"),
+            os.path.join(self.out, "doc", "2026-11", "FAILDOC.json")))
+        with open(os.path.join(self.out, "doc", "2026-11", "OKDOC.json"),
                   "rb") as fh:
             payload = fh.read()
         self.assertEqual(latest["OKDOC"]["sha256"],
@@ -1068,8 +1068,8 @@ class RunMonthTest(RunMonthTestBase, unittest.TestCase):
         self.assertEqual(api.create_commit.call_count, 1)
         operations = api.create_commit.call_args.kwargs["operations"]
         paths = [op.path_in_repo for op in operations]
-        self.assertIn("statements/doc/OKDOC.json", paths)
-        self.assertIn("statements/doc/PARTDOC.json", paths)
+        self.assertIn("statements/doc/2026-11/OKDOC.json", paths)
+        self.assertIn("statements/doc/2026-11/PARTDOC.json", paths)
         self.assertIn("statements/ledger/month=2026-11.jsonl", paths)
         self.assertIn("statements/ledger/month=2026-11.summary.json",
                       paths)
@@ -1415,10 +1415,11 @@ class FailureRecordTest(unittest.TestCase):
                             "workflows", "statements_campaign.yml")
         with open(path, encoding="utf-8") as fh:
             workflow = fh.read()
-        # manifest / run / aggregate の3ジョブすべてが対象。
+        # manifest / run / aggregate / migrate-layout（一時）の
+        # 4ジョブすべてが対象。移行完了後に3へ戻す。
         self.assertEqual(
-            workflow.count("            work/statements/failure.txt"), 3)
-        self.assertEqual(workflow.count("-stderr"), 6)
+            workflow.count("            work/statements/failure.txt"), 4)
+        self.assertEqual(workflow.count("-stderr"), 8)
 
     def test_failure_record_published_to_hf_when_upload(self):
         # 成果物が読めない経路でもエラー本文を確認できるよう、
@@ -1442,7 +1443,7 @@ class FailureRecordTest(unittest.TestCase):
         kwargs = fake_api.upload_file.call_args.kwargs
         self.assertRegex(
             kwargs["path_in_repo"],
-            r"^statements/failure/run-2026-11-\d{8}T\d{12}Z\.txt$")
+            r"^statements/failure/\d{4}-\d{2}/run-2026-11-\d{8}T\d{12}Z\.txt$")
         self.assertEqual(kwargs["repo_id"], campaign.V2_REPO)
         self.assertEqual(kwargs["repo_type"], "dataset")
         self.assertEqual(kwargs["path_or_fileobj"],
@@ -1502,7 +1503,7 @@ class FailureRecordTest(unittest.TestCase):
         kwargs = fake_api.upload_file.call_args.kwargs
         self.assertRegex(
             kwargs["path_in_repo"],
-            r"^statements/diag/run-2026-11-\d{8}T\d{12}Z\.txt$")
+            r"^statements/diag/\d{4}-\d{2}/run-2026-11-\d{8}T\d{12}Z\.txt$")
         self.assertEqual(kwargs["repo_id"], campaign.V2_REPO)
         self.assertEqual(kwargs["repo_type"], "dataset")
         with open(kwargs["path_or_fileobj"], encoding="utf-8") as fh:
@@ -1588,14 +1589,15 @@ class FailureRecordTest(unittest.TestCase):
 
     def test_workflow_creates_work_dir_before_tee(self):
         # tee の出力先 work/ が無いと tee が起動直後に失敗し、
-        # 結果印字の BrokenPipeError でジョブが落ちる。3ジョブ
-        # すべての tee ステップで先に作ること。manifest の索引
-        # 取得ステップ分と合わせて4か所。
+        # 結果印字の BrokenPipeError でジョブが落ちる。全ジョブ
+        # （migrate-layout は一時）の tee ステップで先に作ること。
+        # manifest の索引取得ステップ分と合わせて5か所。
+        # 移行完了後に4へ戻す。
         path = os.path.join(os.path.dirname(__file__), "..", ".github",
                             "workflows", "statements_campaign.yml")
         with open(path, encoding="utf-8") as fh:
             workflow = fh.read()
-        self.assertEqual(workflow.count("mkdir -p work"), 4)
+        self.assertEqual(workflow.count("mkdir -p work"), 5)
 
 
 class WorkersPoolTest(RunMonthTestBase, unittest.TestCase):
@@ -1734,6 +1736,148 @@ class CommitRateLimitTest(unittest.TestCase):
             campaign.DEFAULT_AGGREGATE_MIN_INTERVAL_SEC, 45)
         # 小さいジョブの回転（約10分・1コミット）でも予算内。
         self.assertLessEqual(8 * 6, campaign.COMMIT_BUDGET_PER_HOUR)
+
+
+
+class ShardingTest(unittest.TestCase):
+    """HF の1ディレクトリ10,000ファイル上限に当たらない配置。
+
+    書類は提出月別（最大月3,274件）、会社はキー先頭3文字別
+    （会社キー全件11,430件、最大シャード929件）に分ける。
+    """
+
+    def test_aggregate_reads_sharded_doc_and_publishes_sharded_company(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        input_dir = os.path.join(tmp, "in")
+        manifest = campaign.build_manifest([_index_row("OKDOC")])
+        campaign.write_jsonl(os.path.join(input_dir, "manifest.jsonl"),
+                             manifest)
+        doc = AggregateTest()._doc("OKDOC")
+        doc_path = os.path.join(input_dir, "doc", "2026-11",
+                                "OKDOC.json")
+        campaign.write_json(doc_path, doc)
+        with open(doc_path, "rb") as fh:
+            sha = hashlib.sha256(fh.read()).hexdigest()
+        campaign.write_jsonl(
+            os.path.join(input_dir, "ledger", "month=2026-11.jsonl"),
+            [{"doc_id": "OKDOC", "status": "ok", "reasons": [],
+              "sha256": sha,
+              "processed_at": "2026-12-12T00:00:00+00:00"}])
+        api = mock.Mock()
+        result = campaign.run_aggregate(
+            work_dir=os.path.join(tmp, "work"), input_dir=input_dir,
+            out_dir=os.path.join(tmp, "out"), upload=True,
+            publish_min_interval_sec=0, api=api)
+        self.assertEqual(result["companies"], 1)
+        paths = [op.path_in_repo
+                 for call in api.create_commit.call_args_list
+                 for op in call.kwargs["operations"]]
+        self.assertIn("statements/company/E00/E00001.json", paths)
+        self.assertIn("statements/index.json", paths)
+        self.assertTrue(os.path.exists(os.path.join(
+            tmp, "out", "company", "E00", "E00001.json")))
+
+class _FakeRepoApi:
+    """パス集合に対して Copy / Delete を適用する移行テスト用の偽 API。"""
+
+    def __init__(self, paths):
+        self.paths = set(paths)
+        self.commits = []
+
+    def list_repo_tree(self, repo_id, prefix, repo_type=None,
+                       recursive=False):
+        return [SimpleNamespace(path=p) for p in sorted(self.paths)
+                if p.startswith(prefix + "/")]
+
+    def create_commit(self, repo_id=None, repo_type=None, operations=None,
+                      commit_message=None):
+        self.commits.append(operations)
+        for op in operations:
+            src = getattr(op, "src_path_in_repo", None)
+            if src is not None:
+                assert src in self.paths
+                self.paths.add(op.path_in_repo)
+            else:
+                self.paths.discard(op.path_in_repo)
+        return SimpleNamespace(commit_url="fake")
+
+
+class MigrateLayoutTest(unittest.TestCase):
+    """一時コマンド migrate-layout。移行完了後にテストごと削除する。"""
+
+    def _manifest(self, tmp, rows):
+        path = os.path.join(tmp, "manifest.jsonl")
+        campaign.write_jsonl(path, rows)
+        return path
+
+    def test_moves_docs_deletes_companies_and_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = self._manifest(tmp, [
+                {"doc_id": "A", "submit_month": "2026-11"},
+                {"doc_id": "B", "submit_month": "2026-06"},
+                {"doc_id": "C", "submit_month": "2026-06"},
+            ])
+            api = _FakeRepoApi({
+                "statements/doc/A.json",
+                "statements/doc/B.json",
+                "statements/doc/C.json",
+                # C はシャーディング後に再生成済み。平坦分だけ消す。
+                "statements/doc/2026-06/C.json",
+                "statements/company/E00001.json",
+                "statements/company/G14001.json",
+                "statements/company/E00/E00001.json",
+            })
+            result = campaign.run_migrate_layout(
+                work_dir=tmp, manifest_file=manifest, api=api,
+                upload=True, chunk=2, min_interval_sec=0)
+            self.assertEqual(result["doc_flat_before"], 3)
+            self.assertEqual(result["doc_moved"], 2)
+            self.assertEqual(result["doc_already_sharded"], 1)
+            self.assertEqual(result["doc_moved_by_month"],
+                             {"2026-06": 1, "2026-11": 1})
+            self.assertEqual(result["company_flat_before"], 2)
+            self.assertEqual(result["doc_flat_after"], 0)
+            self.assertEqual(result["company_flat_after"], 0)
+            # 書類2塊（2件+1件）＋会社1塊。
+            self.assertEqual(result["commits"], 3)
+            self.assertEqual(api.paths, {
+                "statements/doc/2026-11/A.json",
+                "statements/doc/2026-06/B.json",
+                "statements/doc/2026-06/C.json",
+                "statements/company/E00/E00001.json",
+            })
+            # 再実行しても何も起きない。
+            again = campaign.run_migrate_layout(
+                work_dir=tmp, manifest_file=manifest, api=api,
+                upload=True, chunk=2, min_interval_sec=0)
+            self.assertEqual(again["doc_flat_before"], 0)
+            self.assertEqual(again["commits"], 0)
+            self.assertEqual(len(api.commits), 3)
+
+    def test_unknown_doc_aborts_before_any_commit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = self._manifest(tmp, [
+                {"doc_id": "A", "submit_month": "2026-11"}])
+            api = _FakeRepoApi({"statements/doc/A.json",
+                                "statements/doc/UNKNOWN.json"})
+            with self.assertRaises(RuntimeError):
+                campaign.run_migrate_layout(
+                    work_dir=tmp, manifest_file=manifest, api=api,
+                    upload=True, min_interval_sec=0)
+            self.assertEqual(api.commits, [])
+
+    def test_without_upload_only_plans(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = self._manifest(tmp, [
+                {"doc_id": "A", "submit_month": "2026-11"}])
+            api = _FakeRepoApi({"statements/doc/A.json",
+                                "statements/company/E00001.json"})
+            result = campaign.run_migrate_layout(
+                work_dir=tmp, manifest_file=manifest, api=api)
+            self.assertEqual(result["doc_moved"], 1)
+            self.assertEqual(result["commits"], 0)
+            self.assertEqual(api.commits, [])
 
 
 if __name__ == "__main__":
