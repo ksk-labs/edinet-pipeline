@@ -277,6 +277,26 @@ def build_manifest(index_rows, catalog_rows=()):
             if existing.get(key) in (None, "") and value not in (None, ""):
                 existing[key] = value
         existing["source"] = "v1_index+v2_catalog"
+    # 訂正書類は索引・catalog とも期間が空であるため、親書類の期間を
+    # 引き継ぐ。親を一意に辿れて提出者が一致する場合だけ入れ、
+    # 辿れない・食い違う場合は null のままにする（期間を推定しない）。
+    for row in by_id.values():
+        if row.get("period_start") and row.get("period_end"):
+            continue
+        seen = {row["doc_id"]}
+        parent = by_id.get(row.get("parent_doc_id"))
+        while parent and parent["doc_id"] not in seen:
+            seen.add(parent["doc_id"])
+            if row.get("edinet_code") and parent.get("edinet_code") \
+                    and row["edinet_code"] != parent["edinet_code"]:
+                break
+            if parent.get("period_start") and parent.get("period_end"):
+                if all(not row.get(k) or row[k] == parent[k]
+                       for k in ("period_start", "period_end")):
+                    row["period_start"] = parent["period_start"]
+                    row["period_end"] = parent["period_end"]
+                break
+            parent = by_id.get(parent.get("parent_doc_id"))
     rows = sorted(by_id.values(),
                   key=lambda r: (r.get("submit_at") or "", r["doc_id"]))
     return assign_stages(rows)
@@ -807,7 +827,13 @@ def _acquire_direct(row, work_dir):
         return None, f"E_ZIP_ACQUIRE:{type(exc).__name__}:{exc}"
 
 
-def _acquire_tar_group(rows, tar_path, work_dir):
+def _submit_tar_path(row):
+    """提出日から v1 日次 tar の配置先を組み立てる。"""
+    day = (row.get("submit_at") or "")[:10].replace("-", "/")
+    return f"raw/edinet/{day}.tar" if len(day) == 10 else None
+
+
+def _acquire_tar_group(rows, tar_path, work_dir, direct_fallback=True):
     """日次 tar を1回取得し、必要な zip だけを取り出す。
 
     tar の取得・展開の失敗はグループ全体を落とさず、書類ごとに
@@ -863,6 +889,9 @@ def _acquire_tar_group(rows, tar_path, work_dir):
                 pass
     for row in rows:
         if row["doc_id"] not in found:
+            if not direct_fallback:
+                found[row["doc_id"]] = (None, "E_ZIP_MISSING:v1_tar+v2_raw")
+                continue
             path, source = _acquire_direct(row, work_dir)
             if not path and source == "E_ZIP_MISSING:v2_raw":
                 source = "E_ZIP_MISSING:v1_tar+v2_raw"
@@ -902,6 +931,18 @@ def acquire_zips(rows, work_dir, zip_dir=None):
                     acquired[doc_id] = (
                         None,
                         f"E_ZIP_ACQUIRE:{type(exc).__name__}:{exc}")
+        # raw_zip_path が無く v2 raw にも無い書類は、提出日から
+        # 組み立てた v1 日次 tar を最後に試す（索引未収穫分の救済）。
+        fallback_groups = defaultdict(list)
+        for row in direct_rows:
+            if acquired[row["doc_id"]] == (None, "E_ZIP_MISSING:v2_raw"):
+                tar_path = _submit_tar_path(row)
+                if tar_path:
+                    fallback_groups[tar_path].append(row)
+        for tar_path in sorted(fallback_groups):
+            acquired.update(_acquire_tar_group(
+                fallback_groups[tar_path], tar_path, work_dir,
+                direct_fallback=False))
     return acquired
 
 

@@ -87,7 +87,11 @@ pipeline.statements.campaign が担い、本モジュールは書類 zip と Sil
    取り込まず理由コードつきで記録し、数値は出さない。調整額列が
    タグ付けされている書類では解析を行わない（二重計上の防止）。
    取り込んだ調整内訳は source: segment_reconciliation_textblock
-   として出所を区別して記録する。
+   として出所を区別して記録する。単一期間表で期間が見出しに無く
+   テキストブロック要素の contextRef にだけある様式は、その期間を
+   継承する。恒等式は期間ごとに判定し、合わない期間（源泉の算術
+   不一致等）の数値だけを出さず理由コードを残し、合う期間は
+   取り込む。検証の許容幅は変えない。
 
 部分生成の扱い（無音の部分生成の禁止）:
 - 生成後、書類の DTS に存在する諸表ロール（期待される表）と生成された
@@ -116,8 +120,20 @@ pipeline.statements.campaign が担い、本モジュールは書類 zip と Sil
   instance の区別つきで取り込む。取り込めないセットがある場合は
   MULTI_INSTANCE_NOT_INCORPORATED の理由コードつき partial とする。
   単一インスタンス書類で同一キーに異なる値がある場合は競合として
-  検出し、そのキーの値は結合せず（行順依存の選択をしない）
-  SILVER_VALUE_CONFLICT の理由コードを付ける。
+  検出し、そのキーの値は結合しない（行順依存の選択をしない）。
+  競合が生成対象（諸表・注記・セグメント）で参照された場合だけ
+  SILVER_VALUE_CONFLICT の理由コードつき partial とし、参照され
+  ない競合（諸表外項目の訂正前後混在等）は silver_conflict_* に
+  情報として記録する。
+- 項目行（非抽象行）を持たないロール（見出しだけの連結ロール等）は
+  作成されていない表として空表を出力せず、期待表からも外す。
+  項目行はあるが値が無い表は EMPTY_STATEMENT として残す。諸表
+  ロールも諸表事実も無い書類（表紙・役員等の訂正のみの訂正書類等）
+  は no_statements_in_source として partial と区別し、諸表事実が
+  あるのにロールが取れない形は NO_STATEMENTS として残す。
+- 旧タクソノミ jpfr（非 iXBRL）のロール・要素は Silver の cte:／
+  提出者拡張 asr: 接頭辞へ寄せて BS/PL/CF を読む。旧 SE ロールは
+  抽出器が se_trees へ入れないため MISSING_STATEMENT として残る。
 
 使い方: python -m pipeline.statements.generator --workspace DIR \
   --silver SILVER.parquet --catalog CATALOG.jsonl doc_id ...
@@ -139,12 +155,14 @@ from datetime import date, datetime, timedelta, timezone
 
 try:
     from . import textblock as textblock_parse
-    from .extractors.common import silver_element, silver_member
+    from .extractors.common import silver_element as _silver_element
+    from .extractors.common import silver_member
 except ImportError:  # スクリプトとして直接実行された場合
     import textblock as textblock_parse
-    from extractors.common import silver_element, silver_member
+    from extractors.common import silver_element as _silver_element
+    from extractors.common import silver_member
 
-GENERATOR_VERSION = "statements-generator-7"
+GENERATOR_VERSION = "statements-generator-8"
 HF_DATASET = "Yoshi-Dai/financial-lakehouse-v2"
 _PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 EXTRACTOR_DIR = os.path.join(_PACKAGE_DIR, "extractors")
@@ -175,8 +193,19 @@ def configure(workspace, webcache=None, python_executable=None,
     os.makedirs(WEBCACHE, exist_ok=True)
     return BASE
 NONCONS_DIM = "jppfs_cor:NonConsolidatedMember"
-# 諸表ロールの属するタクソノミ群（注記ロール等の jpcrp は対象外）
-ROLE_FAMILIES = ("/role/jppfs/", "/role/jpigp/")
+# 諸表ロールの属するタクソノミ群（注記ロール等の jpcrp は対象外。
+# 旧タクソノミ jpfr は非 iXBRL 形式の旧年度書類で使われる）
+ROLE_FAMILIES = ("/role/jppfs/", "/role/jpigp/", "/jp/fr/gaap/role/")
+OLD_ROLE_FAMILY = "/jp/fr/gaap/role/"
+
+
+def silver_element(ns, local):
+    """旧タクソノミ要素は Silver の cte:/asr: 接頭辞へ寄せる。"""
+    if "/jp/fr/gaap/t/cte/" in ns:
+        return f"cte:{local}"
+    if "/jp/fr/gaap/" in ns:
+        return f"asr:{local}"
+    return _silver_element(ns, local)
 # 個別（非連結）の次元メンバー。Silver では会計基準によらず常に
 # jppfs 形式で格納される（実測）。
 # SE の合計列は軸の既定メンバー（次元なしの事実）で表される
@@ -205,7 +234,9 @@ def is_consolidated_role(uri):
     含まない（rol_StatementOfCashFlows-direct 等）。「rol_Consolidated」
     の部分一致では四半期連結を取りこぼすため、ロール名全体で見る。
     """
-    return "Consolidated" in uri.rsplit("/", 1)[-1]
+    name = uri.rsplit("/", 1)[-1]
+    # 旧タクソノミの NonConsolidated〜 は個別（Consolidated を含む）
+    return "Consolidated" in name and "NonConsolidated" not in name
 
 
 def is_scaffold(local):
@@ -228,6 +259,19 @@ def dim_members(dim_str):
     if not dim_str:
         return frozenset()
     return frozenset(m.strip() for m in dim_str.split(";") if m.strip())
+
+
+class _TrackedIndex(dict):
+    """値索引。参照されたキーを記録し、Silver 競合キーが生成対象
+    （諸表・注記・セグメント）で使われたかを判定する。"""
+
+    def __init__(self):
+        super().__init__()
+        self.used = set()
+
+    def get(self, key, default=None):
+        self.used.add(key)
+        return super().get(key, default)
 
 
 def split_se_tree(rows_raw):
@@ -395,7 +439,7 @@ SEG_RECON_LOCAL = ("DescriptionOfNatureAndAmountsOfDifferencesBetween"
 
 def _unit_declaration(text):
     """文字列全体が単位宣言（（単位：百万円）等）なら円換算係数を返す。"""
-    m = re.fullmatch(r"[（(]?\s*単位\s*[:：]\s*([^\s）)]+)\s*[）)]?",
+    m = re.fullmatch(r"[（(]?\s*単位\s*[:：]?\s*([^\s）)]+)\s*[）)]?",
                      textblock_parse.norm(text or ""))
     if m and m.group(1) in textblock_parse.UNITS:
         return textblock_parse.UNITS[m.group(1)]
@@ -483,13 +527,19 @@ def load_segment_reconciliation(zip_path):
             if full.split(":")[-1] != SEG_RECON_LOCAL:
                 continue
             found = True
-            current = [None, None]  # 継承単位、継承期間
+            # 単一期間表で期間が見出しに無く、要素の contextRef
+            # （CurrentYearDuration／Prior1YearDuration 等）にだけ
+            # ある様式では、contextRef から期間を継承する。
+            ctx = el.get("contextref") or el.get("contextRef") or ""
+            ctx_period = 0 if ctx.startswith("CurrentYear") else \
+                1 if ctx.startswith("Prior1Year") else None
+            current = [None, ctx_period]  # 継承単位、継承期間
 
             def scan_text(text):
                 # 単位宣言は見出し文の末尾に置かれる様式もあるため、
                 # 全体の一致ではなく部分一致で拾う。見出し文は要素の
                 # text や tail に置かれる場合がある。
-                m = re.search(r"単位\s*[:：]\s*([^\s）)]+)", text or "")
+                m = re.search(r"単位\s*[:：]?\s*([^\s）)]+)", text or "")
                 if m and m.group(1) in textblock_parse.UNITS:
                     current[0] = textblock_parse.UNITS[m.group(1)]
                 p = _period_heading(text)
@@ -512,7 +562,14 @@ def load_segment_reconciliation(zip_path):
                             # 単位だけの表は後続の表への単位宣言
                             current[0] = units.pop()
                         elif nonempty:
-                            tables.append((rows, current[0], current[1]))
+                            # 表頭の項目名列に単一期間の見出しがある
+                            # 表（その他の項目の前／当別表等）は、その
+                            # 期間を当該表の期間とする。
+                            head = {_period_heading(r[0])
+                                    for r in rows[:2] if r} - {None}
+                            tables.append((rows, current[0],
+                                           head.pop() if len(head) == 1
+                                           else current[1]))
                             # 単一期間の表の次に置かれる期間列の無い表
                             # （その他の項目等）は、その期間を引き継ぐ。
                             periods = {_period_heading(c)
@@ -546,10 +603,16 @@ def parse_segment_reconciliation_table(raw, inherited_unit=None,
     しない）。金額は円単位に換算して返す。期間は当期=0、前期=1。
     連結計上額の行はラベルではなく最終行の位置で判定する。
     """
+    # 顧客との契約から生じる収益の分解表は差異調整表ではないため、
+    # 読めない表として数えない（未開示判定を誤らせない）。
+    flat = [re.sub(r"\s+", "", c) for row in raw for c in row]
+    if any("顧客との契約から生じる収益" in c for c in flat) \
+            and not any("計上額" in c for c in flat):
+        return [], 0
     units = set()
     for row in raw:
         for c in row:
-            m = re.search(r"単位\s*[:：]\s*([^\s）)]+)", c)
+            m = re.search(r"単位\s*[:：]?\s*([^\s）)]+)", c)
             if m and m.group(1) in textblock_parse.UNITS:
                 units.add(textblock_parse.UNITS[m.group(1)])
             # 見出しセル内の括弧表記（前連結会計年度（百万円）等）も単位。
@@ -569,8 +632,19 @@ def parse_segment_reconciliation_table(raw, inherited_unit=None,
 
     def amount(cell):
         cell = re.sub(r"(千円|百万円|億円|十億円|円)$", "", cell.strip())
+        # 金額なしのダッシュ字形「─」（U+2500）も金額なしとして読む
+        if re.fullmatch(r"[─―—\-–‐－−]+", cell):
+            return None
+        # 桁区切りにピリオドを使う表記（4.378 等）も読む。恒等式と
+        # アンカー照合が誤読を止める。
+        if re.fullmatch(r"[△▲\-−－]?\d{1,3}(?:\.\d{3})+", cell):
+            cell = cell.replace(".", "")
         v = textblock_parse.parse_amount(cell)
         return None if v is None else v * unit
+
+    def is_footnote(row):
+        # 表末尾の注記文行（（注）全社資産は…等）は金額行ではない
+        return bool(row) and row[0].strip().startswith(("(注", "（注"))
 
     def period_of(cell):
         if "当" in cell and any(k in cell for k in ("年度", "期間", "期末")):
@@ -598,17 +672,18 @@ def parse_segment_reconciliation_table(raw, inherited_unit=None,
                 return cp, start + n
         return {}, start
 
-    # 転置表: 見出し行に報告セグメント計と連結計上額の列群がある。
+    # 転置表: 見出し行に報告セグメント計（「計」の無い表記もある）と
+    # 連結計上額の列群がある。
     for i, row in enumerate(raw):
         keys = [textblock_parse.label_key(c) for c in row]
-        if not any("報告セグメント" in k and "計" in k for k in keys[1:]) \
+        if not any("報告セグメント" in k for k in keys[1:]) \
                 or not any("計上額" in k for k in keys[1:]):
             continue
         # 列群の役割: base（報告セグメント計）/ cons（連結計上額）/
         # それ以外は調整内訳（その他・調整額等）。
         roles = []
         for c, k in zip(row, keys):
-            if "報告セグメント" in k and "計" in k:
+            if "報告セグメント" in k:
                 roles.append("base")
             elif "計上額" in k:
                 roles.append("cons")
@@ -622,10 +697,10 @@ def parse_segment_reconciliation_table(raw, inherited_unit=None,
             col_period = {j: inherited_period for j in range(1, len(row))}
         out, skipped = [], 0
         for row in raw[start:]:
-            if not row or not row[0] or all(
+            if not row or not row[0] or is_footnote(row) or all(
                     _unit_declaration(c) is not None or not c
                     for c in row):
-                continue  # 単位行
+                continue  # 単位行・注記文行
             # 括弧つき指標行は内訳の表示であり、金額セルの括弧も
             # 負数ではなく内訳の印である。括弧を外して読む。
             label = row[0].strip()
@@ -671,19 +746,41 @@ def parse_segment_reconciliation_table(raw, inherited_unit=None,
         if cp:
             header_idx, col_period, data_start = i, cp, nxt
             break
-        if inherited_period is not None and len(row) >= 2 and row[0] \
-                and "報告セグメント" not in row[0]:
+    if header_idx is None and inherited_period is not None:
+        # 単一期間表: 金額列は位置ではなく「データ行がすべて金額
+        # 文法で読める列」として同定する（項目名列が重複し金額列が
+        # 3列目にある様式等）。候補が一意でなければ読まない。
+        def parses(cell):
             try:
-                amount(row[1])
+                return amount(cell)
             except ValueError:
+                return False
+
+        for i, row in enumerate(raw):
+            if not row or not row[0] or "報告セグメント" in row[0]:
+                continue
+            data_rows = [r for r in raw[i + 1:]
+                         if r and r[0] and not is_footnote(r)]
+            if len(data_rows) < 2:
+                continue
+            cols = []
+            for j in range(1, max(len(r) for r in data_rows)):
+                cells = [r[j] if j < len(r) else "" for r in data_rows]
+                vals = [parses(c) for c in cells]
+                if all(v is not False for v in vals) \
+                        and sum(v is not None for v in vals) >= 2 \
+                        and parses(row[j] if j < len(row) else "") \
+                        in (None, False):
+                    cols.append(j)
+            if len(cols) == 1:
                 header_idx, data_start = i, i + 1
-                col_period = {1: inherited_period}
+                col_period = {cols[0]: inherited_period}
                 break
     if header_idx is None:
         return [], 1
     data = []
     for row in raw[data_start:]:
-        if not row or not row[0]:
+        if not row or not row[0] or is_footnote(row):
             continue
         try:
             vals = {pi: amount(row[j] if j < len(row) else "")
@@ -719,7 +816,8 @@ def expected_kind_from_uri(uri):
         return None
     if "StatementOfChangesInEquity" in uri \
             or "StatementOfUnitholdersEquity" in uri \
-            or "StatementOfMembersEquity" in uri:
+            or "StatementOfMembersEquity" in uri \
+            or "ChangesInNetAssets" in uri:  # 旧タクソノミの SE
         return "SE"
     if "BalanceSheet" in uri or "FinancialPosition" in uri:
         return "BS"
@@ -727,7 +825,8 @@ def expected_kind_from_uri(uri):
         return "CF"
     if "ComprehensiveIncome" in uri and "ProfitOrLoss" not in uri:
         return "CI"
-    if "StatementOfIncome" in uri or "ProfitOrLoss" in uri:
+    if "StatementOfIncome" in uri or "StatementsOfIncome" in uri \
+            or "ProfitOrLoss" in uri:
         return "PL"
     return None
 
@@ -774,14 +873,21 @@ def build_statements(tree, sidx, instance=None):
                 or kind not in ("BS", "PL", "CF", "CI"):
             continue  # 注記ロール (jpcrp) は対象外
         basis = "consolidated" if is_consolidated_role(uri) else "non_consolidated"
-        dim = "" if basis == "consolidated" else NONCONS_DIM
+        # 旧タクソノミは連結個別の次元を持たず、事実は次元なしで入る
+        dim = "" if basis == "consolidated" \
+            or OLD_ROLE_FAMILY in uri else NONCONS_DIM
         method = None
         if kind == "CF":
-            if uri.endswith("-indirect"):
+            if uri.lower().endswith("indirect"):
                 method = "indirect"
-            elif uri.endswith("-direct"):
+            elif uri.lower().endswith("direct"):
                 method = "direct"
         rows_raw = tdata["rows"]
+        if not any(not r["abstract"] for r in rows_raw):
+            # 項目行の無いロール（見出しだけ）は諸表が作成されて
+            # いない形であり、空表を出力せず期待表からも外す。
+            tree.setdefault("_not_created_roles", []).append(uri)
+            continue
         # 期間の決定: 明細行の要素について、この次元で存在する期間を集める
         period_keys = set()
         for r in rows_raw:
@@ -876,11 +982,12 @@ def build(doc_id, catalog, silver_rows):
     multi_instance = len(instances) > 1
     instance_results = []  # セットごとの取り込み結果（doc へ記録）
     all_linkroles = []     # 期待表判定用（全セットのロールの和集合）
+    not_created_roles = set()  # 項目行の無い（作成されていない）ロール
     # Silver 索引: (element, start, end, dimension) -> value。
     # 同一キーに異なる値がある場合は競合（複数インスタンス混在等）と
     # して検出し、そのキーは結合しない（Silver の行順で最後の値を
     # 採る無音の選択をしない）。
-    sidx = {}
+    sidx = _TrackedIndex()
     conflict_keys = set()
     for r in silver_rows:
         k = (r["element"], r["context_start"], r["context_end"],
@@ -890,11 +997,12 @@ def build(doc_id, catalog, silver_rows):
         else:
             sidx[k] = r["value"]
     for k in conflict_keys:
-        del sidx[k]
+        # 値は出さないがキーは残す（期間発見と使用判定のため）。
+        sidx[k] = None
     # 正規化索引: dimension をメンバー集合化したもの（SE 用。';' 結合の順序不同）。
     # 競合キーはこちらでも結合しない。次元の結合順序だけが違う行どうしの
     # 競合（生キーでは競合にならないもの）も検出する。
-    sidx_norm = {}
+    sidx_norm = _TrackedIndex()
     norm_conflict_keys = set()
     for r in silver_rows:
         k = (r["element"], r["context_start"], r["context_end"],
@@ -904,15 +1012,12 @@ def build(doc_id, catalog, silver_rows):
         else:
             sidx_norm[k] = r["value"]
     for k in norm_conflict_keys:
-        del sidx_norm[k]
-    if conflict_keys and not multi_instance:
-        problems.append(f"SILVER_VALUE_CONFLICT:{len(conflict_keys)}")
-    if norm_conflict_keys and not multi_instance:
-        problems.append(
-            f"SILVER_VALUE_CONFLICT_NORM:{len(norm_conflict_keys)}")
-    # 複数インスタンス書類の競合は Silver の混在によるもので、値は
-    # インスタンスの事実から結合するため生成の欠けではない。件数は
-    # doc の silver_conflict_keys に情報として記録する。
+        sidx_norm[k] = None
+    # 競合は生成対象で参照された場合だけ partial とし、使われない
+    # 競合（諸表外項目の訂正前後混在等）は情報として記録する。
+    # 判定は生成後の参照キーとの突合で行う（後段）。複数
+    # インスタンス書類の競合は Silver の混在によるもので、値は
+    # インスタンスの事実から結合するため生成の欠けではない。
 
     if multi_instance:
         statements = []
@@ -921,9 +1026,11 @@ def build(doc_id, catalog, silver_rows):
             all_linkroles.extend(itree.get("linkroles", []))
             stmts = build_statements(itree, instance_sidx(itree),
                                      instance=inst)
+            not_created_roles.update(itree.get("_not_created_roles", []))
             has_statement_role = any(
                 key.split(":", 1)[0] in ("BS", "PL", "CF", "CI")
                 and "Notes" not in key
+                and key.split(":", 1)[1] not in not_created_roles
                 for key in itree.get("trees", {}))
             incorporated = bool(stmts) and any(
                 s["_filled"] > 0 for s in stmts)
@@ -939,6 +1046,7 @@ def build(doc_id, catalog, silver_rows):
             statements.extend(stmts)
     else:
         statements = build_statements(tree, sidx)
+        not_created_roles.update(tree.get("_not_created_roles", []))
     # --- 株主資本等変動計算書 / 投資主資本等変動計算書 (SE) ---
     for uri, tdata in sorted(tree["se_trees"].items()):
         if not any(f in uri for f in ROLE_FAMILIES) \
@@ -948,7 +1056,13 @@ def build(doc_id, catalog, silver_rows):
             continue
         basis = "consolidated" if is_consolidated_role(uri) else "non_consolidated"
         noncons_member = NONCONS_DIM
+        if not any(not r["abstract"] for r in tdata["rows"]):
+            not_created_roles.add(uri)  # 見出しだけ＝作成されていない
+            continue
         components, line_items = split_se_tree(tdata["rows"])
+        if line_items and not any(not r["abstract"] for r in line_items):
+            not_created_roles.add(uri)
+            continue
         if components is None or not components or not line_items:
             print(f"  SE skipped for {doc_id} {uri}: column/row split markers not found")
             problems.append(f"SE_SPLIT_FAILED:{basis}")
@@ -1445,19 +1559,31 @@ def build(doc_id, catalog, silver_rows):
             連結計上額の一致、次に指標名と行ラベルの一致で一意化する。
             """
             by_el = {}
+            fallback = {}
+            metric_key = re.sub(
+                r"^(連結)?(財務諸表|損益計算書|貸借対照表)の", "",
+                textblock_parse.label_key(
+                    p["metric_label"]).strip("（）"))
             for r in tbl["rows"]:
                 if r["abstract"] or not r["element"]:
                     continue
-                cons_all = ej is not None and any(
-                    c is not None for c in p["consolidated"].values()) \
-                    and all(
-                        pi < len(tbl["periods"])
-                        and r["values"][pi][ej] is not None
-                        and abs(c - r["values"][pi][ej]) <= p["unit_yen"]
-                        for pi, c in p["consolidated"].items()
-                        if c is not None)
+                cons_match = {
+                    pi for pi, c in p["consolidated"].items()
+                    if c is not None and ej is not None
+                    and pi < len(tbl["periods"])
+                    and r["values"][pi][ej] is not None
+                    and abs(c - r["values"][pi][ej]) <= p["unit_yen"]}
+                cons_all = bool(cons_match) and cons_match == {
+                    pi for pi, c in p["consolidated"].items()
+                    if c is not None}
+                row_key = textblock_parse.label_key(
+                    r["label_ja"]).strip("（）")
+                label_exact = bool(metric_key) and metric_key == row_key
+                label_related = bool(metric_key) and bool(row_key) and (
+                    metric_key in row_key or row_key in metric_key)
                 for name, js in base_cands:
                     vals, seg_any, seg_all = {}, False, True
+                    seg_match = set()
                     for pi, seg in p["segment_total"].items():
                         if pi >= len(tbl["periods"]):
                             if seg is not None:
@@ -1473,12 +1599,23 @@ def build(doc_id, catalog, silver_rows):
                         if seg is not None:
                             if abs(seg - vals[pi]) <= p["unit_yen"]:
                                 seg_any = True
+                                seg_match.add(pi)
                             else:
                                 seg_all = False
                     if seg_any and (seg_all or cons_all):
                         by_el.setdefault(
                             r["element"], (r, name, vals, cons_all))
                         break
+                    # 連結計上額が全期間一致し指標名が対応する形
+                    # （報告セグメント計がダッシュ、合計列が未タグ
+                    # 付け等）と、1期間で報告セグメント計・連結
+                    # 計上額の両方が一致し指標名が一致する形（前期の
+                    # 組替等）は、候補が一意な場合に限り特定する。
+                    if (cons_all and label_related) or (
+                            label_exact and seg_match & cons_match):
+                        fallback.setdefault(r["element"], (r, name, vals))
+            if not by_el and len(fallback) == 1:
+                return next(iter(fallback.values()))
             cands = list(by_el.values())
             if len(cands) == 1:
                 return cands[0][:3]
@@ -1538,13 +1675,15 @@ def build(doc_id, catalog, silver_rows):
             def identity(sign):
                 verifs = []
                 for pi in sorted(p["segment_total"]):
-                    if p["consolidated"].get(pi) is None \
-                            or p["segment_total"].get(pi) is None:
+                    if p["consolidated"].get(pi) is None:
                         continue
                     item_vals = [it["values"].get(pi) or 0
                                  for it in p["items"]]
+                    # 報告セグメント計のダッシュは金額なし（0）として
+                    # 検算する（その他・調整額だけで計上額になる形）
                     diff = p["consolidated"][pi] - (
-                        p["segment_total"][pi] + sign * sum(item_vals))
+                        (p["segment_total"][pi] or 0)
+                        + sign * sum(item_vals))
                     tol = p["unit_yen"] * (1 + len(item_vals))
                     st = ("exact" if diff == 0
                           else "within_tolerance" if abs(diff) <= tol
@@ -1563,15 +1702,26 @@ def build(doc_id, catalog, silver_rows):
                             pi: (-v if v is not None else None)
                             for pi, v in it["values"].items()}
                     verifs = flipped
-            if not verifs or any(v["status"] == "failed" for v in verifs):
-                if r["element"] in failed_els:
-                    verify_failed = True
-                    problems.append(
-                        f"SEGMENT_RECONCILIATION_VERIFY_FAILED:"
-                        f"{tbl['basis']}:{p['metric_label']}:identity")
+            # 恒等式は期間ごとに判定する。表の算術が合わない期間
+            # （提出者の誤記等）は数値を出さず理由を記録し、合う
+            # 期間だけを取り込む（検証基準は緩めない）。
+            passed = [v for v in verifs if v["status"] != "failed"]
+            failed_periods = {v["period_idx"] for v in verifs
+                              if v["status"] == "failed"}
+            if failed_periods and r["element"] in failed_els:
+                verify_failed = True
+                problems.append(
+                    f"SEGMENT_RECONCILIATION_VERIFY_FAILED:"
+                    f"{tbl['basis']}:{p['metric_label']}:identity")
+            if not passed:
                 continue
+            for pi in failed_periods:
+                p["segment_total"][pi] = None
+                p["consolidated"][pi] = None
+                for it in p["items"]:
+                    it["values"][pi] = None
             resolved.setdefault(r["element"], set()).update(
-                v["period_idx"] for v in verifs)
+                v["period_idx"] for v in passed)
 
             def per_list(d):
                 return [d.get(i) for i in range(len(tbl["periods"]))]
@@ -1593,11 +1743,13 @@ def build(doc_id, catalog, silver_rows):
             # 恒等式検算へ調整内訳を組み込んで再判定する
             for c in failed_checks:
                 if c["element"] != r["element"] \
-                        or c["period_idx"] not in p["segment_total"]:
+                        or c["period_idx"] not in {
+                            v["period_idx"] for v in passed}:
                     continue
                 pi = c["period_idx"]
                 item_vals = [it["values"].get(pi) or 0 for it in p["items"]]
-                c["sum_children"] = p["segment_total"][pi] + sum(item_vals)
+                c["sum_children"] = (p["segment_total"][pi] or 0) \
+                    + sum(item_vals)
                 c["n_components"] = 1 + len(item_vals)
                 c["diff"] = c["value"] - c["sum_children"]
                 unit = max(c["unit_yen"], p["unit_yen"])
@@ -1649,7 +1801,7 @@ def build(doc_id, catalog, silver_rows):
         else tree.get("linkroles", [])
     for lr in linkroles_for_expected:
         k = expected_kind_from_uri(lr["uri"])
-        if k:
+        if k and lr["uri"] not in not_created_roles:
             b = "consolidated" if is_consolidated_role(lr["uri"]) else "non_consolidated"
             expected.add((k, b, lr["uri"]))
     generated = {(s["kind"], s["basis"], s["role"]) for s in statements}
@@ -1703,9 +1855,14 @@ def build(doc_id, catalog, silver_rows):
     if tb_kinds:
         tb_zip = os.path.join(BASE, "zips", f"{doc_id}.zip")
         if os.path.exists(tb_zip):
+            # 競合キーの行はアンカー照合へ渡さない（行順依存の
+            # 選択をしない。必要なアンカーが競合していれば検証
+            # 不合格として partial に残る）。
             tb_statements, tb_report = \
                 textblock_parse.generate_textblock_statements(
-                    tb_zip, silver_rows, meta)
+                    tb_zip,
+                    [r for r in silver_rows if _key(r) not in conflict_keys],
+                    meta)
             for kind in tb_kinds:
                 code = f"textblock_parse_pending:{kind}/consolidated"
                 rep = (tb_report or {}).get(kind)
@@ -1734,8 +1891,32 @@ def build(doc_id, catalog, silver_rows):
                         problems.append(
                             f"TEXTBLOCK_VERIFY_FAILED:{kind}/consolidated:"
                             f"{rep.get('failure')}")
-    if not statements and not expected:
-        problems.append("NO_STATEMENTS")
+    # 諸表ロールも諸表事実も無い書類（表紙・役員等の訂正のみの
+    # 訂正書類等）は、源泉に諸表が無い形として partial と区別する。
+    # 諸表事実があるのにロールが取れていない形は欠けとして残す。
+    no_statements_in_source = False
+    if not statements and not expected and not problems:
+        if any(r["element"].startswith(
+                ("jppfs_cor:", "jpigp_cor:", "cte:"))
+               for r in silver_rows):
+            problems.append("NO_STATEMENTS")
+        else:
+            no_statements_in_source = True
+    # Silver 競合: 生成対象で参照されたキーだけを partial とする。
+    # 時点項目の参照は start=None のキーで行われるため、その形も見る。
+    def _used_conflicts(conflicts, used):
+        return {k for k in conflicts
+                if k in used or (k[0], None, k[2], k[3]) in used}
+    used_conflicts = _used_conflicts(conflict_keys, sidx.used)
+    used_norm_conflicts = _used_conflicts(
+        norm_conflict_keys, sidx_norm.used)
+    if not multi_instance:
+        if used_conflicts:
+            problems.append(
+                f"SILVER_VALUE_CONFLICT:{len(used_conflicts)}")
+        if used_norm_conflicts:
+            problems.append(
+                f"SILVER_VALUE_CONFLICT_NORM:{len(used_norm_conflicts)}")
     status = "partial" if problems else "ok"
 
     # BS は連結→個別、PL・CI・CF・SE も同じ並びに整える
@@ -1779,11 +1960,18 @@ def build(doc_id, catalog, silver_rows):
         doc["fund_code"] = meta["fundCode"]
     if len(instances) > 1:
         # セットごとに取り込み結果を記録する（諸表には instance の
-        # 区別が付く）。Silver の混在による競合キー数は情報として残す。
+        # 区別が付く）。
         doc["instances"] = instance_results
+    if conflict_keys or norm_conflict_keys:
+        # 使われない競合も情報として残す（partial とは区別する）。
         doc["silver_conflict_keys"] = len(conflict_keys)
+        doc["silver_conflict_used_keys"] = len(used_conflicts)
+        doc["silver_conflict_norm_keys"] = len(norm_conflict_keys)
+        doc["silver_conflict_norm_used_keys"] = len(used_norm_conflicts)
     if tb_report:
         doc["textblock_verification"] = tb_report
+    if no_statements_in_source:
+        doc["no_statements_in_source"] = True
     return doc, stats, status, problems
 
 
