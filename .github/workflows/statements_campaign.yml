@@ -8,6 +8,8 @@ name: statements_campaign
 #   partial / failed は理由コードつきで台帳に残して再実行で再試行する。
 #   HF へのコミットは checkpoint_docs 件ごとにまとめる。
 # - aggregate: 台帳と書類 JSON を突き合わせ、会社ファイルと索引を再構築する。
+# - migrate-layout: 一時コマンド。シャーディング前の平坦配置を新配置へ
+#   移行する。移行完了後に選択肢とジョブを取り除く。
 # 同じ提出月の run は台帳ファイルを共有するため直列化し、異なる提出月は
 # 並行実行する。並行上限8は HF コミット予算（128件/時から日次分を
 # 差し引いた100件/時）からの導出である。小さい月ジョブは約10分で
@@ -29,6 +31,7 @@ on:
           - manifest
           - run
           - aggregate
+          - migrate-layout
       months_json:
         description: "run の対象提出月 JSON 配列（例: [\"2026-11\",\"2026-10\"]）"
         required: false
@@ -249,4 +252,40 @@ jobs:
             work/statements-aggregate-stderr.log
             work/statements/failure.txt
             work/statements/out/statements/index.json
+          if-no-files-found: warn
+
+  # 一時ジョブ。配置移行の完了後に取り除く。
+  migrate-layout:
+    if: inputs.command == 'migrate-layout'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    concurrency:
+      group: statements-migrate-layout
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Migrate flat layout to sharded layout
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          python -m pipeline.statements.campaign migrate-layout \
+            --work-dir work/statements --upload \
+            2> >(tee work/statements-migrate-stderr.log >&2) \
+            | tee work/statements-migrate-result.json
+      - name: Upload migrate evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: statements-migrate-layout
+          path: |
+            work/statements-migrate-result.json
+            work/statements-migrate-stderr.log
+            work/statements/failure.txt
           if-no-files-found: warn

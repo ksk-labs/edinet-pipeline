@@ -13,10 +13,14 @@
 - 再開判定は「マニフェスト − 台帳で完了した分」。完了は ok と
   XBRL なしの skipped。partial / failed は理由コードつきで台帳に残し、
   再実行で再試行する。書類 JSON を書いてから台帳へ記録する。
-- HF への配置は statements/doc/<doc_id>.json と
-  statements/ledger/month=<提出月>.jsonl。月次ジョブ内では一定件数ごとに
-  まとめて1コミットにし、書類ごとのコミットはしない。
-- 集約は台帳と書類 JSON を突き合わせ、statements/company/<キー>.json と
+- HF への配置は statements/doc/<提出月>/<doc_id>.json と
+  statements/ledger/month=<提出月>.jsonl。HF の1ディレクトリ上限は
+  10,000ファイルであり、平坦配置では全件91,275件に届かないため、
+  書類は提出月（最大月3,274件）で分ける。月次ジョブ内では一定件数
+  ごとにまとめて1コミットにし、書類ごとのコミットはしない。
+- 集約は台帳と書類 JSON を突き合わせ、
+  statements/company/<キー先頭3文字>/<キー>.json（会社キーは全件で
+  11,430件あり平坦では上限を超える。先頭3文字の最大は929件）と
   statements/index.json を決定的に再構築する。既定では ok 分だけを入れ、
   partial を含める場合は明示指定する。
 """
@@ -37,8 +41,8 @@ from collections import Counter, defaultdict
 from datetime import date, datetime, timezone
 
 import pyarrow.parquet as pq
-from huggingface_hub import CommitOperationAdd, HfApi, hf_hub_download, \
-    snapshot_download
+from huggingface_hub import CommitOperationAdd, CommitOperationCopy, \
+    CommitOperationDelete, HfApi, hf_hub_download, snapshot_download
 from huggingface_hub.errors import EntryNotFoundError, HfHubHTTPError
 
 from ..hf_sync import _with_retry
@@ -53,13 +57,13 @@ V1_REVISION = "43540407ea82f792551e145598b1cf50cde6cb78"
 
 MANIFEST_PATH = "statements/manifest.jsonl"
 MANIFEST_SUMMARY_PATH = "statements/manifest-summary.json"
-DOC_PATH = "statements/doc/{doc_id}.json"
+DOC_PATH = "statements/doc/{month}/{doc_id}.json"
 LEDGER_PATH = "statements/ledger/month={month}.jsonl"
 SUMMARY_PATH = "statements/ledger/month={month}.summary.json"
-COMPANY_PATH = "statements/company/{key}.json"
+COMPANY_PATH = "statements/company/{shard}/{key}.json"
 INDEX_PATH = "statements/index.json"
-FAILURE_PATH = "statements/failure/{name}"
-DIAG_PATH = "statements/diag/{name}"
+FAILURE_PATH = "statements/failure/{month}/{name}"
+DIAG_PATH = "statements/diag/{month}/{name}"
 
 TARGET_DOC_TYPES = ("120", "130")
 DONE_STATUSES = ("ok", "skipped")
@@ -543,27 +547,24 @@ def _with_commit_retry(what, fn):
             attempt += 1
 
 
-def publish_files(files, message, api=None, min_interval_sec=0):
-    """(配置先, ローカルパス) の列を HF へ1コミットで置く。
+def _commit_operations(operations, message, api, min_interval_sec=0):
+    """操作列を HF へ1コミットで配置する。
 
     min_interval_sec は同一プロセス内のコミット間隔の下限。HF の
     コミット作成レート制限（約128件/時）に対する時間基準の歯止めで、
-    生成が速い場合でも頻度が上限を超えないようにする。
+    生成が速い場合でも頻度が上限を超えないようにする。429 の
+    待ち合わせは _with_commit_retry が担う。
 
     配置は冪等に扱う。コミット成立後の接続切断に対する再試行が
     「変更なし」で拒否された場合は、配置済みとして成功を返す。
     """
     global _LAST_PUBLISH_AT
-    if not files:
+    if not operations:
         return None
     if min_interval_sec and _LAST_PUBLISH_AT is not None:
         wait = min_interval_sec - (time.monotonic() - _LAST_PUBLISH_AT)
         if wait > 0:
             time.sleep(wait)
-    api = api or HfApi()
-    operations = [CommitOperationAdd(path_in_repo=path,
-                                     path_or_fileobj=local)
-                  for path, local in files]
     try:
         result = _with_commit_retry(
             "statements commit",
@@ -578,6 +579,15 @@ def publish_files(files, message, api=None, min_interval_sec=0):
         result = None
     _LAST_PUBLISH_AT = time.monotonic()
     return result
+
+
+def publish_files(files, message, api=None, min_interval_sec=0):
+    """(配置先, ローカルパス) の列を HF へ1コミットで置く。"""
+    operations = [CommitOperationAdd(path_in_repo=path,
+                                     path_or_fileobj=local)
+                  for path, local in files]
+    return _commit_operations(operations, message, api or HfApi(),
+                              min_interval_sec)
 
 
 def fetch_catalog_rows(work_dir):
@@ -736,7 +746,8 @@ def _generate_one(task):
                 row, "failed",
                 [f"E_EXCEPTION:{type(exc).__name__}:{exc}"], started,
                 traceback=traceback.format_exc()[-1500:])
-        out_path = os.path.join(out_dir, "doc", f"{doc_id}.json")
+        out_path = os.path.join(out_dir, "doc", row["submit_month"],
+                                f"{doc_id}.json")
         try:
             write_json(out_path, doc)
             with open(out_path, "rb") as fh:
@@ -964,7 +975,6 @@ def run_month(month, stage=0, work_dir="work/statements", out_dir=None,
     out_dir = os.path.abspath(out_dir or os.path.join(work_dir, "out",
                                                       "statements"))
     os.makedirs(work_dir, exist_ok=True)
-    os.makedirs(os.path.join(out_dir, "doc"), exist_ok=True)
     os.makedirs(os.path.join(out_dir, "ledger"), exist_ok=True)
 
     if not manifest_file:
@@ -1029,7 +1039,7 @@ def run_month(month, stage=0, work_dir="work/statements", out_dir=None,
         summary_local = os.path.join(
             out_dir, "ledger", f"month={month}.summary.json")
         write_json(summary_local, summary)
-        files = [(DOC_PATH.format(doc_id=doc_id), path)
+        files = [(DOC_PATH.format(month=month, doc_id=doc_id), path)
                  for doc_id, path in unpublished]
         files.append((LEDGER_PATH.format(month=month), ledger_local))
         files.append((SUMMARY_PATH.format(month=month), summary_local))
@@ -1276,30 +1286,6 @@ def aggregate_documents(manifest_rows, ledger_entries, documents,
     return companies, index
 
 
-def _load_aggregate_input(input_dir):
-    manifest = read_jsonl(os.path.join(input_dir, "manifest.jsonl"),
-                          strict=True)
-    entries = []
-    ledger_dir = os.path.join(input_dir, "ledger")
-    if os.path.isdir(ledger_dir):
-        for name in sorted(os.listdir(ledger_dir)):
-            if name.endswith(".jsonl"):
-                entries.extend(read_jsonl(os.path.join(ledger_dir, name)))
-    documents = {}
-    doc_dir = os.path.join(input_dir, "doc")
-    if os.path.isdir(doc_dir):
-        for name in sorted(os.listdir(doc_dir)):
-            if not name.endswith(".json"):
-                continue
-            path = os.path.join(doc_dir, name)
-            with open(path, "rb") as fh:
-                payload = fh.read()
-            doc = json.loads(payload.decode("utf-8"))
-            documents[doc["doc_id"]] = (
-                doc, hashlib.sha256(payload).hexdigest())
-    return manifest, entries, documents
-
-
 def _aggregate_plan(input_dir, include_partial=False):
     """集約対象を1書類ずつ検証し、会社ごとのメタデータだけを保持する。
 
@@ -1327,7 +1313,9 @@ def _aggregate_plan(input_dir, include_partial=False):
         if doc_id not in manifest:
             orphan_excluded.append(doc_id)
             continue
-        path = os.path.join(input_dir, "doc", f"{doc_id}.json")
+        row = manifest[doc_id]
+        path = os.path.join(input_dir, "doc", row["submit_month"],
+                            f"{doc_id}.json")
         if not os.path.exists(path):
             missing.append(doc_id)
             continue
@@ -1338,7 +1326,6 @@ def _aggregate_plan(input_dir, include_partial=False):
             mismatched.append(doc_id)
             continue
         doc = json.loads(payload.decode("utf-8"))
-        row = manifest[doc_id]
         fields = _merged_company_fields(row, doc, doc_id)
         by_company[_company_key(fields)].append({
             "doc_id": doc_id,
@@ -1398,7 +1385,7 @@ def run_aggregate(work_dir="work/statements", input_dir=None,
                 local_dir=snapshot_dir,
                 allow_patterns=[MANIFEST_PATH,
                                 "statements/ledger/month=*.jsonl",
-                                "statements/doc/*.json"]))
+                                "statements/doc/*/*.json"]))
         input_dir = os.path.join(snapshot_dir, "statements")
     by_company, orphan_excluded = _aggregate_plan(
         input_dir, include_partial=include_partial)
@@ -1423,9 +1410,10 @@ def run_aggregate(work_dir="work/statements", input_dir=None,
             "generated_at": _now(),
             "documents": docs,
         }
-        local = os.path.join(out_dir, "company", f"{key}.json")
+        local = os.path.join(out_dir, "company", key[:3], f"{key}.json")
         if _write_json_if_changed(local, company):
-            files.append((COMPANY_PATH.format(key=key), local))
+            files.append((COMPANY_PATH.format(shard=key[:3], key=key),
+                          local))
         index_companies[key] = {
             "company_key": key,
             "edinet_code": latest_fields.get("edinet_code"),
@@ -1465,6 +1453,114 @@ def run_aggregate(work_dir="work/statements", input_dir=None,
         "index_path": index_local,
         "out_dir": out_dir,
     }
+
+
+# --- 一時コマンド migrate-layout（配置移行の完了後に削除する） ---
+# シャーディング前の平坦配置を新配置へ移す一回限りの移行である。
+# 書類は内容を変えずに提出月別へ移し（台帳の sha256 照合がそのまま
+# 通る）、会社ファイルの旧平坦分は集約の再実行で新配置へ書き直さ
+# れるため削除する。移行が終わったら、この節とワークフローの
+# migrate-layout 選択肢・ジョブを取り除く。
+
+def _repo_paths(api, prefix):
+    """prefix 配下の全ファイルパスを列挙する。"""
+    return {entry.path for entry in _with_retry(
+        f"list {prefix}",
+        lambda: api.list_repo_tree(
+            V2_REPO, prefix, repo_type="dataset", recursive=True))
+        if entry.path.endswith(".json")}
+
+
+def _flat_paths(paths, prefix):
+    """prefix 直下の平坦配置ファイルだけを返す。"""
+    return sorted(p for p in paths
+                  if p.count("/") == prefix.count("/") + 1)
+
+
+def run_migrate_layout(work_dir="work/statements", manifest_file=None,
+                       api=None, upload=False, chunk=250,
+                       min_interval_sec=DEFAULT_AGGREGATE_MIN_INTERVAL_SEC):
+    """平坦配置の書類・会社ファイルを新配置へ移行する（一時コマンド）。
+
+    塊は既定250ファイル（書類は Copy＋Delete で500操作）。HF 公式の
+    推奨は1コミット50〜100ファイル、既存運用では500件の追加が
+    1コミットで成立しているため、その範囲に収める。失敗した場合は
+    --chunk を小さくして再実行する。移行済みは平坦配置に残らない
+    ため再実行で飛ばされ、冪等である。宛先に既にファイルがある
+    書類（シャーディング後に再生成された分）は平坦分だけを消し、
+    新しい内容を古い内容で上書きしない。マニフェストに無い書類は
+    宛先を決められないため、1件でもあれば何も移さずに失敗する。
+    upload でない場合は列挙と計画だけを返す。
+    """
+    api = api or HfApi()
+    if not manifest_file:
+        manifest_file = _download_or_none(
+            V2_REPO, MANIFEST_PATH, os.path.join(work_dir, "downloads"))
+        if not manifest_file:
+            raise RuntimeError(
+                f"{MANIFEST_PATH} がありません。先に manifest を実行して"
+                "ください")
+    month_by_doc = {row["doc_id"]: row.get("submit_month")
+                    for row in read_jsonl(manifest_file, strict=True)}
+    doc_paths = _repo_paths(api, "statements/doc")
+    company_paths = _repo_paths(api, "statements/company")
+    flat_docs = _flat_paths(doc_paths, "statements/doc")
+    flat_companies = _flat_paths(company_paths, "statements/company")
+    moves = []  # (平坦パス, 宛先パス or None=宛先に既存あり)
+    unknown = []
+    for path in flat_docs:
+        doc_id = os.path.basename(path)[:-len(".json")]
+        month = month_by_doc.get(doc_id)
+        if not month:
+            unknown.append(doc_id)
+            continue
+        dest = DOC_PATH.format(month=month, doc_id=doc_id)
+        moves.append((path, None if dest in doc_paths else dest))
+    if unknown:
+        raise RuntimeError(
+            f"マニフェストに提出月が無い平坦書類が{len(unknown)}件"
+            f"あります（例: {unknown[:5]}）。移行を中止しました")
+    result = {
+        "doc_flat_before": len(flat_docs),
+        "doc_moved": sum(1 for _src, dest in moves if dest),
+        "doc_already_sharded": sum(1 for _src, dest in moves
+                                   if not dest),
+        "doc_moved_by_month": dict(sorted(Counter(
+            dest.split("/")[2] for _src, dest in moves if dest).items())),
+        "company_flat_before": len(flat_companies),
+        "commits": 0,
+        "upload": upload,
+    }
+    if not upload:
+        return result
+    batches = [moves[i:i + chunk] for i in range(0, len(moves), chunk)]
+    batches += [[(path, None) for path in flat_companies[i:i + chunk]]
+                for i in range(0, len(flat_companies), chunk)]
+    for batch in batches:
+        operations = []
+        for src, dest in batch:
+            if dest:
+                operations.append(CommitOperationCopy(
+                    src_path_in_repo=src, path_in_repo=dest))
+            operations.append(CommitOperationDelete(path_in_repo=src))
+        _commit_operations(
+            operations,
+            f"statements: migrate layout {len(batch)} files",
+            api, min_interval_sec)
+        result["commits"] += 1
+        print(f"migrate-layout: {result['commits']}/{len(batches)} "
+              f"commits", file=sys.stderr)
+    doc_after = _flat_paths(_repo_paths(api, "statements/doc"),
+                            "statements/doc")
+    company_after = _flat_paths(_repo_paths(api, "statements/company"),
+                                "statements/company")
+    result["doc_flat_after"] = len(doc_after)
+    result["company_flat_after"] = len(company_after)
+    if doc_after or company_after:
+        raise RuntimeError(
+            f"移行後に平坦配置が残っています: doc {len(doc_after)}件、"
+            f"company {len(company_after)}件")
+    return result
 
 
 def _positive_int(value):
@@ -1563,13 +1659,14 @@ def _publish_failure_record(args, local_path, api=None):
     target = _command_target(args)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     name = f"{args.command}-{target}-{stamp}.txt"
+    path = FAILURE_PATH.format(month=f"{stamp[:4]}-{stamp[4:6]}",
+                               name=name)
     try:
         _upload_single_file(
-            local_path, FAILURE_PATH.format(name=name),
+            local_path, path,
             f"statements: failure record {args.command} {target}",
             api=api)
-        print(f"failure record published: "
-              f"{FAILURE_PATH.format(name=name)}", file=sys.stderr)
+        print(f"failure record published: {path}", file=sys.stderr)
     except Exception as publish_exc:  # noqa: BLE001 元の例外を隠さない
         print(f"failure record could not be published: {publish_exc!r}",
               file=sys.stderr)
@@ -1597,12 +1694,13 @@ def _publish_success_marker(args, api=None):
             fh.write(f"command: {args.command}\n"
                      f"target: {target}\n"
                      f"completed_at: {completed_at.isoformat()}\n")
+        path = DIAG_PATH.format(month=f"{stamp[:4]}-{stamp[4:6]}",
+                                name=name)
         _upload_single_file(
-            local_path, DIAG_PATH.format(name=name),
+            local_path, path,
             f"statements: success marker {args.command} {target}",
             api=api)
-        print(f"success marker published: "
-              f"{DIAG_PATH.format(name=name)}", file=sys.stderr)
+        print(f"success marker published: {path}", file=sys.stderr)
     except Exception as marker_exc:  # noqa: BLE001 成功を妨げない
         print(f"success marker could not be published: {marker_exc!r}",
               file=sys.stderr)
@@ -1679,6 +1777,16 @@ def main(argv=None):
                    default=DEFAULT_AGGREGATE_MIN_INTERVAL_SEC)
     p.add_argument("--upload", action="store_true")
 
+    # 一時コマンド。配置移行の完了後に削除する。
+    p = sub.add_parser("migrate-layout",
+                       help="平坦配置を新配置へ移行する（一時）")
+    p.add_argument("--work-dir", default="work/statements")
+    p.add_argument("--manifest-file")
+    p.add_argument("--chunk", type=_positive_int, default=250)
+    p.add_argument("--min-interval-sec", type=_non_negative_float,
+                   default=DEFAULT_AGGREGATE_MIN_INTERVAL_SEC)
+    p.add_argument("--upload", action="store_true")
+
     args = parser.parse_args(argv)
     try:
         if args.command == "manifest":
@@ -1697,12 +1805,17 @@ def main(argv=None):
                 checkpoint_docs=args.checkpoint_docs,
                 checkpoint_min_interval_sec=
                 args.checkpoint_min_interval_sec)
-        else:
+        elif args.command == "aggregate":
             result = run_aggregate(
                 work_dir=args.work_dir, input_dir=args.input_dir,
                 out_dir=args.out_dir, include_partial=args.include_partial,
                 upload=args.upload, publish_chunk=args.publish_chunk,
                 publish_min_interval_sec=args.publish_min_interval_sec)
+        else:  # migrate-layout（一時コマンド）
+            result = run_migrate_layout(
+                work_dir=args.work_dir, manifest_file=args.manifest_file,
+                upload=args.upload, chunk=args.chunk,
+                min_interval_sec=args.min_interval_sec)
     except Exception as exc:
         # 失敗の実物を成果物へ残してから、従来どおり失敗として伝える。
         # upload 有効時は HF へも配置し、成果物が読めない経路でも
