@@ -144,22 +144,11 @@ class GeneratorTest(unittest.TestCase):
             zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
         caches = {
             "tree-D1.json": {
-                "instance": "main.xbrl", "linkroles": [], "trees": {},
+                "instance": "main.xbrl", "extractor_version": 1,
+                "linkroles": [], "trees": {}, "se_trees": {},
+                "notes_trees": {}, "notes_roles_all": [],
+                "segment_trees": {}, "segment_roles_all": [],
                 "facts": [], "textblocks": [],
-            },
-            "se-tree-D1.json": {
-                "instance": "main.xbrl", "trees": {}, "se_roles_all": [],
-                "se_version": 2,
-            },
-            "notes-tree-D1.json": {
-                "instance": "main.xbrl", "trees": {},
-                "element_roles": {}, "notes_roles_all": [],
-                "notes_version": 4,
-            },
-            "segments-tree-D1.json": {
-                "instance": "main.xbrl", "trees": {},
-                "segment_facts": [], "members": {},
-                "segment_roles_all": [], "segments_version": 3,
             },
         }
         for name, value in caches.items():
@@ -182,6 +171,32 @@ class GeneratorTest(unittest.TestCase):
         self.assertIn("NO_STATEMENTS", reasons)
         self.assertEqual(doc["generation_status"], "partial")
         self.assertTrue(doc["pdf_url"].endswith("/D1.pdf"))
+
+    def test_old_extractor_cache_is_reextracted_once(self):
+        # 統合前の抽出器4本のキャッシュ（extractor_version なし）は
+        # 再利用せず、統合抽出器を1回だけ実行する。
+        workspace = os.path.join(self.tmp, "doc-work")
+        generator.configure(workspace, pdf_index={})
+        zip_path = os.path.join(workspace, "zips", "D1.zip")
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
+        out = os.path.join(workspace, "work", "tree-D1.json")
+        with open(out, "w", encoding="utf-8") as fh:
+            json.dump({"instance": "main.xbrl", "trees": {}}, fh)
+
+        def fake_run(cmd, **_kwargs):
+            self.assertTrue(cmd[1].endswith("pre_tree.py"))
+            with open(cmd[4], "w", encoding="utf-8") as fh:
+                json.dump({"instance": "main.xbrl",
+                           "extractor_version": 1, "trees": {}}, fh)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with mock.patch.object(generator.subprocess, "run",
+                               side_effect=fake_run) as run:
+            self.assertEqual(generator.extract_tree("D1"), out)
+            # 新キャッシュは再利用し、2回目は実行しない。
+            self.assertEqual(generator.extract_tree("D1"), out)
+        self.assertEqual(run.call_count, 1)
 
     def test_textblock_amount_grammar_rejects_unreadable_cells(self):
         self.assertEqual(textblock.parse_amount("△1,234"), -1234)
@@ -215,19 +230,14 @@ class GeneratorFixTest(unittest.TestCase):
 
     def _build(self, trees, notes_trees, segment_trees, silver):
         caches = {
-            "tree-D1.json": {"instance": "main.xbrl", "linkroles": [],
-                             "trees": trees, "facts": [], "textblocks": []},
-            "se-tree-D1.json": {"instance": "main.xbrl", "trees": {},
-                                "se_roles_all": [], "se_version": 2},
-            "notes-tree-D1.json": {
-                "instance": "main.xbrl", "trees": notes_trees,
-                "element_roles": {}, "notes_roles_all": list(notes_trees),
-                "notes_version": 4},
-            "segments-tree-D1.json": {
-                "instance": "main.xbrl", "trees": segment_trees,
-                "segment_facts": [], "members": {},
+            "tree-D1.json": {
+                "instance": "main.xbrl", "extractor_version": 1,
+                "linkroles": [], "trees": trees, "se_trees": {},
+                "notes_trees": notes_trees,
+                "notes_roles_all": list(notes_trees),
+                "segment_trees": segment_trees,
                 "segment_roles_all": list(segment_trees),
-                "segments_version": 3},
+                "facts": [], "textblocks": []},
         }
         for name, value in caches.items():
             with open(os.path.join(self.workspace, "work", name), "w",
@@ -544,6 +554,222 @@ class GeneratorFixTest(unittest.TestCase):
                              for r in reasons), reasons)
         self.assertEqual(doc["statements"][0]["rows"][0]["values"], [50.0])
 
+    def test_recon_round3_table_shapes(self):
+        # 残りpartial12件の表様式: 指標名セル空・セグメント利益計・
+        # 小見出し行・調整内訳なし・括弧つき内訳行。
+        raw = [["", "前連結会計年度", "当連結会計年度"],
+               ["セグメント利益計", "90", "100"],
+               ["のれん償却額", "△10", "△20"],
+               ["連結損益計算書の経常利益", "80", "80"]]
+        parsed, skipped = generator.parse_segment_reconciliation_table(
+            raw, inherited_unit=1_000_000)
+        self.assertEqual((len(parsed), skipped), (1, 0))
+        self.assertEqual(parsed[0]["segment_total"][0], 100_000_000)
+        # 小見出し行（金額なし）が指標名になる形と、内訳なしの形
+        raw = [["その他の項目", "前連結会計年度", "当連結会計年度"],
+               ["有形固定資産及び無形固定資産の増加額", "", ""],
+               ["報告セグメント計", "90", "100"],
+               ["連結財務諸表計上額", "90", "100"]]
+        parsed, skipped = generator.parse_segment_reconciliation_table(
+            raw, inherited_unit=1_000)
+        self.assertEqual((len(parsed), skipped), (1, 0))
+        self.assertEqual(parsed[0]["metric_label"],
+                         "有形固定資産及び無形固定資産の増加額")
+        self.assertEqual(parsed[0]["items"], [])
+        # 転置表の括弧つき内訳行は負数ではなく内訳の印
+        raw = [["その他の項目", "報告セグメント計", "報告セグメント計",
+                "調整額", "調整額",
+                "連結財務諸表計上額", "連結財務諸表計上額"],
+               ["その他の項目", "前連結会計年度", "当連結会計年度",
+                "前連結会計年度", "当連結会計年度",
+                "前連結会計年度", "当連結会計年度"],
+               ["特別損失", "467", "2,778", "△1,529", "△578",
+                "467", "2,200"],
+               ["（関係会社株式評価損）", "(420)", "(697)",
+                "(△1,529)", "(△578)", "(420)", "(119)"],
+               ["（減損損失）", "(－)", "(1,582)", "(－)", "(－)",
+                "(－)", "(1,582)"]]
+        parsed, skipped = generator.parse_segment_reconciliation_table(
+            raw, inherited_unit=1_000_000)
+        self.assertEqual(skipped, 0)
+        by_label = {p["metric_label"]: p for p in parsed}
+        self.assertEqual(
+            by_label["関係会社株式評価損"]["segment_total"][0],
+            697_000_000)
+        self.assertEqual(
+            by_label["関係会社株式評価損"]["consolidated"][0],
+            119_000_000)
+        self.assertEqual(by_label["減損損失"]["segment_total"][1], None)
+        # その他・調整額列の無い転置表（調整なし）も読める
+        raw = [["その他の項目", "報告セグメント計", "報告セグメント計",
+                "連結財務諸表計上額", "連結財務諸表計上額"],
+               ["その他の項目", "前連結会計年度", "当連結会計年度",
+                "前連結会計年度", "当連結会計年度"],
+               ["減価償却費", "90", "100", "90", "100"]]
+        parsed, skipped = generator.parse_segment_reconciliation_table(
+            raw, inherited_unit=1_000)
+        self.assertEqual((len(parsed), skipped), (1, 0))
+        self.assertEqual(parsed[0]["items"], [])
+
+    def test_recon_round3_unit_and_period_inheritance(self):
+        # 見出し文末尾の単位宣言、空行つき単位だけの表、単一期間の
+        # 表に続く期間列の無い転置表への期間継承。
+        zip_path = os.path.join(self.workspace, "zips", "D1.zip")
+        html = (
+            "<html><body>"
+            '<ix:nonNumeric name="jpcrp_cor:DescriptionOfNatureAndAmounts'
+            'OfDifferencesBetweenReportableSegmentsTotalAndFinancial'
+            'StatementsTextBlock">'
+            "４．差異調整に関する事項 (単位：千円）"
+            "<table><tr><td>利益</td><td>前連結会計年度</td></tr>"
+            "<tr><td>報告セグメント計</td><td>100</td></tr>"
+            "<tr><td>セグメント間取引消去</td><td>△10</td></tr>"
+            "<tr><td>連結財務諸表の営業利益</td><td>90</td></tr></table>"
+            "<table><tr><td></td></tr>"
+            "<tr><td>（単位：千円）</td></tr></table>"
+            "<table><tr><td>その他の項目</td><td>報告セグメント計</td>"
+            "<td>報告セグメント計</td><td>調整額</td><td>調整額</td>"
+            "<td>連結財務諸表計上額</td><td>連結財務諸表計上額</td></tr>"
+            "<tr><td>減価償却費</td><td>50</td><td>50</td><td>－</td>"
+            "<td>－</td><td>50</td><td>50</td></tr></table>"
+            "</ix:nonNumeric></body></html>")
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
+            zf.writestr("XBRL/PublicDoc/doc_ixbrl.htm", html)
+        found, tables = generator.load_segment_reconciliation(zip_path)
+        self.assertTrue(found)
+        self.assertEqual(len(tables), 2)
+        parsed = [p for raw, unit, period in tables
+                  for p in generator.parse_segment_reconciliation_table(
+                      raw, unit, period)[0]]
+        self.assertEqual([p["metric_label"] for p in parsed],
+                         ["利益", "減価償却費"])
+        self.assertEqual(parsed[1]["segment_total"], {1: 50_000})
+
+    def test_recon_round3_anchor_label_and_reclassification(self):
+        # 親行と内訳行が同額の場合は指標名で一意化し、前期の配分が
+        # 組み替えられた場合は連結計上額と当期の一致で特定する。
+        # 内訳を正の費用として差し引く様式と、切り捨て表示の差も
+        # 恒等式で確定する。
+        jppfs = "http://disclosure.edinet-fsa.go.jp/taxonomy/jppfs/2025-11-01/jppfs_cor"
+        jpcrp = "http://disclosure.edinet-fsa.go.jp/taxonomy/jpcrp/2025-11-01/jpcrp_cor"
+        zip_path = os.path.join(self.workspace, "zips", "D1.zip")
+        html = (
+            "<html><body>"
+            '<ix:nonNumeric name="jpcrp_cor:DescriptionOfNatureAndAmounts'
+            'OfDifferencesBetweenReportableSegmentsTotalAndFinancial'
+            'StatementsTextBlock">（単位：千円）'
+            "<table><tr><td>売上高</td>"
+            "<td>前連結会計年度（千円）</td>"
+            "<td>当連結会計年度（千円）</td></tr>"
+            "<tr><td>報告セグメント計</td><td>910</td><td>1,000</td></tr>"
+            "<tr><td>「その他」の区分の売上高</td><td>90</td>"
+            "<td>100</td></tr>"
+            "<tr><td>セグメント間取引消去</td><td>△50</td>"
+            "<td>△50</td></tr>"
+            "<tr><td>連結財務諸表の売上高</td><td>950</td>"
+            "<td>1,050</td></tr></table>"
+            "<table><tr><td>その他の項目</td><td>報告セグメント計</td>"
+            "<td>報告セグメント計</td><td>調整額</td><td>調整額</td>"
+            "<td>連結財務諸表計上額</td><td>連結財務諸表計上額</td></tr>"
+            "<tr><td>その他の項目</td><td>前連結会計年度</td>"
+            "<td>当連結会計年度</td><td>前連結会計年度</td>"
+            "<td>当連結会計年度</td><td>前連結会計年度</td>"
+            "<td>当連結会計年度</td></tr>"
+            "<tr><td>特別利益</td><td>300</td><td>100</td>"
+            "<td>50</td><td>10</td><td>350</td><td>110</td></tr>"
+            "<tr><td>（固定資産処分益）</td><td>300</td><td>100</td>"
+            "<td>50</td><td>10</td><td>350</td><td>110</td></tr>"
+            "</table></ix:nonNumeric></body></html>")
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
+            zf.writestr("XBRL/PublicDoc/doc_ixbrl.htm", html)
+        trees = {"PL:http://x/role/jppfs/rol_ConsolidatedStatementOfIncome": {
+            "rows": [self._row("OperatingIncome", jppfs, "営業利益")]}}
+        seg_uri = ("http://x/role/jpcrp/rol_NotesSegmentInformationEtc"
+                   "ConsolidatedFinancialStatements-02")
+        segment_trees = {seg_uri: {
+            "basis": "consolidated", "section": "02", "definition": None,
+            "rows": [
+                self._row("OperatingSegmentsAxis", jpcrp, "", depth=0,
+                          abstract=True),
+                self._row("EntityTotalMember", jpcrp, "連結財務諸表計上額"),
+                self._row("TotalOfReportableSegmentsAndOthersMember",
+                          jpcrp, "合計", depth=2),
+                self._row("ReportableSegmentsMember", jpcrp,
+                          "報告セグメント", depth=3),
+                self._row("SegmentInformationLineItems", jpcrp, "",
+                          depth=0, abstract=True),
+                self._row("NetSales", jppfs, "売上高"),
+                self._row("ExtraordinaryIncome", jppfs, "特別利益"),
+                self._row("GainOnDisposalOfNoncurrentAssetsEI", jppfs,
+                          "固定資産処分益"),
+            ]}}
+        total_dim = "jpcrp_cor:TotalOfReportableSegmentsAndOthersMember"
+        reportable_dim = "jpcrp_cor:ReportableSegmentsMember"
+        silver = []
+        # 売上高: 当期は報告セグメント計1,000が一致するが、前期は
+        # 配分組み替えでタグ付け900に対し表910。合計と連結は一致。
+        for start, end, total, reportable, cons in (
+                ("2025-04-01", "2026-03-31", 1_100, 1_000, 1_050),
+                ("2024-04-01", "2025-03-31", 1_000, 900, 950)):
+            silver += [
+                self._fact("jppfs_cor:NetSales", start, end,
+                           total * 1000.0, dimension=total_dim),
+                self._fact("jppfs_cor:NetSales", start, end,
+                           reportable * 1000.0, dimension=reportable_dim),
+                self._fact("jppfs_cor:NetSales", start, end,
+                           cons * 1000.0),
+            ]
+        for el in ("jppfs_cor:ExtraordinaryIncome",
+                   "jppfs_cor:GainOnDisposalOfNoncurrentAssetsEI"):
+            for start, end, reportable, cons in (
+                    ("2025-04-01", "2026-03-31", 100, 110),
+                    ("2024-04-01", "2025-03-31", 300, 350)):
+                silver += [
+                    self._fact(el, start, end, reportable * 1000.0,
+                               dimension=reportable_dim),
+                    self._fact(el, start, end, cons * 1000.0),
+                ]
+        silver += [
+            self._fact("jppfs_cor:OperatingIncome", "2025-04-01",
+                       "2026-03-31", 50.0),
+            self._fact("jppfs_cor:OperatingIncome", "2024-04-01",
+                       "2025-03-31", 40.0),
+        ]
+        doc, _stats, _status, reasons = self._build(
+            trees, {}, segment_trees, silver)
+        self.assertFalse(any("SEGMENT_RECONCILIATION" in r
+                             for r in reasons), reasons)
+        metrics = doc["segments"][0]["reconciliation"]["metrics"]
+        self.assertEqual(
+            {m["metric_label"]: m["element"] for m in metrics},
+            {"売上高": "jppfs_cor:NetSales",
+             "特別利益": "jppfs_cor:ExtraordinaryIncome",
+             "固定資産処分益":
+                 "jppfs_cor:GainOnDisposalOfNoncurrentAssetsEI"})
+
+    def test_undisclosed_in_ledger_summary(self):
+        # 提出者未開示は台帳と月次要約で数えられること。
+        entries = [
+            {"doc_id": "A", "status": "ok",
+             "reconciliation_undisclosed": False,
+             "reconciliation_undisclosed_metrics":
+                 ["jppfs_cor:NetSales"],
+             "processed_at": "2026-12-13T00:00:00+00:00"},
+            {"doc_id": "B", "status": "ok",
+             "reconciliation_undisclosed": True,
+             "reconciliation_undisclosed_metrics": [],
+             "processed_at": "2026-12-13T00:00:00+00:00"},
+        ]
+        summary = campaign._run_summary(
+            "2026-06", 1, [{"doc_id": "A"}, {"doc_id": "B"}], [],
+            entries, 0.0)
+        self.assertEqual(
+            summary["reconciliation_undisclosed_documents"], 2)
+        self.assertEqual(
+            summary["reconciliation_undisclosed_metrics"], 1)
+
 
 class RemainderFixTest(unittest.TestCase):
     """残件6書類の根本原因修正（生成器版5）の回帰テスト。"""
@@ -656,7 +882,7 @@ class RemainderFixTest(unittest.TestCase):
         src_path = os.path.join(
             os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
             "pipeline", "statements", "extractors",
-            "pre_tree_segments.py")
+            "pre_tree.py")
         with open(src_path, encoding="utf-8") as fh:
             tree = ast.parse(fh.read())
         pattern = next(
@@ -688,20 +914,12 @@ class RemainderFixTest(unittest.TestCase):
             zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
         caches = {
             "tree-D1.json": {
-                "instance": "main.xbrl",
+                "instance": "main.xbrl", "extractor_version": 1,
                 "linkroles": [{"uri": "http://x/role/jppfs/"
                                "rol_ConsolidatedBalanceSheet"}],
-                "trees": {}, "facts": [], "textblocks": []},
-            "se-tree-D1.json": {"instance": "main.xbrl", "trees": {},
-                                "se_roles_all": [], "se_version": 2},
-            "notes-tree-D1.json": {
-                "instance": "main.xbrl", "trees": {},
-                "element_roles": {}, "notes_roles_all": [],
-                "notes_version": 4},
-            "segments-tree-D1.json": {
-                "instance": "main.xbrl", "trees": {},
-                "segment_facts": [], "members": {},
-                "segment_roles_all": [], "segments_version": 3},
+                "trees": {}, "se_trees": {}, "notes_trees": {},
+                "notes_roles_all": [], "segment_trees": {},
+                "segment_roles_all": [], "facts": [], "textblocks": []},
         }
         for name, value in caches.items():
             with open(os.path.join(workspace, "work", name), "w",

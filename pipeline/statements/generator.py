@@ -5,7 +5,7 @@ pipeline.statements.campaign が担い、本モジュールは書類 zip と Sil
 書類メタから財務諸表 JSON を組み立てる。
 
 手順:
-1. 対象書類の zip を arelle (pre_tree_all.py / pre_tree_se.py) で読み、
+1. 対象書類の zip を arelle (pre_tree.py、1回の読込) で読み、
    財務諸表ロール (BS/PL/CI/CF/SE、連結/個別) のツリー (順序・深さ・要素・
    日本語ラベル・抽象) を得る。対象ロールは日本基準 (jppfs) と IFRS
    (jpigp) の両方。ラベルは各書類自身の DTS から取る (辞書は使わない)。
@@ -31,8 +31,7 @@ pipeline.statements.campaign が担い、本モジュールは書類 zip と Sil
 6. 注記（財務諸表の内訳注記）: jpcrp の注記ロールのうち本体表に対応する
    5種（BS/PL/CF/SE/CI の「〜関係」ロール）と、IFRS の注記である
    jpigp のトピック別注記ロール（rol_Notes{トピック}
-   {Consolidated}FinancialStatementsIFRS）を pre_tree_notes.py で
-   抽出し、節単位に数値項目行の値を結合して、doc の notes に独立した
+   {Consolidated}FinancialStatementsIFRS）を同じ抽出で得て、節単位に数値項目行の値を結合して、doc の notes に独立した
    節として保持する。注記は本体表の中ではなく注記セクションにあるため
    本体表へは付けず、トピックと本体表の対応付けも行わない（対応表の
    列挙が欠けの原因だった）。表示は注記節として源泉通りの位置に出す。
@@ -55,7 +54,7 @@ pipeline.statements.campaign が担い、本モジュールは書類 zip と Sil
    (rol_NotesSegmentInformation{Consolidated}FinancialStatementsIFRS-NN。
    軸・メンバーは jpcrp 共通で指標行が jpigp 要素になる)
    のうち、OperatingSegmentsAxis を持つ表（-02 セグメント表本体、
-   -04 減損、-06 のれん等）を pre_tree_segments.py で抽出し、
+   -04 減損、-06 のれん等）を同じ抽出で得て、
    軸のメンバー階層（連結財務諸表計上額＞合計＞報告セグメント＞
    各報告セグメント、その他、調整額）を列、LineItems の指標行を行
    として、書類単位に segments へ格納する。セグメント名は提出者
@@ -145,7 +144,7 @@ except ImportError:  # スクリプトとして直接実行された場合
     import textblock as textblock_parse
     from extractors.common import silver_element, silver_member
 
-GENERATOR_VERSION = "statements-generator-6"
+GENERATOR_VERSION = "statements-generator-7"
 HF_DATASET = "Yoshi-Dai/financial-lakehouse-v2"
 _PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 EXTRACTOR_DIR = os.path.join(_PACKAGE_DIR, "extractors")
@@ -356,102 +355,35 @@ def _tree_cache_ok(out, doc_id):
     return inst == insts[0]["filename"]
 
 
-def extract_tree(doc_id):
-    out = os.path.join(BASE, "work", f"tree-{doc_id}.json")
-    if os.path.exists(out) and _tree_cache_ok(out, doc_id):
-        return out
+def extract_tree(doc_id, instance=None):
+    """arelle 抽出（pre_tree.py、1回の読込で全ツリー）。キャッシュが
+    あれば再利用する。統合前の抽出器4本のキャッシュは
+    extractor_version を持たないため再抽出する。instance を渡すと
+    複数インスタンス書類のそのセットを読み、事実も含める。"""
+    suffix = "" if instance is None else "-" + re.sub(
+        r"[^A-Za-z0-9_-]", "_", instance["id"])
+    out = os.path.join(BASE, "work", f"tree-{doc_id}{suffix}.json")
+    if os.path.exists(out):
+        try:
+            cached = _load_json(out)
+        except Exception:
+            cached = {}
+        if cached.get("extractor_version", 0) >= 1 and (
+                cached.get("instance") == instance["filename"]
+                if instance is not None
+                else _tree_cache_ok(out, doc_id)):
+            return out
     zip_path = os.path.join(BASE, "zips", f"{doc_id}.zip")
     if not os.path.exists(zip_path):
         raise FileNotFoundError(f"zip not found: {zip_path}")
-    cmd = [ARELLE_PY, os.path.join(EXTRACTOR_DIR, "pre_tree_all.py"), zip_path, WEBCACHE, out]
+    cmd = [ARELLE_PY, os.path.join(EXTRACTOR_DIR, "pre_tree.py"),
+           zip_path, WEBCACHE, out]
+    if instance is not None:
+        cmd.append(instance["filename"])
     r = subprocess.run(cmd, capture_output=True, text=True, timeout=1200)
     print(f"  arelle: {r.stdout.strip()}")
     if r.returncode != 0:
         raise RuntimeError(f"arelle failed for {doc_id}: {r.stderr[-500:]}")
-    return out
-
-
-def extract_se_tree(doc_id):
-    """SE ロールのツリー抽出（pre_tree_se.py）。既存ファイルがあれば再利用する。
-
-    投資主資本等変動計算書ロール対応前のキャッシュは se_roles_all を
-    持たないため、その場合は再抽出する（07B で SE が無音で欠けるのを
-    防ぐ。extract_segments_tree の segment_roles_all と同じ扱い）。
-    """
-    out = os.path.join(BASE, "work", f"se-tree-{doc_id}.json")
-    if os.path.exists(out):
-        try:
-            cached = _load_json(out)
-        except Exception:
-            cached = {}
-        if "se_roles_all" in cached \
-                and cached.get("se_version", 0) >= 2 \
-                and _tree_cache_ok(out, doc_id):
-            return out
-    zip_path = os.path.join(BASE, "zips", f"{doc_id}.zip")
-    if not os.path.exists(zip_path):
-        raise FileNotFoundError(f"zip not found: {zip_path}")
-    cmd = [ARELLE_PY, os.path.join(EXTRACTOR_DIR, "pre_tree_se.py"), zip_path, WEBCACHE, out]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=1200)
-    print(f"  arelle SE: {r.stdout.strip()}")
-    if r.returncode != 0:
-        raise RuntimeError(f"arelle SE failed for {doc_id}: {r.stderr[-500:]}")
-    return out
-
-
-def extract_notes_tree(doc_id):
-    """注記ロールのツリー抽出（pre_tree_notes.py）。既存ファイルがあれば再利用する。
-
-    対応表削除・個別 IFRS 対応前のキャッシュは notes_version が
-    4 未満のため、その場合は再抽出する（IFRS 書類で注記が無音で
-    欠けるのを防ぐ。extract_segments_tree の segment_roles_all と
-    同じ扱い）。
-    """
-    out = os.path.join(BASE, "work", f"notes-tree-{doc_id}.json")
-    if os.path.exists(out):
-        try:
-            cached = _load_json(out)
-        except Exception:
-            cached = {}
-        if cached.get("notes_version", 0) >= 4 \
-                and _tree_cache_ok(out, doc_id):
-            return out
-    zip_path = os.path.join(BASE, "zips", f"{doc_id}.zip")
-    if not os.path.exists(zip_path):
-        raise FileNotFoundError(f"zip not found: {zip_path}")
-    cmd = [ARELLE_PY, os.path.join(EXTRACTOR_DIR, "pre_tree_notes.py"), zip_path, WEBCACHE, out]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=1200)
-    print(f"  arelle notes: {r.stdout.strip()}")
-    if r.returncode != 0:
-        raise RuntimeError(f"arelle notes failed for {doc_id}: {r.stderr[-500:]}")
-    return out
-
-
-def extract_segments_tree(doc_id):
-    """セグメント注記ロールのツリー抽出（pre_tree_segments.py）。既存ファイルがあれば再利用する。
-
-    抽出器の対象ロールを広げた前（jpigp 対応前）のキャッシュは
-    segment_roles_all を持たないため、その場合は再抽出する
-    （IFRS 書類で trees 空のまま無音で欠けるのを防ぐ）。
-    """
-    out = os.path.join(BASE, "work", f"segments-tree-{doc_id}.json")
-    if os.path.exists(out):
-        try:
-            cached = _load_json(out)
-        except Exception:
-            cached = {}
-        if "segment_roles_all" in cached \
-                and cached.get("segments_version", 0) >= 3 \
-                and _tree_cache_ok(out, doc_id):
-            return out
-    zip_path = os.path.join(BASE, "zips", f"{doc_id}.zip")
-    if not os.path.exists(zip_path):
-        raise FileNotFoundError(f"zip not found: {zip_path}")
-    cmd = [ARELLE_PY, os.path.join(EXTRACTOR_DIR, "pre_tree_segments.py"), zip_path, WEBCACHE, out]
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=1200)
-    print(f"  arelle segments: {r.stdout.strip()}")
-    if r.returncode != 0:
-        raise RuntimeError(f"arelle segments failed for {doc_id}: {r.stderr[-500:]}")
     return out
 
 
@@ -553,29 +485,48 @@ def load_segment_reconciliation(zip_path):
             found = True
             current = [None, None]  # 継承単位、継承期間
 
+            def scan_text(text):
+                # 単位宣言は見出し文の末尾に置かれる様式もあるため、
+                # 全体の一致ではなく部分一致で拾う。見出し文は要素の
+                # text や tail に置かれる場合がある。
+                m = re.search(r"単位\s*[:：]\s*([^\s）)]+)", text or "")
+                if m and m.group(1) in textblock_parse.UNITS:
+                    current[0] = textblock_parse.UNITS[m.group(1)]
+                p = _period_heading(text)
+                if p is not None:
+                    current[1] = p
+
             def walk(node, in_table):
+                if not in_table:
+                    scan_text(node.text)
                 for child in node:
                     if child.tag == "table" and not in_table:
                         rows = _table_rows(child)
-                        units = {_unit_declaration(c) for row in rows
+                        nonempty = [r for r in rows if any(r)]
+                        units = {_unit_declaration(c) for row in nonempty
                                  for c in row} - {None}
-                        if rows and len(rows) == 1 and len(units) == 1 \
+                        if len(nonempty) == 1 and len(units) == 1 \
                                 and all(_unit_declaration(c) is not None
                                         or not c
-                                        for c in rows[0]):
+                                        for c in nonempty[0]):
                             # 単位だけの表は後続の表への単位宣言
                             current[0] = units.pop()
-                        elif rows:
+                        elif nonempty:
                             tables.append((rows, current[0], current[1]))
+                            # 単一期間の表の次に置かれる期間列の無い表
+                            # （その他の項目等）は、その期間を引き継ぐ。
+                            periods = {_period_heading(c)
+                                       for row in rows[:2] for c in row}
+                            periods.discard(None)
+                            if len(periods) == 1:
+                                current[1] = periods.pop()
+                            elif len(periods) > 1:
+                                current[1] = None
+                        scan_text(child.tail)
                         continue
+                    walk(child, in_table or child.tag == "table")
                     if not in_table:
-                        u = _unit_declaration(child.text)
-                        if u is not None:
-                            current[0] = u
-                        p = _period_heading(child.text)
-                        if p is not None:
-                            current[1] = p
-                    walk(child, in_table)
+                        scan_text(child.tail)
 
             walk(el, False)
     return found, tables
@@ -675,33 +626,44 @@ def parse_segment_reconciliation_table(raw, inherited_unit=None,
                     _unit_declaration(c) is not None or not c
                     for c in row):
                 continue  # 単位行
+            # 括弧つき指標行は内訳の表示であり、金額セルの括弧も
+            # 負数ではなく内訳の印である。括弧を外して読む。
+            label = row[0].strip()
+            breakdown = len(label) >= 2 and label[0] in "（(" \
+                and label[-1] in "）)"
+            if breakdown:
+                label = label[1:-1]
             vals = {}
             try:
                 for j, pi in col_period.items():
                     if j >= len(row):
                         raise ValueError("列不足")
-                    vals.setdefault(roles[j], {})[pi] = amount(row[j])
+                    cell = row[j].strip()
+                    if breakdown and len(cell) >= 2 \
+                            and cell[0] in "（(" and cell[-1] in "）)":
+                        cell = cell[1:-1]
+                    vals.setdefault(roles[j], {})[pi] = amount(cell)
             except ValueError:
                 skipped += 1
                 continue
             if "base" not in vals or "cons" not in vals:
                 skipped += 1
                 continue
+            if all(v is None for d in vals.values() for v in d.values()):
+                continue  # 金額の無い見出しの繰り返し行
             items = [{"label_ja": lab, "values": v}
                      for lab, v in vals.items()
                      if lab not in ("base", "cons")]
-            if not items:
-                skipped += 1
-                continue
-            out.append({"metric_label": row[0], "unit_yen": unit,
+            out.append({"metric_label": label, "unit_yen": unit,
                         "segment_total": vals["base"],
                         "consolidated": vals["cons"], "items": items})
         return out, skipped
 
     # 縦表: 見出し行（指標名＋前／当の期間列）か、単一期間の見出し行。
+    # 指標名のセルが空の様式もある（指標は最終行のラベルで分かる）。
     header_idx, col_period, data_start = None, {}, None
     for i, row in enumerate(raw):
-        if not row or not row[0]:
+        if not row:
             continue
         cp, nxt = period_cols(i)
         # 見出し行自体に期間列がある形と、次行が期間行の形の両方。
@@ -709,7 +671,7 @@ def parse_segment_reconciliation_table(raw, inherited_unit=None,
         if cp:
             header_idx, col_period, data_start = i, cp, nxt
             break
-        if inherited_period is not None and len(row) >= 2 \
+        if inherited_period is not None and len(row) >= 2 and row[0] \
                 and "報告セグメント" not in row[0]:
             try:
                 amount(row[1])
@@ -729,16 +691,20 @@ def parse_segment_reconciliation_table(raw, inherited_unit=None,
         except ValueError:
             return [], 1
         data.append((row[0], vals))
-    if len(data) < 3:
+    # 金額の無い先頭行は指標名の小見出し（その他の項目の内訳等）。
+    metric_label = raw[header_idx][0]
+    if data and all(v is None for v in data[0][1].values()):
+        metric_label = data[0][0]
+        data = data[1:]
+    if len(data) < 2:
         return [], 1
     first_key = textblock_parse.label_key(data[0][0])
-    if not (("報告セグメント" in first_key and "計" in first_key)
+    if not (("セグメント" in first_key and "計" in first_key)
             or first_key == "合計"):
         return [], 1
     items = [{"label_ja": lab, "values": vals} for lab, vals in data[1:-1]]
-    if not items:
-        return [], 1
-    return [{"metric_label": raw[header_idx][0], "unit_yen": unit,
+    return [{"metric_label": metric_label or data[-1][0],
+             "unit_yen": unit,
              "segment_total": data[0][1], "consolidated": data[-1][1],
              "items": items}], 0
 
@@ -746,7 +712,7 @@ def parse_segment_reconciliation_table(raw, inherited_unit=None,
 def expected_kind_from_uri(uri):
     """リンクロール URI から諸表の種別を判定する（期待される表の算出用）。
 
-    pre_tree_all.py の分類より広く取り、分類漏れそのものを検出できる
+    抽出器の分類より広く取り、分類漏れそのものを検出できる
     ようにする。注記ロールや対象外のロールは None を返す。
     """
     if not any(f in uri for f in ROLE_FAMILIES) or "Notes" in uri:
@@ -764,26 +730,6 @@ def expected_kind_from_uri(uri):
     if "StatementOfIncome" in uri or "ProfitOrLoss" in uri:
         return "PL"
     return None
-
-
-def extract_tree_instance(doc_id, inst):
-    """複数インスタンス書類の各セットのツリー抽出（pre_tree_all.py に
-    インスタンスのファイル名を渡す）。キャッシュはセットごとに分ける。"""
-    suffix = re.sub(r"[^A-Za-z0-9_-]", "_", inst["id"])
-    out = os.path.join(BASE, "work", f"tree-{doc_id}-{suffix}.json")
-    if os.path.exists(out):
-        try:
-            cached = _load_json(out)
-        except Exception:
-            cached = {}
-        if cached.get("instance") == inst["filename"]:
-            return out
-    zip_path = os.path.join(BASE, "zips", f"{doc_id}.zip")
-    subprocess.run(
-        [ARELLE_PY, os.path.join(EXTRACTOR_DIR, "pre_tree_all.py"),
-         zip_path, WEBCACHE, out, inst["filename"]],
-        check=True, capture_output=True, text=True, timeout=1200)
-    return out
 
 
 def instance_sidx(tree):
@@ -971,7 +917,7 @@ def build(doc_id, catalog, silver_rows):
     if multi_instance:
         statements = []
         for inst in instances:
-            itree = _load_json(extract_tree_instance(doc_id, inst))
+            itree = _load_json(extract_tree(doc_id, inst))
             all_linkroles.extend(itree.get("linkroles", []))
             stmts = build_statements(itree, instance_sidx(itree),
                                      instance=inst)
@@ -994,8 +940,7 @@ def build(doc_id, catalog, silver_rows):
     else:
         statements = build_statements(tree, sidx)
     # --- 株主資本等変動計算書 / 投資主資本等変動計算書 (SE) ---
-    se_tree = _load_json(extract_se_tree(doc_id))
-    for uri, tdata in sorted(se_tree["trees"].items()):
+    for uri, tdata in sorted(tree["se_trees"].items()):
         if not any(f in uri for f in ROLE_FAMILIES) \
                 or ("StatementOfChangesInEquity" not in uri
                     and "StatementOfUnitholdersEquity" not in uri
@@ -1092,7 +1037,8 @@ def build(doc_id, catalog, silver_rows):
     # 節単位で独立に保持する（表示位置が源泉通りになる）。値の結合期間は
     # 書類の当期・前期（PL、無ければ CI の期間）を使う。単一計算書型
     # （PL が無く CI のみ）も同じ経路で入る。
-    notes_data = _load_json(extract_notes_tree(doc_id))
+    notes_data = {"trees": tree["notes_trees"],
+                  "notes_roles_all": tree["notes_roles_all"]}
     stmt_by_key = {(s["kind"], s["basis"]): s for s in statements}
     notes = []
     notes_filled = {}
@@ -1200,7 +1146,8 @@ def build(doc_id, catalog, silver_rows):
     # 列の値は次元集合 {メンバー}（個別は +NonConsolidatedMember）で引き、
     # 連結財務諸表計上額（EntityTotalMember）は軸の既定として
     # 次元なし（連結）／NonConsolidatedMember のみ（個別）の事実で引く。
-    seg_data = _load_json(extract_segments_tree(doc_id))
+    seg_data = {"trees": tree["segment_trees"],
+                "segment_roles_all": tree["segment_roles_all"]}
     segment_tables = []
     segment_filled = {}
     single_segment = False
@@ -1420,8 +1367,9 @@ def build(doc_id, catalog, silver_rows):
     # 書類では解析を行わない（二重計上の防止）。検証は (a) 報告
     # セグメント計がセグメント表のいずれかの列（連結計上額列・調整額列
     # を除く）のタグ付け値と表示単位の範囲（1単位）で一致して対象行が
-    # 一意に特定できること、(b) セグメント計＋調整内訳の合計＝連結
-    # 計上額（許容幅 0.5×単位×(構成件数+1)）の両方を通す。連結計上額
+    # 一意に特定できること、(b) 表内のセグメント計＋調整内訳の合計
+    # ＝連結計上額（表示単位未満切り捨ての bound として許容幅は
+    # 単位×構成件数）の両方を通す。連結計上額
     # の一致は必須にしない（未タグ付け・測定要素と異なる金額の書類が
     # あるため）。通らない指標は取り込まず、恒等式不一致の行に対応
     # する分だけ理由コードつきで記録し、数値は出さない。通った指標は
@@ -1489,55 +1437,73 @@ def build(doc_id, catalog, silver_rows):
         def anchor(p):
             """報告セグメント計の一致で対象行と基準列を一意に特定する。
 
-            連結計上額の一致は必須にしない（連結計上額列が未タグ付け、
-            または測定要素と異なる金額の書類があるため）。同額の候補が
-            複数行立つ場合のみ、連結計上額が一致する行を優先する。
+            全期間で報告セグメント計が一致する行を候補とする。前期の
+            セグメント構成が組み替えられ報告セグメント計と「その他」の
+            配分だけがタグ付け値と異なる書類では、全期間で連結計上額が
+            一致し、少なくとも1期間で報告セグメント計が一致する行も
+            候補とする。候補が複数立つ場合（親行と内訳行が同額等）は、
+            連結計上額の一致、次に指標名と行ラベルの一致で一意化する。
             """
             by_el = {}
             for r in tbl["rows"]:
                 if r["abstract"] or not r["element"]:
                     continue
+                cons_all = ej is not None and any(
+                    c is not None for c in p["consolidated"].values()) \
+                    and all(
+                        pi < len(tbl["periods"])
+                        and r["values"][pi][ej] is not None
+                        and abs(c - r["values"][pi][ej]) <= p["unit_yen"]
+                        for pi, c in p["consolidated"].items()
+                        if c is not None)
                 for name, js in base_cands:
-                    vals, anchored = {}, False
+                    vals, seg_any, seg_all = {}, False, True
                     for pi, seg in p["segment_total"].items():
                         if pi >= len(tbl["periods"]):
                             if seg is not None:
-                                vals = None
-                            break
+                                seg_all = False
+                            continue
                         parts = [r["values"][pi][j] for j in js]
                         if any(v is None for v in parts):
-                            if seg is not None:
-                                vals = None
-                                break
                             vals[pi] = None
+                            if seg is not None:
+                                seg_all = False
                             continue
                         vals[pi] = sum(parts)
                         if seg is not None:
-                            if abs(seg - vals[pi]) > p["unit_yen"]:
-                                vals = None
-                                break
-                            anchored = True
-                    if vals is not None and anchored:
-                        by_el.setdefault(r["element"], (r, name, vals))
+                            if abs(seg - vals[pi]) <= p["unit_yen"]:
+                                seg_any = True
+                            else:
+                                seg_all = False
+                    if seg_any and (seg_all or cons_all):
+                        by_el.setdefault(
+                            r["element"], (r, name, vals, cons_all))
                         break
-            if len(by_el) == 1:
-                return next(iter(by_el.values()))
-            if len(by_el) > 1 and ej is not None:
-                cons = [(r, name, vals) for r, name, vals in by_el.values()
-                        if any(p["consolidated"].get(pi) is not None
-                               and r["values"][pi][ej] is not None
-                               and abs(p["consolidated"][pi]
-                                       - r["values"][pi][ej])
-                               <= p["unit_yen"]
-                               for pi in p["segment_total"])
-                        and all(p["consolidated"].get(pi) is None
-                                or r["values"][pi][ej] is None
-                                or abs(p["consolidated"][pi]
-                                       - r["values"][pi][ej])
-                                <= p["unit_yen"]
-                                for pi in p["segment_total"])]
+            cands = list(by_el.values())
+            if len(cands) == 1:
+                return cands[0][:3]
+            if len(cands) > 1:
+                cons = [c for c in cands if c[3]]
                 if len(cons) == 1:
-                    return cons[0]
+                    return cons[0][:3]
+                key = textblock_parse.label_key(
+                    p["metric_label"]).strip("（）")
+                labelled = [
+                    c for c in cands
+                    if key and (key == textblock_parse.label_key(
+                        c[0]["label_ja"]).strip("（）")
+                        or key in textblock_parse.label_key(
+                            c[0]["label_ja"])
+                        or textblock_parse.label_key(
+                            c[0]["label_ja"]).strip("（）") in key)]
+                # ラベル完全一致を包含一致より優先する
+                exact = [c for c in labelled
+                         if key == textblock_parse.label_key(
+                             c[0]["label_ja"]).strip("（）")]
+                if len(exact) == 1:
+                    return exact[0][:3]
+                if len(labelled) == 1:
+                    return labelled[0][:3]
             return None
 
         metrics_out = []
@@ -1562,23 +1528,42 @@ def build(doc_id, catalog, silver_rows):
             r, base_local, base_vals = m
             if resolved.get(r["element"], set()) & set(p["segment_total"]):
                 continue  # 同じ指標・期間の重複（親行と内訳行等）
-            verifs, all_ok = [], True
-            for pi in sorted(p["segment_total"]):
-                if p["consolidated"].get(pi) is None \
-                        or base_vals.get(pi) is None:
-                    continue
-                item_vals = [it["values"].get(pi) or 0 for it in p["items"]]
-                diff = p["consolidated"][pi] - (base_vals[pi]
-                                                + sum(item_vals))
-                tol = 0.5 * p["unit_yen"] * (1 + len(item_vals) + 1)
-                st = ("exact" if diff == 0
-                      else "within_tolerance" if abs(diff) <= tol
-                      else "failed")
-                verifs.append({"period_idx": pi, "diff": diff,
-                               "tolerance": tol, "status": st})
-                if st == "failed":
-                    all_ok = False
-            if not verifs or not all_ok:
+            # 恒等式は表内の値で検算する（報告セグメント計の配分が
+            # タグ付け値と異なる組み替え書類があるため）。表示単位
+            # 未満は切り捨て表示が通例であり、各表示値の誤差は1単位
+            # 未満のため、|差| ≤ 構成件数（報告セグメント計＋内訳）が
+            # 正確な bound になる。内訳を正の費用として差し引く様式
+            # では符号を反転した場合だけ恒等式が合うため、その場合に
+            # 限り内訳の符号を反転して取り込む。
+            def identity(sign):
+                verifs = []
+                for pi in sorted(p["segment_total"]):
+                    if p["consolidated"].get(pi) is None \
+                            or p["segment_total"].get(pi) is None:
+                        continue
+                    item_vals = [it["values"].get(pi) or 0
+                                 for it in p["items"]]
+                    diff = p["consolidated"][pi] - (
+                        p["segment_total"][pi] + sign * sum(item_vals))
+                    tol = p["unit_yen"] * (1 + len(item_vals))
+                    st = ("exact" if diff == 0
+                          else "within_tolerance" if abs(diff) <= tol
+                          else "failed")
+                    verifs.append({"period_idx": pi, "diff": diff,
+                                   "tolerance": tol, "status": st})
+                return verifs
+
+            verifs = identity(1)
+            if not verifs or any(v["status"] == "failed" for v in verifs):
+                flipped = identity(-1)
+                if flipped and all(v["status"] != "failed"
+                                   for v in flipped):
+                    for it in p["items"]:
+                        it["values"] = {
+                            pi: (-v if v is not None else None)
+                            for pi, v in it["values"].items()}
+                    verifs = flipped
+            if not verifs or any(v["status"] == "failed" for v in verifs):
                 if r["element"] in failed_els:
                     verify_failed = True
                     problems.append(
@@ -1612,11 +1597,11 @@ def build(doc_id, catalog, silver_rows):
                     continue
                 pi = c["period_idx"]
                 item_vals = [it["values"].get(pi) or 0 for it in p["items"]]
-                c["sum_children"] = base_vals[pi] + sum(item_vals)
+                c["sum_children"] = p["segment_total"][pi] + sum(item_vals)
                 c["n_components"] = 1 + len(item_vals)
                 c["diff"] = c["value"] - c["sum_children"]
                 unit = max(c["unit_yen"], p["unit_yen"])
-                c["tolerance"] = 0.5 * unit * (c["n_components"] + 1)
+                c["tolerance"] = unit * c["n_components"]
                 c["status"] = (
                     "exact" if c["diff"] == 0
                     else "within_tolerance"
