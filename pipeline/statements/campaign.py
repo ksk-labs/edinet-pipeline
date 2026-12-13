@@ -1463,12 +1463,27 @@ def run_aggregate(work_dir="work/statements", input_dir=None,
 # migrate-layout 選択肢・ジョブを取り除く。
 
 def _repo_paths(api, prefix):
-    """prefix 配下の全ファイルパスを列挙する。"""
-    return {entry.path for entry in _with_retry(
-        f"list {prefix}",
-        lambda: api.list_repo_tree(
-            V2_REPO, prefix, repo_type="dataset", recursive=True))
-        if entry.path.endswith(".json")}
+    """prefix 配下の全ファイルパスを列挙する。
+
+    ディレクトリ自体が無い場合（404）は空集合を返す。移行で
+    平坦分を全て消すと statements/company のようにディレクトリ
+    ごと消えるため、最終確認の列挙が404で落ちてはならない。
+    列挙はジェネレータのため、list() で実体化してから返す
+    （ページング中の失敗も再試行の対象にする）。
+    """
+    try:
+        entries = _with_retry(
+            f"list {prefix}",
+            lambda: list(api.list_repo_tree(
+                V2_REPO, prefix, repo_type="dataset", recursive=True)))
+    except EntryNotFoundError:
+        return set()
+    except HfHubHTTPError as exc:
+        if _http_status(exc) != 404:
+            raise
+        return set()
+    return {entry.path for entry in entries
+            if entry.path.endswith(".json")}
 
 
 def _flat_paths(paths, prefix):

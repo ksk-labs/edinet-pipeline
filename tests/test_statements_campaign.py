@@ -22,7 +22,7 @@ from unittest import mock
 
 import pyarrow as pa
 import pyarrow.parquet as pq
-from huggingface_hub.errors import HfHubHTTPError
+from huggingface_hub.errors import EntryNotFoundError, HfHubHTTPError
 
 from pipeline import hf_sync
 from pipeline.statements import campaign, generator, textblock
@@ -1787,8 +1787,12 @@ class _FakeRepoApi:
 
     def list_repo_tree(self, repo_id, prefix, repo_type=None,
                        recursive=False):
-        return [SimpleNamespace(path=p) for p in sorted(self.paths)
-                if p.startswith(prefix + "/")]
+        # HF はディレクトリ自体が無いと404になる。
+        entries = [SimpleNamespace(path=p) for p in sorted(self.paths)
+                   if p.startswith(prefix + "/")]
+        if not entries:
+            raise EntryNotFoundError(f"{prefix} not found")
+        return entries
 
     def create_commit(self, repo_id=None, repo_type=None, operations=None,
                       commit_message=None):
@@ -1854,6 +1858,46 @@ class MigrateLayoutTest(unittest.TestCase):
             self.assertEqual(again["doc_flat_before"], 0)
             self.assertEqual(again["commits"], 0)
             self.assertEqual(len(api.commits), 3)
+
+    def test_company_dir_gone_after_migration_is_not_an_error(self):
+        # 会社旧平坦分だけを消すと statements/company ごと消え、
+        # 最終確認の列挙が404になる。空集合として完了すること。
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = self._manifest(tmp, [
+                {"doc_id": "A", "submit_month": "2026-11"}])
+            api = _FakeRepoApi({
+                "statements/doc/A.json",
+                "statements/company/E00001.json",
+            })
+            result = campaign.run_migrate_layout(
+                work_dir=tmp, manifest_file=manifest, api=api,
+                upload=True, min_interval_sec=0)
+            self.assertEqual(result["company_flat_after"], 0)
+            self.assertEqual(api.paths,
+                             {"statements/doc/2026-11/A.json"})
+
+    def test_repo_paths_404_is_empty_but_other_errors_propagate(self):
+        def api_raising(exc):
+            api = mock.Mock()
+            api.list_repo_tree.side_effect = exc
+            return api
+
+        http_404 = HfHubHTTPError(
+            "not found",
+            response=SimpleNamespace(status_code=404, headers={},
+                                     request=None),
+            server_message="not found")
+        self.assertEqual(
+            campaign._repo_paths(api_raising(http_404),
+                                 "statements/company"), set())
+        http_403 = HfHubHTTPError(
+            "forbidden",
+            response=SimpleNamespace(status_code=403, headers={},
+                                     request=None),
+            server_message="forbidden")
+        with self.assertRaises(HfHubHTTPError):
+            campaign._repo_paths(api_raising(http_403),
+                                 "statements/company")
 
     def test_unknown_doc_aborts_before_any_commit(self):
         with tempfile.TemporaryDirectory() as tmp:
