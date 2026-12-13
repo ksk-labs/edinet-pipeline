@@ -325,10 +325,10 @@ class GeneratorFixTest(unittest.TestCase):
                ["報告セグメント計", "90", "100"],
                ["全社費用", "△10", "△20"],
                ["連結財務諸表計上額", "80", "80"]]
-        parsed = generator.parse_segment_reconciliation_table(raw)
-        self.assertIsNotNone(parsed)
-        self.assertEqual(parsed["unit_yen"], 1_000_000)
-        self.assertEqual(parsed["segment_total"][0], 100_000_000)
+        parsed, _ = generator.parse_segment_reconciliation_table(raw)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0]["unit_yen"], 1_000_000)
+        self.assertEqual(parsed[0]["segment_total"][0], 100_000_000)
 
     def test_recon_anchor_matches_ordinary_income_by_value(self):
         # 指標名「利益」が経常利益行に対応する形。名前の列挙ではなく
@@ -388,6 +388,161 @@ class GeneratorFixTest(unittest.TestCase):
         recon = doc["segments"][0]["reconciliation"]
         self.assertEqual(recon["metrics"][0]["element"],
                          "jppfs_cor:OrdinaryIncome")
+
+    def test_recon_transposed_table(self):
+        # 「その他の項目」転置表: 行が指標、列が報告セグメント計／
+        # その他／調整額／連結財務諸表計上額（colspan 展開済みの形）。
+        raw = [["その他の項目", "報告セグメント計", "報告セグメント計",
+                "その他", "その他", "調整額", "調整額",
+                "連結財務諸表計上額", "連結財務諸表計上額"],
+               ["その他の項目", "前連結会計年度", "当連結会計年度",
+                "前連結会計年度", "当連結会計年度",
+                "前連結会計年度", "当連結会計年度",
+                "前連結会計年度", "当連結会計年度"],
+               ["減損損失", "100", "50", "―", "―", "△10", "△5",
+                "90", "45"],
+               ["支払利息", "20", "30", "1", "2", "△3", "△4",
+                "18", "28"]]
+        parsed, skipped = generator.parse_segment_reconciliation_table(
+            raw, inherited_unit=1_000_000)
+        self.assertEqual(skipped, 0)
+        self.assertEqual([p["metric_label"] for p in parsed],
+                         ["減損損失", "支払利息"])
+        self.assertEqual(parsed[0]["segment_total"],
+                         {1: 100_000_000, 0: 50_000_000})
+        self.assertEqual(parsed[0]["consolidated"],
+                         {1: 90_000_000, 0: 45_000_000})
+        self.assertEqual([it["label_ja"] for it in parsed[0]["items"]],
+                         ["その他", "調整額"])
+        # 解釈できないセルがある指標行は読み飛ばされ、件数が返る
+        # （提出者未開示と誤判定しないため）。
+        raw[3][7] = "18（注）"
+        parsed, skipped = generator.parse_segment_reconciliation_table(
+            raw, inherited_unit=1_000_000)
+        self.assertEqual([p["metric_label"] for p in parsed], ["減損損失"])
+        self.assertEqual(skipped, 1)
+
+    def test_recon_collapsed_single_period_suffix_and_final_label(self):
+        # 複数行セル・単一期間様式・金額セル内単位接尾辞・最終行
+        # ラベル変種（連結損益計算書の売上高）をまとめて読む。
+        zip_path = os.path.join(self.workspace, "zips", "D1.zip")
+        table = (
+            "<table><tr><td colspan='2'><p>売上高</p></td></tr>"
+            "<tr><td><p>報告セグメント計</p><p>セグメント間取引消去</p></td>"
+            "<td><p>100百万円</p><p>△10百万円</p></td></tr>"
+            "<tr><td><p>連結損益計算書の売上高</p></td>"
+            "<td><p>90百万円</p></td></tr></table>")
+        html = (
+            "<html><body>"
+            '<ix:nonNumeric name="jpcrp_cor:DescriptionOfNatureAndAmounts'
+            'OfDifferencesBetweenReportableSegmentsTotalAndFinancial'
+            'StatementsTextBlock">'
+            "<p>前連結会計年度（自 2024年4月1日 至 2025年3月31日）</p>"
+            + table +
+            "<p>当連結会計年度（自 2025年4月1日 至 2026年3月31日）</p>"
+            + table.replace("100", "200").replace("△10", "△20")
+                   .replace("90", "180") +
+            "</ix:nonNumeric></body></html>")
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
+            zf.writestr("XBRL/PublicDoc/doc_ixbrl.htm", html)
+        found, tables = generator.load_segment_reconciliation(zip_path)
+        self.assertTrue(found)
+        parsed = [p for raw, unit, period in tables
+                  for p in generator.parse_segment_reconciliation_table(
+                      raw, unit, period)[0]]
+        self.assertEqual([p["segment_total"] for p in parsed],
+                         [{1: 100_000_000}, {0: 200_000_000}])
+        self.assertEqual([p["consolidated"] for p in parsed],
+                         [{1: 90_000_000}, {0: 180_000_000}])
+
+    def test_recon_anchor_single_segment_and_undisclosed_metric(self):
+        # 報告セグメント計を単一セグメント列が担う形でアンカーが通り、
+        # 差異調整表の無い売上高は提出者未開示として partial と
+        # 区別されること。
+        jppfs = "http://disclosure.edinet-fsa.go.jp/taxonomy/jppfs/2025-11-01/jppfs_cor"
+        jpcrp = "http://disclosure.edinet-fsa.go.jp/taxonomy/jpcrp/2025-11-01/jpcrp_cor"
+        zip_path = os.path.join(self.workspace, "zips", "D1.zip")
+        html = (
+            "<html><body>"
+            '<ix:nonNumeric name="jpcrp_cor:DescriptionOfNatureAndAmounts'
+            'OfDifferencesBetweenReportableSegmentsTotalAndFinancial'
+            'StatementsTextBlock"><table>'
+            "<tr><td>利益</td><td>前連結会計年度（百万円）</td>"
+            "<td>当連結会計年度（百万円）</td></tr>"
+            "<tr><td>報告セグメント計</td><td>90</td><td>100</td></tr>"
+            "<tr><td>全社費用</td><td>△10</td><td>△20</td></tr>"
+            "<tr><td>連結財務諸表計上額</td><td>80</td><td>80</td></tr>"
+            "</table></ix:nonNumeric></body></html>")
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
+            zf.writestr("XBRL/PublicDoc/doc_ixbrl.htm", html)
+        trees = {"PL:http://x/role/jppfs/rol_ConsolidatedStatementOfIncome": {
+            "rows": [self._row("OperatingIncome", jppfs, "営業利益")]}}
+        seg_uri = ("http://x/role/jpcrp/rol_NotesSegmentInformationEtc"
+                   "ConsolidatedFinancialStatements-02")
+        segment_trees = {seg_uri: {
+            "basis": "consolidated", "section": "02", "definition": None,
+            "rows": [
+                self._row("OperatingSegmentsAxis", jpcrp, "", depth=0,
+                          abstract=True),
+                self._row("EntityTotalMember", jpcrp, "連結財務諸表計上額"),
+                self._row("ReportableSegmentsMember", jpcrp,
+                          "報告セグメント", depth=2),
+                self._row("SingleBusinessMember", jpcrp, "単一事業",
+                          depth=3),
+                self._row("SegmentInformationLineItems", jpcrp, "", depth=0,
+                          abstract=True),
+                self._row("NetSales", jppfs, "売上高"),
+                self._row("OperatingIncome", jppfs, "営業利益"),
+            ]}}
+        single_dim = "jpcrp_cor:SingleBusinessMember"
+        silver = []
+        for el, cur, prev in (("jppfs_cor:NetSales", 500, 400),
+                              ("jppfs_cor:OperatingIncome", 100, 90)):
+            silver += [
+                self._fact(el, "2025-04-01", "2026-03-31",
+                           (cur - 20) * 1_000_000.0),
+                self._fact(el, "2025-04-01", "2026-03-31",
+                           cur * 1_000_000.0, dimension=single_dim),
+                self._fact(el, "2024-04-01", "2025-03-31",
+                           (prev - 10) * 1_000_000.0),
+                self._fact(el, "2024-04-01", "2025-03-31",
+                           prev * 1_000_000.0, dimension=single_dim),
+            ]
+        doc, _stats, _status, reasons = self._build(
+            trees, {}, segment_trees, silver)
+        self.assertFalse(any("SEGMENT_RECONCILIATION" in r
+                             for r in reasons), reasons)
+        seg = doc["segments"][0]
+        self.assertEqual(seg["reconciliation"]["metrics"][0]["element"],
+                         "jppfs_cor:OperatingIncome")
+        self.assertEqual(seg["reconciliation"]["metrics"][0]["base_column"],
+                         "SingleBusinessMember")
+        self.assertEqual(seg["reconciliation_undisclosed_metrics"],
+                         ["jppfs_cor:NetSales"])
+
+    def test_jpy_prefix_and_noncons_dim_unified(self):
+        # 1株当たり単位でも JPY 優先が効き、IFRS 個別の次元メンバーは
+        # jppfs 形式へ一本化されていること。
+        self.assertEqual(generator.NONCONS_DIM,
+                         "jppfs_cor:NonConsolidatedMember")
+        self.assertFalse(hasattr(generator, "NONCONS_BY_FAMILY"))
+        jppfs = "http://disclosure.edinet-fsa.go.jp/taxonomy/jppfs/2025-11-01/jppfs_cor"
+        trees = {"PL:http://x/role/jppfs/rol_ConsolidatedStatementOfIncome": {
+            "rows": [self._row("OperatingIncome", jppfs, "営業利益")]}}
+        silver = [
+            self._fact("jppfs_cor:OperatingIncome", "2025-04-01",
+                       "2026-03-31", 50.0,
+                       unit="iso4217:JPY per xbrli:shares"),
+            self._fact("jppfs_cor:OperatingIncome", "2025-04-01",
+                       "2026-03-31", 1.0,
+                       unit="iso4217:USD per xbrli:shares"),
+        ]
+        doc, _stats, _status, reasons = self._build(trees, {}, {}, silver)
+        self.assertFalse(any("SILVER_VALUE_CONFLICT" in r
+                             for r in reasons), reasons)
+        self.assertEqual(doc["statements"][0]["rows"][0]["values"], [50.0])
 
 
 class RemainderFixTest(unittest.TestCase):
