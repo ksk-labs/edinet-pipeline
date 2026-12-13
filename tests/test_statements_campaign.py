@@ -242,7 +242,8 @@ class GeneratorFixTest(unittest.TestCase):
                     "submitDateTime": "2026-11-16 09:00"}},
             silver)
 
-    def _fact(self, element, start, end, value, dimension="", unit="JPY"):
+    def _fact(self, element, start, end, value, dimension="",
+              unit="iso4217:JPY"):
         return {"element": element, "context_start": start,
                 "context_end": end, "dimension": dimension,
                 "value": value, "unit": unit}
@@ -285,7 +286,7 @@ class GeneratorFixTest(unittest.TestCase):
             # 二通貨タグ付け: JPY を正とし競合にしない
             self._fact("jppfs_cor:Assets", "2026-03-31", "2026-03-31", 100.0),
             self._fact("jppfs_cor:Assets", "2026-03-31", "2026-03-31", 1.0,
-                       unit="USD"),
+                       unit="iso4217:USD"),
             self._fact("jppfs_cor:OperatingIncome", "2025-04-01",
                        "2026-03-31", 50.0),
             self._fact("jpigp_cor:IntangibleAssets", "2025-04-01",
@@ -387,6 +388,183 @@ class GeneratorFixTest(unittest.TestCase):
         recon = doc["segments"][0]["reconciliation"]
         self.assertEqual(recon["metrics"][0]["element"],
                          "jppfs_cor:OrdinaryIncome")
+
+
+class RemainderFixTest(unittest.TestCase):
+    """残件6書類の根本原因修正（生成器版5）の回帰テスト。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def _zip(self, html, name="doc.zip"):
+        path = os.path.join(self.tmp, name)
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr("XBRL/PublicDoc/doc_ixbrl.htm", html)
+        return path
+
+    def _rows(self, spec):
+        rows = [{"kind": "row", "table": 0, "main": True,
+                 "label": label, "key": textblock.label_key(label),
+                 "prior": v, "current": v,
+                 "prior_sub": None, "current_sub": None}
+                for label, v in spec]
+        return textblock.classify(rows)
+
+    def test_unit_notation_colon_optional_and_no_bu_totals(self):
+        self.assertIn("百万円",
+                      textblock._se_unit_candidates("(単位 百万円)"))
+        table = "".join(
+            f"<tr><td>{label}</td><td>{v}</td><td>{v}</td></tr>"
+            for label, v in [
+                ("現金及び現金同等物", "100"),
+                ("資産の部合計", "100"),
+                ("借入金", "40"), ("負債合計", "40"),
+                ("資本金", "60"),
+                ("資本の部合計", "60"), ("負債及び資本合計", "100")])
+        html = (
+            "<html><body>"
+            '<ix:nonNumeric name="jpcrp_cor:ConsolidatedBalanceSheet'
+            'TextBlock"><table>'
+            "<tr><td>(単位 百万円)</td><td>2025年3月31日</td>"
+            "<td>2026年3月31日</td></tr>" + table +
+            "</table></ix:nonNumeric></body></html>")
+        silver = [{"element": e, "context_start": "2026-03-31",
+                   "context_end": "2026-03-31", "dimension": "",
+                   "value": 100_000_000.0}
+                  for e in (
+                      "jpcrp_cor:TotalAssetsIFRSSummaryOfBusinessResults",
+                      "jpcrp_cor:CashAndCashEquivalentsIFRS"
+                      "SummaryOfBusinessResults")]
+        stmts, report = textblock.generate_textblock_statements(
+            self._zip(html), silver,
+            {"periodStart": "2025-04-01", "periodEnd": "2026-03-31"})
+        self.assertEqual(report["BS"]["status"], "ok", report)
+        self.assertIn("BS", stmts)
+
+    def test_cf_net_label_ending_zougen(self):
+        rows = self._rows([
+            ("営業活動によるキャッシュ・フロー", 10),
+            ("投資活動によるキャッシュ・フロー", -3),
+            ("財務活動によるキャッシュ・フロー", -2),
+            ("現金及び現金同等物の増減", 5),
+            ("現金及び現金同等物の期首残高", 100),
+            ("現金及び現金同等物の期末残高", 105)])
+        kv = textblock.cf_key_values(rows)
+        self.assertEqual(kv["net"]["key"], "現金及び現金同等物の増減")
+
+    def test_alias_total_folds_without_double_count(self):
+        rows = self._rows([
+            ("資本の部", None), ("資本金", 60), ("利益剰余金", 40),
+            ("親会社の所有者に帰属する持分合計", 100),
+            ("資本合計", 100), ("負債及び資本合計", 100)])
+        checks, _ = textblock.stack_verify(rows, "current")
+        self.assertTrue(all(c["within"] for c in checks), checks)
+        self.assertIn("last-total", [c["method"] for c in checks])
+
+    def test_truncation_bound_only_when_stated(self):
+        # 明細6件で差4: 四捨五入の bound 3.5 では不一致、切り捨ての
+        # bound 6 では一致する
+        spec = [("流動資産", None)] + [(f"明細{i}", 10) for i in range(6)] \
+            + [("流動資産合計", 64)]
+        rows = self._rows(spec)
+        checks, _ = textblock.stack_verify(rows, "current")
+        self.assertFalse(checks[-1]["within"])
+        checks, _ = textblock.stack_verify(rows, "current", trunc=True)
+        self.assertTrue(checks[-1]["within"])
+        stated = self._zip(
+            "<html><body>百万円未満は切り捨てで表示しております。"
+            "</body></html>", "stated.zip")
+        self.assertTrue(textblock._truncation_stated(stated))
+        plain = self._zip("<html><body>百万円単位で表示しております。"
+                          "</body></html>", "plain.zip")
+        self.assertFalse(textblock._truncation_stated(plain))
+
+    def test_absent_block_is_not_expected_but_amount_is(self):
+        def run(body, name):
+            html = ("<html><body>"
+                    '<ix:nonNumeric name="jpcrp_cor:Consolidated'
+                    'BalanceSheetTextBlock">' + body +
+                    "</ix:nonNumeric></body></html>")
+            return textblock.generate_textblock_statements(
+                self._zip(html, name), [],
+                {"periodStart": "2025-04-01",
+                 "periodEnd": "2026-03-31"})[1]
+        report = run("該当事項はありません。", "absent.zip")
+        self.assertEqual(report["BS"]["status"], "absent")
+        report = run("資産合計は1,234百万円であります。", "amount.zip")
+        self.assertEqual(report["BS"]["status"], "failed")
+
+    def test_segment_role_regex_accepts_type1_semi_annual(self):
+        import ast
+        import re as _re
+        src_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "pipeline", "statements", "extractors",
+            "pre_tree_segments.py")
+        with open(src_path, encoding="utf-8") as fh:
+            tree = ast.parse(fh.read())
+        pattern = next(
+            eval(compile(ast.Expression(node.value), src_path, "eval"),
+                 {"re": _re})
+            for node in tree.body
+            if isinstance(node, ast.Assign)
+            and getattr(node.targets[0], "id", "") == "SEG_ROLE_RE")
+        uri = ("http://x/role/jpcrp/rol_NotesSegmentInformationEtc"
+               "Type1SemiAnnualConsolidatedFinancialStatements-01")
+        self.assertEqual(pattern.search(uri).groups(),
+                         ("Consolidated", "01"))
+
+    def test_load_silver_by_doc_keeps_unit(self):
+        path = os.path.join(self.tmp, "silver.parquet")
+        pq.write_table(pa.table({
+            "doc_id": ["D1"], "element": ["jppfs_cor:Assets"],
+            "context_start": ["2026-03-31"],
+            "context_end": ["2026-03-31"], "dimension": [""],
+            "value": [100.0], "unit": ["iso4217:JPY"]}), path)
+        grouped = campaign.load_silver_by_doc(path)
+        self.assertEqual(grouped["D1"][0]["unit"], "iso4217:JPY")
+
+    def test_all_filled_zero_is_retryable_failure(self):
+        workspace = os.path.join(self.tmp, "doc-work")
+        generator.configure(workspace, pdf_index={})
+        zip_path = os.path.join(workspace, "zips", "D1.zip")
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
+        caches = {
+            "tree-D1.json": {
+                "instance": "main.xbrl",
+                "linkroles": [{"uri": "http://x/role/jppfs/"
+                               "rol_ConsolidatedBalanceSheet"}],
+                "trees": {}, "facts": [], "textblocks": []},
+            "se-tree-D1.json": {"instance": "main.xbrl", "trees": {},
+                                "se_roles_all": [], "se_version": 2},
+            "notes-tree-D1.json": {
+                "instance": "main.xbrl", "trees": {},
+                "element_roles": {}, "notes_roles_all": [],
+                "notes_version": 4},
+            "segments-tree-D1.json": {
+                "instance": "main.xbrl", "trees": {},
+                "segment_facts": [], "members": {},
+                "segment_roles_all": [], "segments_version": 3},
+        }
+        for name, value in caches.items():
+            with open(os.path.join(workspace, "work", name), "w",
+                      encoding="utf-8") as fh:
+                json.dump(value, fh)
+        doc, _stats, status, reasons = generator.build(
+            "D1",
+            {"D1": {"docID": "D1", "edinetCode": "E00001",
+                    "secCode": "12340", "filerName": "提出者株式会社",
+                    "docTypeCode": "120", "periodStart": "2025-04-01",
+                    "periodEnd": "2026-03-31",
+                    "submitDateTime": "2026-11-16 09:00"}},
+            [{"element": "jppfs_cor:Assets",
+              "context_start": "2026-03-31", "context_end": "2026-03-31",
+              "dimension": "", "value": 100.0, "unit": "iso4217:JPY"}])
+        self.assertEqual(status, "failed")
+        self.assertIn("ALL_FILLED_ZERO", reasons)
+        self.assertEqual(doc["generation_status"], "failed")
 
 
 class RunMonthTestBase:

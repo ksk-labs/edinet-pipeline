@@ -620,6 +620,7 @@ def load_silver_by_doc(path, wanted=None):
             "context_end": _text(row.get("context_end")),
             "dimension": row.get("dimension") or "",
             "value": row.get("value"),
+            "unit": row.get("unit"),
         })
     return dict(grouped)
 
