@@ -46,7 +46,8 @@ except ImportError:  # スクリプトとして直接実行された場合
 SEG_ROLE_RE = re.compile(
     r"/role/(?:jpcrp/rol_NotesSegmentInformationEtc"
     r"|jpigp/rol_NotesSegmentInformation)"
-    r"(Consolidated)?FinancialStatements(?:IFRS)?-(\d+)$")
+    r"(?:Type1SemiAnnual)?(Consolidated)?FinancialStatements"
+    r"(?:IFRS)?-(\d+)$")
 
 
 def datestr(v):

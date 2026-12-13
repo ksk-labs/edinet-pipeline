@@ -145,7 +145,7 @@ except ImportError:  # スクリプトとして直接実行された場合
     import textblock as textblock_parse
     from extractors.common import silver_element, silver_member
 
-GENERATOR_VERSION = "statements-generator-4"
+GENERATOR_VERSION = "statements-generator-5"
 HF_DATASET = "Yoshi-Dai/financial-lakehouse-v2"
 _PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 EXTRACTOR_DIR = os.path.join(_PACKAGE_DIR, "extractors")
@@ -779,10 +779,12 @@ def build(doc_id, catalog, silver_rows):
     def _key(r):
         return (r["element"], r["context_start"], r["context_end"],
                 r["dimension"])
-    jpy_keys = {_key(r) for r in silver_rows if r.get("unit") == "JPY"}
+    jpy_keys = {_key(r) for r in silver_rows
+                if r.get("unit") == "iso4217:JPY"}
     if jpy_keys:
         silver_rows = [r for r in silver_rows
-                       if r.get("unit") == "JPY" or _key(r) not in jpy_keys]
+                       if r.get("unit") == "iso4217:JPY"
+                       or _key(r) not in jpy_keys]
     tree = _load_json(extract_tree(doc_id))
     problems = []  # 部分生成の理由コード
     # 複数インスタンス書類（ファミリーファンド等）: 実測では主
@@ -1536,6 +1538,10 @@ def build(doc_id, catalog, silver_rows):
                     st["_filled"] = filled
                     statements.append(st)
                     problems.remove(code)
+                elif rep and rep.get("status") == "absent":
+                    # 表も金額も無いテキストブロックは連結諸表が作成
+                    # されていない形であり、欠けではない
+                    problems.remove(code)
                 elif rep and rep.get("status") == "failed":
                     problems.remove(code)
                     if rep.get("failure") == "layout":
@@ -1559,6 +1565,11 @@ def build(doc_id, catalog, silver_rows):
         stats[f"segments:{k}"] = n
     if seg_recon_cells:
         stats["segments:reconciliation"] = seg_recon_cells
+    if expected and sum(stats.values()) == 0:
+        # 期待される表があるのに値が1件も結合できていない形は、
+        # 欠けとして固定せず再試行可能な失敗にする
+        status = "failed"
+        problems.append("ALL_FILLED_ZERO")
     doc = {
         "schema_version": 1,
         "doc_id": doc_id,

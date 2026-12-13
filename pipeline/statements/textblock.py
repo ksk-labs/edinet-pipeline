@@ -10,14 +10,15 @@
 検証の担保（すべてを通らなければ、その種別は不合格として理由コードを
 返し、数値は呼び出し側で JSON に出さない）:
 (a) 貸借一致（BS: 資産合計 = 負債側の総合計、許容幅 1 単位）
-(b) 全小計のスタック検算（許容幅 0.5 × (構成件数 + 1) 単位）
+(b) 全小計のスタック検算（許容幅は _tol の導出による）
 (c) タグ付け済み要約数値（Silver）との円単位照合（許容幅 0.5 単位）
 (d) 金額セルの厳格文法（解釈できないセルがあれば不合格。推測で読まない）
 
 丸めの扱い: 表示値は表示単位への四捨五入であり、明細・小計とも真値から
-最大で表示単位の半分ずれる。検算は完全一致を前提にせず、ずれを実測して
-許容幅と比較する。0 や空欄の明細も「単位の半分未満の真値がありうる明細」
-として構成件数に数える。
+最大で表示単位の半分ずれる。表示単位未満の切り捨てが源泉に明記されて
+いる書類では、切り捨ての正確な bound を使う（_tol 参照）。検算は完全
+一致を前提にせず、ずれを実測して許容幅と比較する。0 や空欄の明細も
+「単位の半分未満の真値がありうる明細」として構成件数に数える。
 """
 import io
 import re
@@ -266,7 +267,7 @@ def _phys_from_grid(grid_row, row_idx, width):
     return phys[:width], label_carried, overflow
 
 
-_UNIT_NOTATION_RE = re.compile(r"単位\s*[：:]\s*([^\s）)]+)")
+_UNIT_NOTATION_RE = re.compile(r"単位\s*[：:]?\s*([^\s）)]+)")
 
 
 def _table_unit_notation(tbl):
@@ -461,7 +462,14 @@ def classify(rows):
     return rows
 
 
-def stack_verify(rows, col):
+def _tol(k, trunc):
+    """検算の許容幅（表示単位）。四捨五入は 0.5×(構成件数+1)。
+    切り捨ての明記がある書類では、各明細と合計の誤差が1単位未満の
+    ため |差| ≤ 構成件数が正確な bound になる。"""
+    return float(k) if trunc else 0.5 * (k + 1)
+
+
+def stack_verify(rows, col, trunc=False):
     """スタック方式で全ての合計行を検算し、ずれを実測する（実測報告書 §4）。
 
     col は 'prior' か 'current'。累計は (合計値, 構成する表示値の個数 k) の組で
@@ -560,12 +568,12 @@ def stack_verify(rows, col):
                 for m in range(len(stack) - 1, 0, -1):
                     s_m = sum(s for s, _ in stack[m:])
                     c_m = sum(c for _, c in stack[m:])
-                    if c_m >= 2 and abs(v - s_m) <= 0.5 * (c_m + 1):
+                    if c_m >= 2 and abs(v - s_m) <= _tol(c_m, trunc):
                         checks.append(
                             {"label": r["label"], "value": v,
                              "computed": s_m, "diff": v - s_m,
                              "n_components": c_m,
-                             "tolerance": 0.5 * (c_m + 1),
+                             "tolerance": _tol(c_m, trunc),
                              "exact": v == s_m, "within": True,
                              "method": "printed-subtotal-row"})
                         stack = stack[:m] + [[v, c_m]]
@@ -585,7 +593,7 @@ def stack_verify(rows, col):
             if sub is not None:
                 computed, k = stack[-1][0], stack[-1][1]
                 diff = sub - computed
-                tol = 0.5 * (k + 1)
+                tol = _tol(k, trunc)
                 checks.append({"label": r["label"] + "（小計列）",
                                "value": sub, "computed": computed,
                                "diff": diff, "n_components": k,
@@ -664,6 +672,10 @@ def stack_verify(rows, col):
                             ("prev-equity-plus",
                              stack_sum() + pr[col], stack_cnt() + 1, None))
                         break
+            if last_total is not None and pending[1] == 0:
+                # 直前の合計と同額で間に明細が無い別名合計（非支配持分が
+                # 無い場合の「資本合計＝親会社持分合計」等）は畳む
+                candidates.append(("last-total", last_total, 1, None))
             candidates.append(("stack-sum", stack_sum(), stack_cnt(), None))
             if last_total is not None and pending[1] > 0:
                 candidates.append(("last-total-plus",
@@ -681,7 +693,7 @@ def stack_verify(rows, col):
                            candidates[0][2], candidates[0][3])
             else:
                 for cand in candidates:
-                    if abs(v - cand[1]) <= 0.5 * (cand[2] + 1):
+                    if abs(v - cand[1]) <= _tol(cand[2], trunc):
                         matched = cand
                         break
             if matched is None:
@@ -695,7 +707,7 @@ def stack_verify(rows, col):
                     iv = rows[j][col]
                     acc += iv if iv is not None else 0
                     eaten.append(j)
-                    if abs(v - acc) <= 0.5 * (len(eaten) + 1):
+                    if abs(v - acc) <= _tol(len(eaten), trunc):
                         break
                     j += 1
                 else:
@@ -705,7 +717,7 @@ def stack_verify(rows, col):
                     checks.append({"label": r["label"], "value": v,
                                    "computed": acc, "diff": diff,
                                    "n_components": len(eaten),
-                                   "tolerance": 0.5 * (len(eaten) + 1),
+                                   "tolerance": _tol(len(eaten), trunc),
                                    "exact": diff == 0, "within": True,
                                    "method": "combined-line"})
                     consumed.update(eaten)
@@ -717,7 +729,7 @@ def stack_verify(rows, col):
             method, computed, k, glevel = matched
             if v is not None:
                 diff = v - computed
-                tol = 0.5 * (k + 1)
+                tol = _tol(k, trunc)
                 checks.append({"label": r["label"], "value": v,
                                "computed": computed, "diff": diff,
                                "n_components": k, "tolerance": tol,
@@ -739,7 +751,7 @@ def stack_verify(rows, col):
                 ensure()
                 stack[-1][0] += fold_value
                 stack[-1][1] += 1
-            elif method == "last-total-plus":
+            elif method in ("last-total-plus", "last-total"):
                 # 値は「直前の合計 + その後の明細」として既にスタック側に
                 # 反映されているため、スタックは変更しない
                 pass
@@ -1186,6 +1198,7 @@ def cf_key_values(rows):
     net = find_after(fin, lambda k: "増減額" in k or "純増減" in k
                      or "純増加" in k or "純減少" in k
                      or k.endswith("純増") or k.endswith("純減")
+                     or k.endswith("増減")
                      or "増加（△減少）" in k or "増加額（純額）" in k
                      or "減少額（純額）" in k or "増減額（純額）" in k
                      or "増加（減少）額" in k or "増加（減少）" in k
@@ -1229,7 +1242,7 @@ def cf_key_values(rows):
     }
 
 
-def cf_identity_checks(rows):
+def cf_identity_checks(rows, trunc=False):
     """CF の恒等式の検算: 営業+投資+財務(+為替) = 純増加額、期首+純増加 = 期末。
 
     許容幅は 0.5 × (構成件数 + 1) 単位。戻り値: (checks, missing)
@@ -1256,7 +1269,7 @@ def cf_identity_checks(rows):
             continue
         s = sum(p[col] for p in parts)
         d = kv["net"][col] - s
-        tol = 0.5 * (len(parts) + 1)
+        tol = _tol(len(parts), trunc)
         checks.append({"identity": "op+inv+fin(+fx)=net", "col": col,
                        "diff": d, "tolerance": tol, "exact": d == 0,
                        "within": abs(d) <= tol})
@@ -1285,7 +1298,7 @@ def cf_identity_checks(rows):
             id2 = "beg+net(+adj)=end"
         s2 = sum(parts2)
         d2 = kv["end"][col] - s2
-        tol2 = 0.5 * (len(parts2) + 1)
+        tol2 = _tol(len(parts2), trunc)
         checks.append({"identity": id2, "col": col, "diff": d2,
                        "tolerance": tol2, "exact": d2 == 0,
                        "within": abs(d2) <= tol2})
@@ -1303,7 +1316,7 @@ def _se_unit_candidates(text):
         out.append(m.group(1))
     for m in re.finditer(r"金額\s*[：:]\s*([^\s、）)]+)", text):
         out.append(m.group(1))
-    for m in re.finditer(r"単位\s*[：:]\s*([^\s）)]+)", text):
+    for m in re.finditer(r"単位\s*[：:]?\s*([^\s）)]+)", text):
         out.append(m.group(1))
     m = re.search(r"[（(]([^（）()]+)[）)]\s*$", norm(text))
     if m:
@@ -1318,7 +1331,7 @@ def _se_unit_candidates_block(text):
         out.append(m.group(1))
     for m in re.finditer(r"金額\s*[：:]\s*([^\s、）)]+)", text):
         out.append(m.group(1))
-    for m in re.finditer(r"単位\s*[：:]\s*([^\s）)]+)", text):
+    for m in re.finditer(r"単位\s*[：:]?\s*([^\s）)]+)", text):
         out.append(m.group(1))
     return out
 
@@ -1548,7 +1561,7 @@ def _se_column_roles(parsed):
             "group_totals": group_totals, "leaves": leaves}
 
 
-def _se_verify_period(parsed, roles, period_rows):
+def _se_verify_period(parsed, roles, period_rows, trunc=False):
     """SE の1期間分を検証する: 行方向の検算（列の突き合わせ）と、
     列方向のチェックポイント検算（期首 + 変動 = 期末）。
 
@@ -1592,7 +1605,7 @@ def _se_verify_period(parsed, roles, period_rows):
                 _d = abs(val(row, g) - s)
                 counts["row_exact"] += _d == 0
                 counts["max_abs_diff"] = max(counts["max_abs_diff"], _d)
-                if _d > 0.5 * (k + 1):
+                if _d > _tol(k, trunc):
                     failures.append(f"row:{row['label']}:{comps[g]['label_ja']}")
             if equity is not None:
                 # 株主資本合計列 = leaves の合計
@@ -1601,7 +1614,7 @@ def _se_verify_period(parsed, roles, period_rows):
                 _d = abs(val(row, equity) - s)
                 counts["row_exact"] += _d == 0
                 counts["max_abs_diff"] = max(counts["max_abs_diff"], _d)
-                if _d > 0.5 * (len(leaves) + 1):
+                if _d > _tol(len(leaves), trunc):
                     failures.append(f"row:{row['label']}:株主資本合計")
         # 総合計列 = 株主資本合計（無ければ内訳列の合計）+ 非支配持分
         if equity is not None:
@@ -1615,7 +1628,7 @@ def _se_verify_period(parsed, roles, period_rows):
         _d = abs(val(row, grand) - s)
         counts["row_exact"] += _d == 0
         counts["max_abs_diff"] = max(counts["max_abs_diff"], _d)
-        if _d > 0.5 * (k_grand + 1):
+        if _d > _tol(k_grand, trunc):
             failures.append(f"row:{row['label']}:総合計")
     # --- 列方向: 期首 + 変動の積み上げ = 期末（チェックポイント方式） ---
     opening = period_rows[0]
@@ -1633,7 +1646,7 @@ def _se_verify_period(parsed, roles, period_rows):
                 _d = abs(val(period_rows[i], j) - computed)
                 counts["column_exact"] += _d == 0
                 counts["max_abs_diff"] = max(counts["max_abs_diff"], _d)
-                if _d > 0.5 * (i + 1):
+                if _d > _tol(i, trunc):
                     failures.append(
                         f"column:{comps[j]['label_ja']}:期首残高（調整後）")
             opening = period_rows[i]
@@ -1689,7 +1702,7 @@ def _se_verify_period(parsed, roles, period_rows):
                     if ccnt < 1:
                         continue
                     csum = sum(x for x, _ in stack[m:])
-                    if abs(v - csum) <= 0.5 * (ccnt + 1):
+                    if abs(v - csum) <= _tol(ccnt, trunc):
                         fold_match = True
                         break
             if is_total_label or implicit_subtotal or fold_match:
@@ -1702,7 +1715,7 @@ def _se_verify_period(parsed, roles, period_rows):
                 for m in range(len(stack) - 1, -1, -1):
                     csum = sum(x for x, _ in stack[m:])
                     ccnt = sum(c for _, c in stack[m:])
-                    if abs(v - csum) <= 0.5 * (ccnt + 1):
+                    if abs(v - csum) <= _tol(ccnt, trunc):
                         matched_m = m
                         matched_diff = abs(v - csum)
                         break
@@ -1712,7 +1725,7 @@ def _se_verify_period(parsed, roles, period_rows):
                     # 変動行を区間に区切る小計）として合う場合は、
                     # その区間を印刷小計で置き換えて畳む
                     if pending[1] >= 1 \
-                            and abs(v - pending[0]) <= 0.5 * (pending[1] + 1):
+                            and abs(v - pending[0]) <= _tol(pending[1], trunc):
                         matched_diff = abs(v - pending[0])
                         tsum = sum(x for x, _ in stack) - pending[0] + v
                         tcnt = sum(c for _, c in stack) - pending[1] + 1
@@ -1745,7 +1758,7 @@ def _se_verify_period(parsed, roles, period_rows):
         _d = abs(val(closing, j) - computed)
         counts["column_exact"] += _d == 0
         counts["max_abs_diff"] = max(counts["max_abs_diff"], _d)
-        if _d > 0.5 * (k + 1):
+        if _d > _tol(k, trunc):
             failures.append(f"column:{comps[j]['label_ja']}:期末残高")
     return {"failures": failures, "counts": counts}
 
@@ -2280,7 +2293,7 @@ def _parse_se_transposed(el, block_unit_texts):
             "sections": sections}
 
 
-def _se_verify_transposed(se):
+def _se_verify_transposed(se, trunc=False):
     """転置様式SEの検証（標準SEと同じ水準）。
 
     - 列恒等式: 各コンポーネントで 期首 + 変動の合計 = 期末。許容幅は
@@ -2311,7 +2324,7 @@ def _se_verify_transposed(se):
             _d = abs(v - s)
             counts["row_exact"] += _d == 0
             counts["max_abs_diff"] = max(counts["max_abs_diff"], _d)
-            if _d > 0.5 * (k + 1):
+            if _d > _tol(k, trunc):
                 failures.append(
                     f"period{pi}:期末:{comps[total_j]['label_ja']}")
 
@@ -2343,7 +2356,7 @@ def _se_verify_transposed(se):
             _d = abs(cv - s)
             counts["column_exact"] += _d == 0
             counts["max_abs_diff"] = max(counts["max_abs_diff"], _d)
-            if _d > 0.5 * (prov + 1):
+            if _d > _tol(prov, trunc):
                 failures.append(f"period{pi}:列:{comps[j]['label_ja']}")
         period_counts.append(counts)
     continuity = 0
@@ -2454,6 +2467,34 @@ def _emit_rows(rows, mult, main_only):
     return out
 
 
+_TRUNCATION_RE = re.compile(
+    r"(?:百万円|千円|億円|十億円)未満[はを]切り捨て")
+_AMOUNT_IN_TEXT_RE = re.compile(
+    r"\d{1,3}(?:,\d{3})+|\d+\s*(?:百万円|千円|億円|十億円|円)")
+
+
+def _truncation_stated(zip_path):
+    """表示単位未満の切り捨てが源泉に明記されているか。"""
+    with zipfile.ZipFile(zip_path) as z:
+        for name in z.namelist():
+            if "/PublicDoc/" not in name \
+                    or not name.endswith("_ixbrl.htm"):
+                continue
+            data = z.read(name)
+            if "切り捨て".encode() in data and _TRUNCATION_RE.search(
+                    data.decode("utf-8", errors="ignore")):
+                return True
+    return False
+
+
+def _block_absent(el):
+    """表も金額も無いテキストブロック（連結諸表が作成されていない形）。"""
+    if el.findall(".//table"):
+        return False
+    text = "".join(el.itertext()).translate(FW)
+    return not _AMOUNT_IN_TEXT_RE.search(text)
+
+
 def generate_textblock_statements(zip_path, silver_rows, meta):
     """テキストブロックのみの連結諸表を生成する。
 
@@ -2462,6 +2503,7 @@ def generate_textblock_statements(zip_path, silver_rows, meta):
     report: {kind: {status, checks, failure, message}}（対象種別すべて）
     """
     blocks = load_statement_blocks(zip_path)
+    trunc = _truncation_stated(zip_path)
     facts = {}
     for r in silver_rows:
         if not r["dimension"]:
@@ -2469,6 +2511,10 @@ def generate_textblock_statements(zip_path, silver_rows, meta):
                 r["value"]
     statements = {}
     report = {}
+    for kind in list(blocks):
+        if _block_absent(blocks[kind][1]):
+            report[kind] = {"status": "absent"}
+            del blocks[kind]
     parsed = {}  # kind -> 中間結果（照合の相互参照用）
 
     def fact_at(element, start, end):
@@ -2512,7 +2558,7 @@ def generate_textblock_statements(zip_path, silver_rows, meta):
             rows = classify(rows)
             checks = {"stack": {}, "crosscheck": {}}
             for col in ("prior", "current"):
-                ch, _ = stack_verify(rows, col)
+                ch, _ = stack_verify(rows, col, trunc)
                 bad = [c for c in ch if c["within"] is False]
                 checks["stack"][col] = {
                     "total": len(ch), "exact": sum(1 for c in ch if c["exact"]),
@@ -2524,7 +2570,7 @@ def generate_textblock_statements(zip_path, silver_rows, meta):
                         + ", ".join(c["label"] for c in bad[:3]))
             if not any(r.get("main") for r in rows):
                 raise TextblockFailure("layout", "本表が特定できない")
-            ta = _first_row(rows, ("資産合計",))
+            ta = _first_row(rows, ("資産合計", "資産の部合計"))
             tle = None
             for r in rows:
                 if r.get("kind") in ("item", "total") and r.get("main") \
@@ -2575,7 +2621,7 @@ def generate_textblock_statements(zip_path, silver_rows, meta):
             # 純資産合計と資本合計が併記される様式では、非支配持分を
             # 含む純資産合計を優先する
             na_row = _first_row(rows, ("純資産合計",)) \
-                or _first_row(rows, ("資本合計",))
+                or _first_row(rows, ("資本合計", "資本の部合計"))
             eq_row = _first_row(rows, ("株主資本合計", "当社株主資本合計"))
             cash_row = _first_row(rows, ("現金及び現金同等物",
                                          "現金および現金同等物"))
@@ -2618,7 +2664,7 @@ def generate_textblock_statements(zip_path, silver_rows, meta):
             rows = classify(rows)
             checks = {"stack": {}, "crosscheck": {}}
             for col in ("prior", "current"):
-                ch, _ = stack_verify(rows, col)
+                ch, _ = stack_verify(rows, col, trunc)
                 # PL ではグループ方式（グループ見出しとの対応が構造的に
                 # 特定できる検算）だけを合否に使う
                 bad = [c for c in ch if c["within"] is False
@@ -2743,7 +2789,7 @@ def generate_textblock_statements(zip_path, silver_rows, meta):
             unit, col_dates, rows = parse_cf_table(el)
             rows = classify(rows)
             checks = {"identity": {}, "crosscheck": {}}
-            idc, missing = cf_identity_checks(rows)
+            idc, missing = cf_identity_checks(rows, trunc)
             if missing:
                 raise TextblockFailure(
                     "cf_identity", f"主要行が特定できない: {missing}")
@@ -2894,7 +2940,7 @@ def generate_textblock_statements(zip_path, silver_rows, meta):
             if se.get("lead_in") is not None:
                 lv = _se_verify_period(se["lead_in"]["parsed"],
                                        se["roles"][0],
-                                       se["lead_in"]["rows"])
+                                       se["lead_in"]["rows"], trunc)
                 checks["lead_in"] = lv["counts"]
                 if lv["failures"]:
                     raise TextblockFailure(
@@ -2902,7 +2948,7 @@ def generate_textblock_statements(zip_path, silver_rows, meta):
                         "期首調整区間の検算不一致: "
                         + ", ".join(lv["failures"][:4]))
             if se.get("transposed"):
-                tv = _se_verify_transposed(se)
+                tv = _se_verify_transposed(se, trunc)
                 checks["periods"] = tv["periods"]
                 checks["continuity"] = tv["continuity"]
                 if tv["failures"]:
@@ -2915,7 +2961,7 @@ def generate_textblock_statements(zip_path, silver_rows, meta):
                 roles = se["roles"][pi]
                 if not se.get("transposed"):
                     v = _se_verify_period(period["parsed"], roles,
-                                          period["rows"])
+                                          period["rows"], trunc)
                     checks["periods"].append(v["counts"])
                     if v["failures"]:
                         raise TextblockFailure(
