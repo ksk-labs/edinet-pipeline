@@ -29,26 +29,26 @@ pipeline.statements.campaign が担い、本モジュールは書類 zip と Sil
    期間の開始日の前日（前期末日）の instant で引く（終了日しか引かない
    フォールバックが期首残高に期末の値を入れる誤りの修正）。
 6. 注記（財務諸表の内訳注記）: jpcrp の注記ロールのうち本体表に対応する
-   5種（BS/PL/CF/SE/CI の「〜関係」ロール）と、IFRS の連結注記である
+   5種（BS/PL/CF/SE/CI の「〜関係」ロール）と、IFRS の注記である
    jpigp のトピック別注記ロール（rol_Notes{トピック}
-   ConsolidatedFinancialStatementsIFRS。有形固定資産・棚卸資産・のれん
-   及び無形資産は BS 側、販売費及び一般管理費・金融収益及び金融費用等は
-   PL 側へ、トピック→対応表の対応表で付ける）を pre_tree_notes.py で
-   抽出し、節単位に数値項目行の値を結合して、対応する表の notes に
-   付ける。jpcrp 側の節は TextBlock 見出し、jpigp 側は節見出しの
-   TextBlock が無くロール自体が節であり、節見出しはロールの見出し要素
-   （「注記事項－有形固定資産」等）を使う。対応表に無いトピックや
-   対象パターンに合わない jpigp 注記ロールは、無音で欠けさせず
-   NOTES_ROLE_UNSUPPORTED:<ロール名> の理由コードつき partial として
-   記録する。節の見出し（TextBlock 要素とその日本語ラベル）が有報自身の
-   示す注記の対象であり、親子関係はこの見出しで保持する（表示リンク
-   ベースからは、本体項目との機械的な親子関係はこれ以上は取れない）。
-   値の結合は本体表の期間・次元を使い、残高系は本体 CF と同じ instant
-   の引き方をする。数値項目行を持たない節（本文テキストだけの注記）は
-   構造化の対象外であり、注記の本文テキストそのものはテキスト層の範囲
-   として取り込まない。セグメント情報・会計方針等の注記ロールと、
-   有報の他セクション（株式・役員・従業員等）は財務諸表の内訳注記では
-   ないため対象外（jpigp のセグメント情報は下記7の経路で扱う）。
+   {Consolidated}FinancialStatementsIFRS）を pre_tree_notes.py で
+   抽出し、節単位に数値項目行の値を結合して、doc の notes に独立した
+   節として保持する。注記は本体表の中ではなく注記セクションにあるため
+   本体表へは付けず、トピックと本体表の対応付けも行わない（対応表の
+   列挙が欠けの原因だった）。表示は注記節として源泉通りの位置に出す。
+   jpcrp 側の節は TextBlock 見出し、jpigp 側は節見出しの TextBlock が
+   無くロール自体が節であり、節見出しはロールの見出し要素
+   （「注記事項－有形固定資産」等）を使う。対象パターンに合わない
+   jpigp 注記ロールは、無音で欠けさせず NOTES_ROLE_UNSUPPORTED:
+   <ロール名> の理由コードつき partial として記録する。値の結合期間は
+   書類の当期・前期（PL、無ければ CI の期間）を使い、単一計算書型
+   （PL が無く CI のみ）も同じ経路で入る。残高系は本体 CF と同じ
+   instant の引き方をする。数値項目行を持たない節（本文テキストだけの
+   注記）は構造化の対象外であり、注記の本文テキストそのものは
+   テキスト層の範囲として取り込まない。セグメント情報・会計方針等の
+   注記ロールと、有報の他セクション（株式・役員・従業員等）は
+   財務諸表の内訳注記ではないため対象外（jpigp のセグメント情報は
+   下記7の経路で扱う）。
 7. セグメント情報: jpcrp のセグメント情報注記ロール
    (rol_NotesSegmentInformationEtc{Consolidated}FinancialStatements-NN) と
    IFRS の jpigp のセグメント情報注記ロール
@@ -75,8 +75,12 @@ pipeline.statements.campaign が担い、本モジュールは書類 zip と Sil
    （DescriptionOfNatureAndAmountsOfDifferences...TextBlock）を
    決定的規則で解析し、指標ごとの調整内訳を取り込む。単位宣言が
    表の直前の段落や単位だけの別表に置かれる様式では、文書順に
-   直近の単位宣言を継承する。指標名と行ラベルの対応では
-   「営業利益又は営業損失」等の損益両建て表記を正規化する。検証は
+   直近の単位宣言を継承し、見出しセル内の括弧単位
+   （前連結会計年度（百万円）等）も読む。指標名の言い換えは列挙せず、
+   セグメント表の全非抽象行を候補に値のアンカー照合で一意特定する。
+   提出者が差異調整表自体を載せていない書類は、調整内訳を合成せず
+   「提出者未開示」（reconciliation_undisclosed）として partial と
+   区別して記録する。検証は
    報告セグメント計・連結計上額の表示値がタグ付け済みセグメント表の
    値と表示単位の範囲で一致すること（アンカー照合）と、
    セグメント計＋調整内訳の合計＝連結計上額の恒等式
@@ -136,10 +140,12 @@ from datetime import date, datetime, timedelta, timezone
 
 try:
     from . import textblock as textblock_parse
+    from .extractors.common import silver_element, silver_member
 except ImportError:  # スクリプトとして直接実行された場合
     import textblock as textblock_parse
+    from extractors.common import silver_element, silver_member
 
-GENERATOR_VERSION = "statements-generator-3"
+GENERATOR_VERSION = "statements-generator-4"
 HF_DATASET = "Yoshi-Dai/financial-lakehouse-v2"
 _PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 EXTRACTOR_DIR = os.path.join(_PACKAGE_DIR, "extractors")
@@ -209,41 +215,6 @@ def is_consolidated_role(uri):
     の部分一致では四半期連結を取りこぼすため、ロール名全体で見る。
     """
     return "Consolidated" in uri.rsplit("/", 1)[-1]
-
-
-def silver_element(ns, local):
-    if "/jppfs/" in ns:
-        return f"jppfs_cor:{local}"
-    if "/jpigp/" in ns:
-        return f"jpigp_cor:{local}"
-    if "/jpcrp/" in ns:
-        return f"jpcrp_cor:{local}"
-    if "/jpdei/" in ns:
-        return f"jpdei_cor:{local}"
-    # 提出者拡張名前空間: 企業分は Eコード、ファンド分は fund_code
-    # （Gコード）。Silver はどちらもコード接頭辞で格納する（実測）。
-    # 例: .../jpcrp030000/asr/E01031-000/...（企業）
-    #     .../jpsps090000/asr/001/G15054-000/...（ファンド）
-    #     .../jpsps060900/drs/001/G09416-000/...（様式により drs）
-    m = re.search(r"/(?:asr|drs)/(?:\d+/)?([EG]\d+-\d+)/", ns)
-    if m:
-        return f"{m.group(1)}:{local}"
-    return local
-
-
-def silver_member(ns, local):
-    """Silver の dimension 文字列に現れるメンバー表記に寄せる。
-
-    標準メンバーは jpcrp_cor:ReportableSegmentsMember の形、提出者拡張
-    メンバーは jpcrp030000-asr_E01031-000:ChinaReportableSegmentsMember
-    の形で Silver に入っている（実測。pre_tree_segments.py と同一規則）。
-    ファンド分の拡張メンバーは標本に無く未実測のため、同じ形
-    （<様式>-asr_<Gコード>:<メンバー>）へ一般化する。
-    """
-    m = re.search(r"/(jp[a-z]+\d*)/(asr|drs)/.*?/([EG]\d+-\d+)/", ns)
-    if m:
-        return f"{m.group(1)}-{m.group(2)}_{m.group(3)}:{local}"
-    return silver_element(ns, local)
 
 
 def is_scaffold(local):
@@ -439,8 +410,8 @@ def extract_se_tree(doc_id):
 def extract_notes_tree(doc_id):
     """注記ロールのツリー抽出（pre_tree_notes.py）。既存ファイルがあれば再利用する。
 
-    jpigp トピック別注記ロール対応前のキャッシュは notes_version が
-    3 未満のため、その場合は再抽出する（IFRS 書類で連結注記が無音で
+    対応表削除・個別 IFRS 対応前のキャッシュは notes_version が
+    4 未満のため、その場合は再抽出する（IFRS 書類で注記が無音で
     欠けるのを防ぐ。extract_segments_tree の segment_roles_all と
     同じ扱い）。
     """
@@ -450,7 +421,7 @@ def extract_notes_tree(doc_id):
             cached = _load_json(out)
         except Exception:
             cached = {}
-        if cached.get("notes_version", 0) >= 3 \
+        if cached.get("notes_version", 0) >= 4 \
                 and _tree_cache_ok(out, doc_id):
             return out
     zip_path = os.path.join(BASE, "zips", f"{doc_id}.zip")
@@ -583,6 +554,10 @@ def parse_segment_reconciliation_table(raw, inherited_unit=None):
             m = re.search(r"単位\s*[:：]\s*([^\s）)]+)", c)
             if m and m.group(1) in textblock_parse.UNITS:
                 units.add(textblock_parse.UNITS[m.group(1)])
+            # 見出しセル内の括弧表記（前連結会計年度（百万円）等）も単位。
+            m = re.search(r"[（(](千円|百万円|億円|十億円|円)[）)]", c)
+            if m:
+                units.add(textblock_parse.UNITS[m.group(1)])
     if len(units) > 1:
         return None
     unit = units.pop() if units else inherited_unit
@@ -632,38 +607,6 @@ def parse_segment_reconciliation_table(raw, inherited_unit=None):
     return {"metric_label": raw[header_idx][0], "unit_yen": unit,
             "segment_total": data[0][1], "consolidated": data[-1][1],
             "items": items}
-
-
-def seg_recon_metric_candidates(metric_label, rows):
-    """差異調整表の指標名に対応しうるセグメント表の行を返す。
-
-    ラベルの対応は一般規則（指標名そのもの・「合計」「総額」付き・
-    既知の言い換え）で候補を出し、最終的な特定は値のアンカー照合で
-    一意に決める（候補が複数残れば取り込まない）。
-    """
-    def norm_label(s):
-        # 「営業利益又は営業損失（△）」等の損益両建て表記を正規化する
-        lk = re.sub(r"[（(]△[）)]$", "", textblock_parse.label_key(s))
-        return re.sub(r"又は(営業)?(利益|損失)$", "", lk)
-
-    base = norm_label(metric_label)
-    aliases = {base, base + "合計", base + "総額"}
-    aliases |= {
-        "売上高": {"営業収益", "営業収益合計", "売上収益", "売上収益合計"},
-        "営業収益": {"売上高", "売上高合計"},
-        "売上収益": {"売上高", "売上高合計"},
-        "営業利益": {"セグメント利益"},
-        "利益": {"セグメント利益", "営業利益"},
-        "資産": {"セグメント資産", "資産合計"},
-        "負債": {"セグメント負債", "負債合計"},
-    }.get(base, set())
-    out = []
-    for r in rows:
-        if r["abstract"] or not r["element"]:
-            continue
-        if norm_label(r["label_ja"]) in aliases:
-            out.append(r)
-    return out
 
 
 def expected_kind_from_uri(uri):
@@ -830,6 +773,16 @@ def build_statements(tree, sidx, instance=None):
 
 def build(doc_id, catalog, silver_rows):
     meta = catalog[doc_id]
+    # 二通貨タグ付け（USD/JPY 等）では JPY を正とする。同一キーに JPY の
+    # 事実がある場合、そのキーの他通貨の事実は結合対象から外す
+    # （通貨違いを値の競合として全表空にしない）。
+    def _key(r):
+        return (r["element"], r["context_start"], r["context_end"],
+                r["dimension"])
+    jpy_keys = {_key(r) for r in silver_rows if r.get("unit") == "JPY"}
+    if jpy_keys:
+        silver_rows = [r for r in silver_rows
+                       if r.get("unit") == "JPY" or _key(r) not in jpy_keys]
     tree = _load_json(extract_tree(doc_id))
     problems = []  # 部分生成の理由コード
     # 複数インスタンス書類（ファミリーファンド等）: 実測では主
@@ -999,14 +952,23 @@ def build(doc_id, catalog, silver_rows):
             "_filled": filled,
         })
     # --- 注記（財務諸表の内訳注記） ---
-    # 注記ロールのツリーを節（TextBlock 見出し）単位に分け、数値項目行に
-    # 対応する本体表の期間・次元で値を結合して、その表の notes に付ける。
-    # 本体表が無い (kind, basis) の注記は、期間が決められないため値を
-    # 結合せず、構造だけを notes_unattached に残して理由コードを付ける。
+    # 注記は本体表の中ではなく注記セクションにあるため、本体表へ付けず
+    # 節単位で独立に保持する（表示位置が源泉通りになる）。値の結合期間は
+    # 書類の当期・前期（PL、無ければ CI の期間）を使う。単一計算書型
+    # （PL が無く CI のみ）も同じ経路で入る。
     notes_data = _load_json(extract_notes_tree(doc_id))
     stmt_by_key = {(s["kind"], s["basis"]): s for s in statements}
+    notes = []
     notes_filled = {}
-    unattached_notes = []
+
+    def book_periods(basis):
+        """書類の当期・前期（duration）。PL→CI→BS の順に取る。"""
+        for kind in ("PL", "CI", "BS"):
+            st = stmt_by_key.get((kind, basis))
+            if st and st["periods"]:
+                return st["periods"]
+        return []
+
     # 期待表判定: jpigp の注記ロールがあるのに対象パターンに合わず
     # 抽出できていない場合は、無音で欠けさせず理由コードつき partial
     # にする（セグメント情報はセグメント経路の担当のため除く）。
@@ -1018,21 +980,9 @@ def build(doc_id, catalog, silver_rows):
                 problems.append(code)
     for uri, tdata in sorted(notes_data["trees"].items()):
         kind, basis = tdata["kind"], tdata["basis"]
-        if kind is None:
-            # トピック→対応表の対応表に無い jpigp 注記ロール。
-            # 対応する表が決められないため値を結合せず、理由コード
-            # つき partial として記録する（無音で欠けさせない）。
-            code = f"NOTES_ROLE_UNSUPPORTED:{uri.rsplit('/', 1)[-1]}"
-            if code not in problems:
-                problems.append(code)
-            continue
-        target = stmt_by_key.get((kind, basis))
         rows_raw = tdata["rows"]
-        items_idx = None
-        for i, r in enumerate(rows_raw):
-            if r["local"].endswith("LineItems"):
-                items_idx = i
-                break
+        items_idx = next((i for i, r in enumerate(rows_raw)
+                          if r["local"].endswith("LineItems")), None)
         if items_idx is None:
             continue
         items_depth = rows_raw[items_idx]["depth"]
@@ -1043,7 +993,8 @@ def build(doc_id, catalog, silver_rows):
                 break
             if r["local"].endswith("TextBlock"):
                 cur = {"section_element": silver_element(r["ns"], r["local"]),
-                       "section_label_ja": r["label_ja"], "role": uri, "_rows": []}
+                       "section_label_ja": r["label_ja"], "role": uri,
+                       "_rows": []}
                 sections.append(cur)
                 continue
             if is_scaffold(r["local"]):
@@ -1062,43 +1013,30 @@ def build(doc_id, catalog, silver_rows):
                     if any(not r["abstract"] for r in sec["_rows"])]
         if not sections:
             continue
-        if target is None:
-            for sec in sections:
-                sec["rows"] = [{
-                    "depth": r["depth"], "label_ja": r["label_ja"],
-                    "element": None if r["abstract"] else silver_element(r["ns"], r["local"]),
-                    "abstract": bool(r["abstract"]),
-                    "scaffold": is_scaffold(r["local"]),
-                } for r in sec.pop("_rows")]
-            unattached_notes.append({"kind": kind, "basis": basis, "role": uri,
-                                     "sections": sections})
-            code = f"NOTES_WITHOUT_STATEMENT:{kind}/{basis}"
-            if code not in problems:
-                problems.append(code)
-            continue
-        family = role_family(target["role"])
-        dim = "" if basis == "consolidated" else NONCONS_BY_FAMILY[family]
-        # 本体表の期間から注記の結合キーを作る（期間ごとに候補キーの列）。
-        # 残高系（instant の事実）は本体 CF と同じ引き方: 期首残高は
-        # 開始日前日、期末等の残高は終了日を候補に含める。
+        dim = "" if basis == "consolidated" else \
+            NONCONS_BY_FAMILY[role_family(uri)]
+        periods = book_periods(basis)
+        # 結合キーの候補列。残高系（instant の事実）は本体 CF と同じ
+        # 引き方: 期首残高は開始日前日、期末等の残高は終了日を含める。
         period_cands = []
-        for p in target["periods"]:
-            if p["type"] == "instant":
-                period_cands.append([(p["end"], p["end"])])
+        for per in periods:
+            if per["type"] == "instant":
+                period_cands.append([(per["end"], per["end"])])
             else:
-                s, en = p["start"], p["end"]
-                opening = (date.fromisoformat(s) - timedelta(days=1)).isoformat()
+                s, en = per["start"], per["end"]
+                opening = (date.fromisoformat(s)
+                           - timedelta(days=1)).isoformat()
                 period_cands.append([(s, en), (en, en), (opening, opening)])
-        filled_key = f"{kind}/{basis}"
+        filled_key = f"{kind or tdata.get('topic')}/{basis}"
         for sec in sections:
             rows = []
             for r in sec.pop("_rows"):
-                el = None if r["abstract"] else silver_element(r["ns"], r["local"])
+                el = None if r["abstract"] else \
+                    silver_element(r["ns"], r["local"])
                 values = []
                 for cands in period_cands:
-                    if el and "期首残高" in (r["label_ja"] or "") and len(cands) == 3:
-                        # 期首残高は開始日前日の instant を最優先する
-                        # （本体 CF の期首残高と同じ引き方）。
+                    if el and "期首残高" in (r["label_ja"] or "") \
+                            and len(cands) == 3:
                         cands = [cands[2], cands[1], cands[0]]
                     v = None
                     if el:
@@ -1108,16 +1046,18 @@ def build(doc_id, catalog, silver_rows):
                                 break
                     values.append(v)
                     if v is not None:
-                        notes_filled[filled_key] = notes_filled.get(filled_key, 0) + 1
+                        notes_filled[filled_key] = \
+                            notes_filled.get(filled_key, 0) + 1
                 rows.append({
                     "depth": r["depth"], "label_ja": r["label_ja"],
                     "element": el, "abstract": bool(r["abstract"]),
                     "scaffold": is_scaffold(r["local"]), "values": values,
                 })
             sec["rows"] = rows
-        target.setdefault("notes", []).extend(sections)
-    for s in statements:
-        s.setdefault("notes", [])
+        notes.append({"kind": kind, "topic": tdata.get("topic"),
+                      "basis": basis, "role": uri,
+                      "definition": tdata.get("definition"),
+                      "periods": periods, "sections": sections})
     # --- セグメント情報 ---
     # セグメント注記ロールのうち OperatingSegmentsAxis を持つ表を、
     # 軸メンバー階層＝列、LineItems の指標行＝行として取り込む。
@@ -1182,17 +1122,12 @@ def build(doc_id, catalog, silver_rows):
                       for r in line_items if not r["abstract"]]
         if not columns or not metric_els:
             continue
-        # 期間の決定: 指標要素のセグメント次元つき事実が存在する
-        # duration 期間の直近2期（資産等の instant 指標は期間末で引く）。
-        member_set = {c["member"] for c in columns if c["member"]}
-        period_keys = set()
-        for (e, s, en, mset) in sidx_norm:
-            if e in metric_els and s != en and (mset - NONCONS_ALL) \
-                    and (mset - NONCONS_ALL) <= member_set:
-                period_keys.add((s, en))
-        keys = sorted(period_keys, key=lambda p: (p[1], p[0]), reverse=True)[:2]
+        # 期間は本体表の当期・前期を使う。事実からの期間推定は、のれん
+        # 残高（instant）のみ・償却額が調整額列のみ等の形で期間が決まらず
+        # 表ごと落とす欠けを作っていたため行わない。
+        keys = [(per["start"], per["end"]) for per in book_periods(basis)
+                if per["type"] == "duration"]
         if not keys:
-            # 数値行はあるのにセグメント事実が無い表は、無音で落とさず記録する
             code = f"SEGMENT_EMPTY:{section}/{basis}"
             if code not in problems:
                 problems.append(code)
@@ -1235,11 +1170,8 @@ def build(doc_id, catalog, silver_rows):
                 "element": el, "abstract": bool(r["abstract"]),
                 "scaffold": is_scaffold(r["local"]), "values": values,
             })
-        if filled == 0:
-            code = f"SEGMENT_EMPTY:{section}/{basis}"
-            if code not in problems:
-                problems.append(code)
-            continue
+        # filled 0 の表は源泉に数値が無い表（のれん残高ゼロ等）であり
+        # 生成の欠けではない。表は残し、filled は台帳に記録する。
         segment_tables.append({
             "kind": "SEGMENT", "basis": basis, "role": uri, "section": section,
             "definition": tdata.get("definition"),
@@ -1378,8 +1310,10 @@ def build(doc_id, catalog, silver_rows):
         if os.path.exists(zip_path):
             found, raw_tables = load_segment_reconciliation(zip_path)
         if not found:
-            problems.append(
-                f"SEGMENT_RECONCILIATION_NOT_FOUND:{tbl['basis']}")
+            # 提出者が差異調整表を載せていない。調整内訳は合成できない
+            # ため数値は出さず、生成の欠け（partial）とは区別して
+            # 「提出者未開示」として記録する。
+            tbl["reconciliation_undisclosed"] = True
             continue
         parsed = [p for p in (parse_segment_reconciliation_table(raw, unit)
                               for raw, unit in raw_tables) if p]
@@ -1388,11 +1322,12 @@ def build(doc_id, catalog, silver_rows):
                 f"SEGMENT_RECONCILIATION_LAYOUT_UNSUPPORTED:{tbl['basis']}")
             continue
         metrics_out = []
-        attempted_elements = set()
+        verify_failed = False
         for p in parsed:
-            cands = seg_recon_metric_candidates(p["metric_label"],
-                                                tbl["rows"])
-            attempted_elements |= {r["element"] for r in cands}
+            # 指標名の言い換えは列挙せず、全非抽象行を候補にして
+            # 値のアンカー照合だけで一意特定する。
+            cands = [r for r in tbl["rows"]
+                     if not r["abstract"] and r["element"]]
             # 値のアンカー照合で対象行と基準列（合計／報告セグメント計）を
             # 一意に特定する。両方に一致する場合は合計列を優先する。
             matches = []
@@ -1424,6 +1359,7 @@ def build(doc_id, catalog, silver_rows):
                         matches.append((r, base_local))
                         break
             if len(matches) != 1:
+                verify_failed = True
                 problems.append(
                     f"SEGMENT_RECONCILIATION_VERIFY_FAILED:"
                     f"{tbl['basis']}:{p['metric_label']}:anchor")
@@ -1447,6 +1383,7 @@ def build(doc_id, catalog, silver_rows):
                 if st == "failed":
                     all_ok = False
             if not all_ok:
+                verify_failed = True
                 problems.append(
                     f"SEGMENT_RECONCILIATION_VERIFY_FAILED:"
                     f"{tbl['basis']}:{p['metric_label']}:identity")
@@ -1503,12 +1440,15 @@ def build(doc_id, catalog, silver_rows):
                 "element": f"jpcrp_cor:{SEG_RECON_LOCAL}",
                 "metrics": metrics_out,
             }
-        resolved = {m["element"] for m in metrics_out}
-        for el in sorted({c["element"] for c in failed_checks}
-                         - resolved - attempted_elements):
-            problems.append(
-                f"SEGMENT_RECONCILIATION_MISSING_METRIC:"
-                f"{tbl['basis']}:{el}")
+        # 差異調整表自体に指標の表が無く未解消の恒等式不一致が残る場合。
+        # 表はあるが検証を通らなかった分は VERIFY_FAILED で記録済み。
+        if not verify_failed:
+            resolved = {m["element"] for m in metrics_out}
+            for el in sorted({c["element"] for c in failed_checks}
+                             - resolved):
+                problems.append(
+                    f"SEGMENT_RECONCILIATION_MISSING_METRIC:"
+                    f"{tbl['basis']}:{el}")
     segment_verification = {
         "checks": len(seg_checks),
         "exact": sum(1 for c in seg_checks if c["status"] == "exact"),
@@ -1532,8 +1472,15 @@ def build(doc_id, catalog, silver_rows):
         code = f"MISSING_STATEMENT:{k}/{b}"
         if code not in problems:
             problems.append(code)
-    # 生成はされたが値が1件も結合できなかった表は、名前空間の不一致等の
-    # 兆候なので partial として残す。
+    # 同じ kind/basis で値のある表がある場合の空表は、値の無い側の
+    # ロール（IFRS 個別と日本基準個別の両方が DTS にある形等）の
+    # 重複であり、落とす。残る空表は名前空間の不一致等の兆候なので
+    # partial として残す。
+    filled_keys = {(s["kind"], s["basis"]) for s in statements
+                   if s["_filled"] > 0}
+    statements = [s for s in statements
+                  if s["_filled"] > 0
+                  or (s["kind"], s["basis"]) not in filled_keys]
     for s in statements:
         if s["_filled"] == 0:
             code = f"EMPTY_STATEMENT:{s['kind']}/{s['basis']}"
@@ -1629,7 +1576,7 @@ def build(doc_id, catalog, silver_rows):
         "generation_status": status,
         "generation_reasons": problems,
         "statements": statements,
-        "notes_unattached": unattached_notes,
+        "notes": notes,
         "segments": segment_tables,
         "single_segment": single_segment and not segment_tables,
         "segment_verification": segment_verification,
