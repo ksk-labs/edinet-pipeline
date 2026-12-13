@@ -752,6 +752,16 @@ def _generate_one(task):
                 f"{s['kind']}/{s['basis']}"
                 + ("(textblock)" if s.get("source") == "textblock" else "")
                 for s in doc.get("statements", [])),
+            # 提出者未開示は書類JSONのセグメント表にだけ記録されて
+            # いたため、台帳集計では常に0件に見えていた。台帳へも
+            # 記録し、集計で確定できるようにする。
+            reconciliation_undisclosed=any(
+                s.get("reconciliation_undisclosed")
+                for s in doc.get("segments", [])),
+            reconciliation_undisclosed_metrics=sorted({
+                el for s in doc.get("segments", [])
+                for el in s.get("reconciliation_undisclosed_metrics")
+                or []}),
             filled=stats,
             bytes=len(payload),
             sha256=hashlib.sha256(payload).hexdigest(),
@@ -923,6 +933,15 @@ def _run_summary(month, stage, target, pending, entries, started,
         "target_documents": len(target),
         "pending_at_start": len(pending),
         "status_counts": dict(sorted(status_counts.items())),
+        "reconciliation_undisclosed_documents": sum(
+            1 for d in target_ids
+            if latest.get(d, {}).get("reconciliation_undisclosed")
+            or latest.get(d, {}).get(
+                "reconciliation_undisclosed_metrics")),
+        "reconciliation_undisclosed_metrics": sum(
+            len(latest.get(d, {}).get(
+                "reconciliation_undisclosed_metrics") or [])
+            for d in target_ids),
         "unprocessed": len(target_ids - set(latest)),
         "reason_counts": dict(sorted(reason_counts.items())),
         # Silver 入力の版を記録し、再開をまたいだ入力変化を検出できる
