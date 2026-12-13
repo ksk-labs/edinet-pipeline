@@ -10,12 +10,10 @@
       セグメント情報・会計方針等の注記ロールは対象外（生成器の範囲外）。
   (2) jpigp のトピック別注記ロール
       rol_Notes{トピック}ConsolidatedFinancialStatementsIFRS
-      （IFRS の連結注記。節見出しの TextBlock は無く、ロール自体が節。
-      トピック→対応表（BS/PL）は下の JPIGP_TOPIC_KIND の対応表で決める。
-      セグメント情報のトピックはセグメント経路の担当のため除く。
-      対応表に無いトピックは kind=None で抽出し、生成器が
-      NOTES_ROLE_UNSUPPORTED の理由コードつき partial として記録する
-      （無音で欠けさせない）。
+      （IFRS の注記。節見出しの TextBlock は無く、ロール自体が節。
+      注記は本体表へ付けず独立した節として保持するため、トピックと
+      本体表の対応付けは行わない。セグメント情報のトピックは
+      セグメント経路の担当のため除く。
 - あわせて、全リンクロールについて非抽象要素の一覧 (element_roles) と、
   jpigp の注記ロール全件の一覧 (notes_roles_all) を出力する。後者は
   生成器の期待表判定（対象パターンに合わない jpigp 注記ロールの検出）に
@@ -36,9 +34,9 @@ from arelle import Cntlr, XbrlConst
 from arelle.ModelFormulaObject import FormulaOptions
 
 try:
-    from .common import safe_extract_zip
+    from .common import main_instance_path, safe_extract_zip, silver_element
 except ImportError:  # スクリプトとして直接実行された場合
-    from common import safe_extract_zip
+    from common import main_instance_path, safe_extract_zip, silver_element
 
 NOTE_ROLE_RE = re.compile(
     r"/role/jpcrp/rol_Notes(Consolidated)?"
@@ -47,71 +45,19 @@ NOTE_ROLE_RE = re.compile(
 KIND_OF = {"BalanceSheet": "BS", "StatementOfIncome": "PL",
            "StatementOfCashFlows": "CF", "StatementOfChangesInEquity": "SE",
            "StatementOfComprehensiveIncome": "CI"}
-# jpigp のトピック別注記ロール。IFRS の連結注記は jpcrp の「〜関係」
-# ロールには無く、トピック単位のロールに分かれる（2026-12-12 実測、
-# 2026-12-12 実測記録）。トピックと対応表は
-# 1対1ではないため、対応表で BS 側／PL 側を決める。
+# jpigp のトピック別注記ロール。IFRS の注記は jpcrp の「〜関係」
+# ロールには無く、トピック単位のロールに分かれる（2026-12-12 実測）。
+# 連結は ...ConsolidatedFinancialStatementsIFRS、個別は Consolidated
+# なしの形。トピックの列挙はせず、形に合う全ロールを抽出する。
 JPIGP_NOTE_ROLE_RE = re.compile(
-    r"/role/jpigp/rol_Notes(.+)ConsolidatedFinancialStatementsIFRS$")
-JPIGP_TOPIC_KIND = {
-    # 財政状態計算書（BS）側
-    "Inventories": "BS",
-    "PropertyPlantAndEquipment": "BS",
-    "GoodwillAndIntangibleAssets": "BS",
-    # 損益計算書（PL）側
-    "SellingGeneralAndAdministrativeExpenses": "PL",
-    "CostOfSalesAndSellingGeneralAndAdministrativeExpenses": "PL",
-    "FinanceIncomeAndFinanceCosts": "PL",
-    "OtherIncome": "PL",
-    "OtherExpenses": "PL",
-    "OtherIncomeAndOtherExpenses": "PL",
-}
-
-
-def silver_element(ns, local):
-    if "/jppfs/" in ns:
-        return f"jppfs_cor:{local}"
-    if "/jpigp/" in ns:
-        return f"jpigp_cor:{local}"
-    if "/jpcrp/" in ns:
-        return f"jpcrp_cor:{local}"
-    if "/jpdei/" in ns:
-        return f"jpdei_cor:{local}"
-    m = re.search(r"/(?:asr|drs)/(?:\d+/)?([EG]\d+-\d+)/", ns)
-    if m:
-        return f"{m.group(1)}:{local}"
-    return local
-
-
-
-def main_instance_path(td):
-    """manifest_PublicDoc.xml の先頭インスタンス（主セット）のパスを返す。
-
-    複数インスタンス書類（ファミリーファンド等で主セット以外の諸表
-    セットを含む書類）では、追加セットではなく主セットの諸表を読む。
-    manifest が無い・読めない場合は None（従来の選択に落とす）。
-    """
-    for root, _dirs, files in os.walk(td):
-        if "manifest_PublicDoc.xml" in files:
-            try:
-                x = open(os.path.join(root, "manifest_PublicDoc.xml"),
-                         encoding="utf-8").read()
-            except Exception:
-                return None
-            m = re.search(r'<instance[^>]*preferredFilename="([^"]+\.xbrl)"', x)
-            if m:
-                p = os.path.join(root, m.group(1))
-                if os.path.exists(p):
-                    return p
-            return None
-    return None
+    r"/role/jpigp/rol_Notes(.+?)(Consolidated)?FinancialStatementsIFRS$")
 
 
 def main():
     zip_path, webcache_dir, out_json = sys.argv[1:4]
     t0 = time.perf_counter()
     result = {"zip": zip_path, "trees": {}, "element_roles": {},
-              "notes_roles_all": [], "notes_version": 3}
+              "notes_roles_all": [], "notes_version": 4}
 
     cntlr = Cntlr.Cntlr(logFileName="logToBuffer")
     cntlr.webCache.cacheDir = webcache_dir
@@ -205,10 +151,10 @@ def main():
                      if r["depth"] == 0 and r["local"].endswith("Heading")),
                     None)
                 result["trees"][uri] = {
-                    # 対応表に無いトピックは kind=None。生成器が
-                    # NOTES_ROLE_UNSUPPORTED として記録する。
-                    "kind": JPIGP_TOPIC_KIND.get(topic),
-                    "basis": "consolidated", "topic": topic,
+                    "kind": None,
+                    "basis": ("consolidated" if m.group(2)
+                              else "non_consolidated"),
+                    "topic": topic,
                     "heading_element": (
                         silver_element(heading["ns"], heading["local"])
                         if heading else None),

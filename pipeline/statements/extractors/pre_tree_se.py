@@ -17,33 +17,10 @@ from arelle import Cntlr, XbrlConst
 from arelle.ModelFormulaObject import FormulaOptions
 
 try:
-    from .common import safe_extract_zip
+    from .common import main_instance_path, safe_extract_zip
 except ImportError:  # スクリプトとして直接実行された場合
-    from common import safe_extract_zip
+    from common import main_instance_path, safe_extract_zip
 
-
-
-def main_instance_path(td):
-    """manifest_PublicDoc.xml の先頭インスタンス（主セット）のパスを返す。
-
-    複数インスタンス書類（ファミリーファンド等で主セット以外の諸表
-    セットを含む書類）では、追加セットではなく主セットの諸表を読む。
-    manifest が無い・読めない場合は None（従来の選択に落とす）。
-    """
-    for root, _dirs, files in os.walk(td):
-        if "manifest_PublicDoc.xml" in files:
-            try:
-                x = open(os.path.join(root, "manifest_PublicDoc.xml"),
-                         encoding="utf-8").read()
-            except Exception:
-                return None
-            m = re.search(r'<instance[^>]*preferredFilename="([^"]+\.xbrl)"', x)
-            if m:
-                p = os.path.join(root, m.group(1))
-                if os.path.exists(p):
-                    return p
-            return None
-    return None
 
 
 def main():

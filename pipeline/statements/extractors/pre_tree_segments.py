@@ -37,42 +37,16 @@ from arelle import Cntlr, XbrlConst
 from arelle.ModelFormulaObject import FormulaOptions
 
 try:
-    from .common import safe_extract_zip
+    from .common import (main_instance_path, safe_extract_zip,
+                     silver_element, silver_member)
 except ImportError:  # スクリプトとして直接実行された場合
-    from common import safe_extract_zip
+    from common import (main_instance_path, safe_extract_zip,
+                     silver_element, silver_member)
 
 SEG_ROLE_RE = re.compile(
     r"/role/(?:jpcrp/rol_NotesSegmentInformationEtc"
     r"|jpigp/rol_NotesSegmentInformation)"
     r"(Consolidated)?FinancialStatements(?:IFRS)?-(\d+)$")
-
-
-def silver_element(ns, local):
-    if "/jppfs/" in ns:
-        return f"jppfs_cor:{local}"
-    if "/jpigp/" in ns:
-        return f"jpigp_cor:{local}"
-    if "/jpcrp/" in ns:
-        return f"jpcrp_cor:{local}"
-    if "/jpdei/" in ns:
-        return f"jpdei_cor:{local}"
-    m = re.search(r"/(?:asr|drs)/(?:\d+/)?([EG]\d+-\d+)/", ns)
-    if m:
-        return f"{m.group(1)}:{local}"
-    return local
-
-
-def silver_member(ns, local):
-    """Silver の dimension 文字列に現れるメンバー表記に寄せる。
-
-    標準メンバーは jpcrp_cor:ReportableSegmentsMember の形、提出者拡張
-    メンバーは jpcrp030000-asr_E01031-000:ChinaReportableSegmentsMember
-    の形で Silver に入っている（実測）。
-    """
-    m = re.search(r"/(jp[a-z]+\d*)/(asr|drs)/.*?/([EG]\d+-\d+)/", ns)
-    if m:
-        return f"{m.group(1)}-{m.group(2)}_{m.group(3)}:{local}"
-    return silver_element(ns, local)
 
 
 def datestr(v):
@@ -85,29 +59,6 @@ def datestr(v):
             pass
     return v.isoformat() if hasattr(v, "isoformat") else str(v)
 
-
-
-def main_instance_path(td):
-    """manifest_PublicDoc.xml の先頭インスタンス（主セット）のパスを返す。
-
-    複数インスタンス書類（ファミリーファンド等で主セット以外の諸表
-    セットを含む書類）では、追加セットではなく主セットの諸表を読む。
-    manifest が無い・読めない場合は None（従来の選択に落とす）。
-    """
-    for root, _dirs, files in os.walk(td):
-        if "manifest_PublicDoc.xml" in files:
-            try:
-                x = open(os.path.join(root, "manifest_PublicDoc.xml"),
-                         encoding="utf-8").read()
-            except Exception:
-                return None
-            m = re.search(r'<instance[^>]*preferredFilename="([^"]+\.xbrl)"', x)
-            if m:
-                p = os.path.join(root, m.group(1))
-                if os.path.exists(p):
-                    return p
-            return None
-    return None
 
 
 def main():

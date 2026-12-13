@@ -611,3 +611,68 @@ JS 14件合格。
 - 日次パイプライン分の28件/時は見積もりであり、実測ではない。
   確認方法は、生成キャンペーン実行中の時間帯の v2 コミット
   件数を数え、予算の配分を見直すこと。
+
+## 10. 部分生成670件の根本原因修正（2026-12-13）
+
+段階1の partial 670件の根本原因報告書
+（files/2026-12-13-p3-partial-root-cause.md）に基づく修正。
+生成器版を statements-generator-4 へ上げた。方針は追加より
+削除・単純化で、列挙・推定を消すことが修正になっている。
+pipeline/statements/ の行数は 7,367行から 7,214行へ
+153行減った。
+
+### 10.1 実施内容
+
+1. SEGMENT_EMPTY: セグメント表の期間推定（事実の走査と部分集合
+   判定）を削除し、本体表（PL、無ければ CI）の当期・前期を使う。
+   filled 0 の表は源泉に数値が無い表として表を残し、partial には
+   しない（filled は台帳に記録）。
+2. NOTES_ROLE_UNSUPPORTED / NOTES_WITHOUT_STATEMENT: トピック→
+   本体表の対応表 JPIGP_TOPIC_KIND を削除し、注記を doc の notes に
+   独立した節として保持する（本体表の notes と notes_unattached は
+   廃止）。値の結合期間は書類の当期・前期で、単一計算書型
+   （PL なし・CI のみ）も同じ経路。jpigp 個別注記ロール
+   （Consolidated なし）も抽出対象に含めた（notes_version 4）。
+   表示は注記節として源泉通りの位置に出せる形。
+3. 差異調整 VERIFY_FAILED / MISSING_METRIC: 指標名エイリアス表
+   seg_recon_metric_candidates を削除し、全非抽象行を候補に値の
+   アンカー照合で一意特定する。MISSING_METRIC は、差異調整表自体に
+   指標の表が無く未解消の恒等式不一致が残る場合に限る
+   （表があり検証を通らなかった分は VERIFY_FAILED で記録済み）。
+4. 差異調整 LAYOUT_UNSUPPORTED: 見出しセル内の括弧単位
+   （前連結会計年度（百万円）等）も単位として読む。
+5. SILVER_VALUE_CONFLICT: 二通貨タグ付けでは同一キーに JPY の
+   事実がある場合、他通貨の事実を結合対象から外す。
+6. SEGMENT_RECONCILIATION_NOT_FOUND: 提出者が差異調整表を
+   載せていない型は partial ではなく reconciliation_undisclosed
+   （提出者未開示）として区別して記録する。数値は合成しない。
+7. EMPTY_STATEMENT: 同じ kind/basis で値のある表がある場合の
+   空表（IFRS 個別と日本基準個別の両ロールがある形等）は落とす。
+8. 冗長コード: silver_element / silver_member /
+   main_instance_path の重複定義（抽出器4ファイルと生成器）を
+   extractors/common.py へ一本化した。NOTES_ROLE_UNSUPPORTED の
+   二経路記録は対応表削除で一経路になった。
+
+残件のうち、ツリー抽出空1件（S100D23T）・テキストブロック
+旧様式4件・中間様式混在1件は、様式の実測を伴う個別調査が
+必要なため本修正の範囲外（検証を通らない数値は出さない現行
+方針どおり、理由コードつき partial のまま）。
+
+### 10.2 検証
+
+- テストを追加した（GeneratorFixTest 3件: 注記の独立保持・
+  セグメント期間の本体流用・JPY 優先、見出しセル単位の読み取り、
+  指標名「利益」が値のアンカー照合で経常利益行に特定できること）。
+- 全スイートは Python 436件合格（433件＋追加3件）、
+  JS 14件合格。
+
+### 10.3 再生成で確認する見込み
+
+報告書の見込み（理由コードの重なりから計算した上限）では
+4施策で 660/670件が ok 化する。内訳は SEGMENT_EMPTY 303件、
+注記199件、差異調整の名前対応 最大98件、単位読み取り42件。
+JPY 優先2件と空表2件が加わり、NOT_FOUND 9件は提出者未開示へ
+分類が変わる。実測は再生成台帳の理由コード集計で確定する。
+確認点は、filled 0 のセグメント表の件数（源泉に数値が無い
+表の数）、LAYOUT_UNSUPPORTED の残数、MISSING_METRIC のうち
+表自体の不在だった件数である。

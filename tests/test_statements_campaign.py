@@ -154,7 +154,7 @@ class GeneratorTest(unittest.TestCase):
             "notes-tree-D1.json": {
                 "instance": "main.xbrl", "trees": {},
                 "element_roles": {}, "notes_roles_all": [],
-                "notes_version": 3,
+                "notes_version": 4,
             },
             "segments-tree-D1.json": {
                 "instance": "main.xbrl", "trees": {},
@@ -195,6 +195,198 @@ class GeneratorTest(unittest.TestCase):
         with zipfile.ZipFile(zip_path) as zf:
             with self.assertRaises(ValueError):
                 safe_extract_zip(zf, os.path.join(self.tmp, "out"))
+
+
+class GeneratorFixTest(unittest.TestCase):
+    """部分生成670件の根本原因修正（生成器版4）の回帰テスト。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.workspace = os.path.join(self.tmp, "doc-work")
+        generator.configure(self.workspace, pdf_index={})
+        zip_path = os.path.join(self.workspace, "zips", "D1.zip")
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
+
+    def _row(self, local, ns, label, depth=1, abstract=False):
+        return {"depth": depth, "local": local, "ns": ns,
+                "label_ja": label, "abstract": abstract}
+
+    def _build(self, trees, notes_trees, segment_trees, silver):
+        caches = {
+            "tree-D1.json": {"instance": "main.xbrl", "linkroles": [],
+                             "trees": trees, "facts": [], "textblocks": []},
+            "se-tree-D1.json": {"instance": "main.xbrl", "trees": {},
+                                "se_roles_all": [], "se_version": 2},
+            "notes-tree-D1.json": {
+                "instance": "main.xbrl", "trees": notes_trees,
+                "element_roles": {}, "notes_roles_all": list(notes_trees),
+                "notes_version": 4},
+            "segments-tree-D1.json": {
+                "instance": "main.xbrl", "trees": segment_trees,
+                "segment_facts": [], "members": {},
+                "segment_roles_all": list(segment_trees),
+                "segments_version": 3},
+        }
+        for name, value in caches.items():
+            with open(os.path.join(self.workspace, "work", name), "w",
+                      encoding="utf-8") as fh:
+                json.dump(value, fh)
+        return generator.build(
+            "D1",
+            {"D1": {"docID": "D1", "edinetCode": "E00001",
+                    "secCode": "12340", "filerName": "提出者株式会社",
+                    "docTypeCode": "120", "periodStart": "2025-04-01",
+                    "periodEnd": "2026-03-31",
+                    "submitDateTime": "2026-11-16 09:00"}},
+            silver)
+
+    def _fact(self, element, start, end, value, dimension="", unit="JPY"):
+        return {"element": element, "context_start": start,
+                "context_end": end, "dimension": dimension,
+                "value": value, "unit": unit}
+
+    def test_notes_independent_segment_periods_and_jpy_priority(self):
+        jppfs = "http://disclosure.edinet-fsa.go.jp/taxonomy/jppfs/2025-11-01/jppfs_cor"
+        jpigp = "http://disclosure.edinet-fsa.go.jp/taxonomy/jpigp/2025-11-01/jpigp_cor"
+        jpcrp = "http://disclosure.edinet-fsa.go.jp/taxonomy/jpcrp/2025-11-01/jpcrp_cor"
+        trees = {
+            "BS:http://x/role/jppfs/rol_ConsolidatedBalanceSheet": {
+                "rows": [self._row("Assets", jppfs, "資産合計")]},
+            "PL:http://x/role/jppfs/rol_ConsolidatedStatementOfIncome": {
+                "rows": [self._row("OperatingIncome", jppfs, "営業利益")]},
+        }
+        notes_uri = ("http://x/role/jpigp/rol_NotesIntangibleAssets"
+                     "ConsolidatedFinancialStatementsIFRS")
+        notes_trees = {notes_uri: {
+            "kind": None, "basis": "consolidated",
+            "topic": "IntangibleAssets",
+            "heading_element": "jpigp_cor:IntangibleAssetsHeading",
+            "heading_label_ja": "注記事項－無形資産",
+            "definition": None,
+            "rows": [self._row("IntangibleAssetsLineItems", jpigp, "",
+                               depth=0, abstract=True),
+                     self._row("IntangibleAssets", jpigp, "無形資産")]}}
+        seg_uri = ("http://x/role/jpcrp/rol_NotesSegmentInformationEtc"
+                   "ConsolidatedFinancialStatements-06")
+        segment_trees = {seg_uri: {
+            "basis": "consolidated", "section": "06", "definition": None,
+            "rows": [
+                self._row("OperatingSegmentsAxis", jpcrp, "", depth=0,
+                          abstract=True),
+                self._row("ReportableSegmentsMember", jpcrp, "報告セグメント計"),
+                self._row("EntityTotalMember", jpcrp, "連結財務諸表計上額"),
+                self._row("SegmentInformationLineItems", jpcrp, "", depth=0,
+                          abstract=True),
+                self._row("Goodwill", jppfs, "のれん残高"),
+            ]}}
+        silver = [
+            # 二通貨タグ付け: JPY を正とし競合にしない
+            self._fact("jppfs_cor:Assets", "2026-03-31", "2026-03-31", 100.0),
+            self._fact("jppfs_cor:Assets", "2026-03-31", "2026-03-31", 1.0,
+                       unit="USD"),
+            self._fact("jppfs_cor:OperatingIncome", "2025-04-01",
+                       "2026-03-31", 50.0),
+            self._fact("jpigp_cor:IntangibleAssets", "2025-04-01",
+                       "2026-03-31", 30.0),
+            # のれん残高は instant のみ（期間推定では落ちていた形）
+            self._fact("jppfs_cor:Goodwill", "2026-03-31", "2026-03-31",
+                       10.0, dimension="jpcrp_cor:ReportableSegmentsMember"),
+        ]
+        doc, stats, status, reasons = self._build(
+            trees, notes_trees, segment_trees, silver)
+        self.assertNotIn("SILVER_VALUE_CONFLICT:1", reasons)
+        self.assertFalse(any(r.startswith("NOTES_") for r in reasons),
+                         reasons)
+        self.assertFalse(any(r.startswith("SEGMENT_EMPTY")
+                             for r in reasons), reasons)
+        # 注記は本体表ではなく doc の notes に独立して入る
+        self.assertEqual(len(doc["notes"]), 1)
+        note = doc["notes"][0]
+        self.assertEqual(note["topic"], "IntangibleAssets")
+        self.assertEqual(
+            note["sections"][0]["rows"][0]["values"], [30.0])
+        for st in doc["statements"]:
+            self.assertNotIn("notes", st)
+        # セグメント表は本体期間で生成され instant 残高が入る
+        self.assertEqual(len(doc["segments"]), 1)
+        seg = doc["segments"][0]
+        self.assertEqual(seg["periods"][0]["end"], "2026-03-31")
+        self.assertIn(10.0, seg["rows"][0]["values"][0])
+        # BS の値は JPY 側
+        bs = next(s for s in doc["statements"] if s["kind"] == "BS")
+        self.assertEqual(bs["rows"][0]["values"], [100.0])
+
+    def test_recon_table_header_unit_and_anchor_all_rows(self):
+        # 見出しセル内の括弧単位で表が読める
+        raw = [["利益", "前連結会計年度（百万円）", "当連結会計年度（百万円）"],
+               ["報告セグメント計", "90", "100"],
+               ["全社費用", "△10", "△20"],
+               ["連結財務諸表計上額", "80", "80"]]
+        parsed = generator.parse_segment_reconciliation_table(raw)
+        self.assertIsNotNone(parsed)
+        self.assertEqual(parsed["unit_yen"], 1_000_000)
+        self.assertEqual(parsed["segment_total"][0], 100_000_000)
+
+    def test_recon_anchor_matches_ordinary_income_by_value(self):
+        # 指標名「利益」が経常利益行に対応する形。名前の列挙ではなく
+        # 値のアンカー照合で特定できること。
+        jppfs = "http://disclosure.edinet-fsa.go.jp/taxonomy/jppfs/2025-11-01/jppfs_cor"
+        jpcrp = "http://disclosure.edinet-fsa.go.jp/taxonomy/jpcrp/2025-11-01/jpcrp_cor"
+        zip_path = os.path.join(self.workspace, "zips", "D1.zip")
+        html = (
+            "<html><body>"
+            '<ix:nonNumeric name="jpcrp_cor:DescriptionOfNatureAndAmounts'
+            'OfDifferencesBetweenReportableSegmentsTotalAndFinancial'
+            'StatementsTextBlock"><table>'
+            "<tr><td>利益</td><td>前連結会計年度（百万円）</td>"
+            "<td>当連結会計年度（百万円）</td></tr>"
+            "<tr><td>報告セグメント計</td><td>90</td><td>100</td></tr>"
+            "<tr><td>全社費用</td><td>△10</td><td>△20</td></tr>"
+            "<tr><td>連結財務諸表計上額</td><td>80</td><td>80</td></tr>"
+            "</table></ix:nonNumeric></body></html>")
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
+            zf.writestr("XBRL/PublicDoc/doc_ixbrl.htm", html)
+        trees = {"PL:http://x/role/jppfs/rol_ConsolidatedStatementOfIncome": {
+            "rows": [self._row("OperatingIncome", jppfs, "営業利益")]}}
+        seg_uri = ("http://x/role/jpcrp/rol_NotesSegmentInformationEtc"
+                   "ConsolidatedFinancialStatements-02")
+        segment_trees = {seg_uri: {
+            "basis": "consolidated", "section": "02", "definition": None,
+            "rows": [
+                self._row("OperatingSegmentsAxis", jpcrp, "", depth=0,
+                          abstract=True),
+                self._row("EntityTotalMember", jpcrp, "連結財務諸表計上額"),
+                self._row("TotalOfReportableSegmentsAndOthersMember",
+                          jpcrp, "合計", depth=2),
+                self._row("SegmentInformationLineItems", jpcrp, "", depth=0,
+                          abstract=True),
+                self._row("OrdinaryIncome", jppfs, "経常利益"),
+            ]}}
+        total_dim = "jpcrp_cor:TotalOfReportableSegmentsAndOthersMember"
+        silver = [
+            self._fact("jppfs_cor:OperatingIncome", "2025-04-01",
+                       "2026-03-31", 50.0),
+            self._fact("jppfs_cor:OperatingIncome", "2024-04-01",
+                       "2025-03-31", 40.0),
+            self._fact("jppfs_cor:OrdinaryIncome", "2025-04-01",
+                       "2026-03-31", 100_000_000.0, dimension=total_dim),
+            self._fact("jppfs_cor:OrdinaryIncome", "2025-04-01",
+                       "2026-03-31", 80_000_000.0),
+            self._fact("jppfs_cor:OrdinaryIncome", "2024-04-01",
+                       "2025-03-31", 90_000_000.0, dimension=total_dim),
+            self._fact("jppfs_cor:OrdinaryIncome", "2024-04-01",
+                       "2025-03-31", 80_000_000.0),
+        ]
+        doc, _stats, _status, reasons = self._build(
+            trees, {}, segment_trees, silver)
+        self.assertFalse(any("SEGMENT_RECONCILIATION" in r
+                             for r in reasons), reasons)
+        recon = doc["segments"][0]["reconciliation"]
+        self.assertEqual(recon["metrics"][0]["element"],
+                         "jppfs_cor:OrdinaryIncome")
 
 
 class RunMonthTestBase:
