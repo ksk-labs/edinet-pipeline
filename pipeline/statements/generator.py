@@ -168,7 +168,7 @@ except ImportError:  # スクリプトとして直接実行された場合
     from extractors.common import silver_element as _silver_element
     from extractors.common import silver_member
 
-GENERATOR_VERSION = "statements-generator-9"
+GENERATOR_VERSION = "statements-generator-10"
 HF_DATASET = "Yoshi-Dai/financial-lakehouse-v2"
 _PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 EXTRACTOR_DIR = os.path.join(_PACKAGE_DIR, "extractors")
@@ -710,18 +710,28 @@ def parse_segment_reconciliation_table(raw, inherited_unit=None,
                 return [], 1
             col_period = {j: inherited_period for j in range(1, len(row))}
         out, skipped = [], 0
-        for row in raw[start:]:
+        body_rows = raw[start:]
+        for ri, row in enumerate(body_rows):
             if not row or not row[0] or is_footnote(row) or all(
                     _unit_declaration(c) is not None or not c
                     for c in row):
                 continue  # 単位行・注記文行
             # 括弧つき指標行は内訳の表示であり、金額セルの括弧も
-            # 負数ではなく内訳の印である。括弧を外して読む。
+            # 負数ではなく内訳の印である。括弧を外して読む。直下に
+            # 括弧付き内訳行が続く行の括弧付き金額も内訳金額として
+            # 括弧を外す。
             label = row[0].strip()
             breakdown = len(label) >= 2 and label[0] in "（(" \
                 and label[-1] in "）)"
             if breakdown:
                 label = label[1:-1]
+            else:
+                nxt = next((r for r in body_rows[ri + 1:]
+                            if r and r[0] and not is_footnote(r)), None)
+                if nxt is not None:
+                    nl = nxt[0].strip()
+                    breakdown = len(nl) >= 2 and nl[0] in "（(" \
+                        and nl[-1] in "）)"
             vals = {}
             try:
                 for j, pi in col_period.items():
@@ -800,7 +810,28 @@ def parse_segment_reconciliation_table(raw, inherited_unit=None,
             vals = {pi: amount(row[j] if j < len(row) else "")
                     for j, pi in col_period.items()}
         except ValueError:
-            return [], 1
+            # 報告セグメント計と調整内訳が1つの物理行に合体し、金額
+            # セルに2値が入る様式は、項目名が「報告セグメント計＋
+            # 残り」で期間列がすべて2値の場合に限り2行に分けて読む
+            # （anchor 照合と恒等式で検証する）。
+            label = row[0].strip()
+            if not label.startswith("報告セグメント計") \
+                    or not label[len("報告セグメント計"):].strip():
+                return [], 1
+            try:
+                pairs = {}
+                for j, pi in col_period.items():
+                    toks = (row[j] if j < len(row) else "").split()
+                    if len(toks) != 2:
+                        raise ValueError("2値でない")
+                    pairs[pi] = (amount(toks[0]), amount(toks[1]))
+            except ValueError:
+                return [], 1
+            data.append(("報告セグメント計",
+                         {pi: v[0] for pi, v in pairs.items()}))
+            data.append((label[len("報告セグメント計"):].strip(),
+                         {pi: v[1] for pi, v in pairs.items()}))
+            continue
         data.append((row[0], vals))
     # 金額の無い先頭行は指標名の小見出し（その他の項目の内訳等）。
     metric_label = raw[header_idx][0]
@@ -811,7 +842,9 @@ def parse_segment_reconciliation_table(raw, inherited_unit=None,
         return [], 1
     first_key = textblock_parse.label_key(data[0][0])
     if not (("セグメント" in first_key and "計" in first_key)
-            or first_key == "合計"):
+            or first_key == "合計"
+            or (first_key.startswith("セグメント")
+                and ("利益" in first_key or "損益" in first_key))):
         return [], 1
     items = [{"label_ja": lab, "values": vals} for lab, vals in data[1:-1]]
     return [{"metric_label": metric_label or data[-1][0],
@@ -991,7 +1024,8 @@ def _build_jpfr_se(uri, tdata, sidx):
             children.append(q)
         direct = [q for q in children if q["depth"] == r["depth"] + 1]
         opening = next((q for q in direct if not q["abstract"]
-                        and q["label_ja"] == "前期末残高"), None)
+                        and q["label_ja"] in ("前期末残高", "当期首残高")),
+                       None)
         closing = next((q for q in direct if not q["abstract"]
                         and q["label_ja"] == "当期末残高"), None)
         if opening is None or closing is None:
@@ -999,7 +1033,8 @@ def _build_jpfr_se(uri, tdata, sidx):
         movements = [(q["label_ja"], silver_element(q["ns"], q["local"]))
                      for q in children
                      if not q["abstract"]
-                     and q["label_ja"] not in ("前期末残高", "当期末残高")]
+                     and q["label_ja"] not in ("前期末残高", "当期首残高",
+                                               "当期末残高")]
         blocks.append((r, silver_element(opening["ns"],
                                          opening["local"]), movements))
     if not blocks:
@@ -1951,6 +1986,30 @@ def build(doc_id, catalog, silver_rows):
                                 printed_consolidated=p["consolidated"][pi],
                                 printed_diff=diff,
                                 consolidated_source="tagged")
+                    if verif["status"] == "failed" and ej is not None \
+                            and pi < len(tbl["periods"]) \
+                            and base_vals.get(pi) is not None:
+                        # 対称形: 印刷された報告セグメント計だけが誤り
+                        # で、印刷連結計上額がタグ付け値と一致し、
+                        # タグ付け基準列＋内訳がタグ付け連結計上額と
+                        # 従来の許容幅内で一致する場合は、その期間の
+                        # 内訳を取り込む。報告セグメント計の出力は
+                        # タグ付け値とし、印刷値との差は記録に残す。
+                        tagged = r["values"][pi][ej]
+                        computed2 = base_vals[pi] \
+                            + sign * sum(item_vals)
+                        if tagged is not None \
+                                and abs(p["consolidated"][pi] - tagged) \
+                                <= p["unit_yen"] \
+                                and abs(tagged - computed2) <= tol:
+                            verif.update(
+                                diff=tagged - computed2,
+                                status=("exact" if tagged == computed2
+                                        else "within_tolerance"),
+                                printed_segment_total=(
+                                    p["segment_total"][pi]),
+                                printed_diff=diff,
+                                segment_total_source="tagged")
                     verifs.append(verif)
                 return verifs
 
@@ -1987,6 +2046,9 @@ def build(doc_id, catalog, silver_rows):
                     # 印刷値が誤りの期間はタグ付け値を出力する
                     p["consolidated"][v["period_idx"]] = \
                         r["values"][v["period_idx"]][ej]
+                if v.get("segment_total_source") == "tagged":
+                    p["segment_total"][v["period_idx"]] = \
+                        base_vals[v["period_idx"]]
             resolved.setdefault(r["element"], set()).update(
                 v["period_idx"] for v in passed)
 
