@@ -17,7 +17,8 @@
   包括利益計算書 (ComprehensiveIncome) は CI とする。ただし URI に
   ProfitOrLoss を含む合算様式（損益及び包括利益計算書）は PL とする。
 - SE は StatementOfChangesInEquity / StatementOfUnitholdersEquity /
-  StatementOfMembersEquity ロール（jppfs / jpigp）。
+  StatementOfMembersEquity ロール（jppfs / jpigp）と、旧タクソノミ
+  jpfr の ChangesInNetAssets ロール。
 - 注記は jpcrp の本体表対応5種の「〜関係」ロールと、jpigp の
   トピック別注記ロール（rol_Notes{トピック}{Consolidated}
   FinancialStatementsIFRS。セグメント情報のトピックは除く）。
@@ -44,7 +45,7 @@ try:
 except ImportError:  # スクリプトとして直接実行された場合
     from common import main_instance_path, safe_extract_zip, silver_element
 
-EXTRACTOR_VERSION = 1
+EXTRACTOR_VERSION = 2
 TARGET_PATTERNS = [
     ("BS", ("BalanceSheet", "FinancialPosition", "貸借対照表", "財政状態計算書")),
     ("PL", ("StatementOfIncome", "ProfitOrLoss", "損益計算書")),
@@ -225,10 +226,15 @@ def main():
                 result["trees"][f"{kind}:{uri}"] = {
                     "kind": kind, "definition": definition,
                     "rows": walk_rows(uri)}
-            if ("/role/jppfs/" in uri or "/role/jpigp/" in uri) and (
+            if (("/role/jppfs/" in uri or "/role/jpigp/" in uri) and (
                     "StatementOfChangesInEquity" in uri
                     or "StatementOfUnitholdersEquity" in uri
-                    or "StatementOfMembersEquity" in uri):
+                    or "StatementOfMembersEquity" in uri)) or (
+                    "/jp/fr/gaap/role/" in uri
+                    and "ChangesInNetAssets" in uri):
+                # 旧タクソノミ jpfr の SE（株主資本等変動計算書）も
+                # se_trees へ入れる。要素名の寄せは生成器側で BS/PL/CF
+                # と同じ規則（cte:/asr:）で行う。
                 result["se_trees"][uri] = {"rows": walk_rows(uri)}
             m = NOTE_ROLE_RE.search(uri)
             if m:

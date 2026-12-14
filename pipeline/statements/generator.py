@@ -91,7 +91,10 @@ pipeline.statements.campaign が担い、本モジュールは書類 zip と Sil
    テキストブロック要素の contextRef にだけある様式は、その期間を
    継承する。恒等式は期間ごとに判定し、合わない期間（源泉の算術
    不一致等）の数値だけを出さず理由コードを残し、合う期間は
-   取り込む。検証の許容幅は変えない。
+   取り込む。印刷された連結計上額だけが誤りで、報告セグメント計の
+   アンカー照合が成立し計算値がタグ付け連結計上額と従来の許容幅内
+   で一致する期間は、連結計上額にタグ付け値を用いて内訳を取り込み、
+   印刷値との差を検証記録に残す。検証の許容幅は変えない。
 
 部分生成の扱い（無音の部分生成の禁止）:
 - 生成後、書類の DTS に存在する諸表ロール（期待される表）と生成された
@@ -121,6 +124,8 @@ pipeline.statements.campaign が担い、本モジュールは書類 zip と Sil
   MULTI_INSTANCE_NOT_INCORPORATED の理由コードつき partial とする。
   単一インスタンス書類で同一キーに異なる値がある場合は競合として
   検出し、そのキーの値は結合しない（行順依存の選択をしない）。
+  ただし manifest 外セットの混入等で、原典インスタンス自身の事実で
+  一意に決まる競合キーはその値で結合する。
   競合が生成対象（諸表・注記・セグメント）で参照された場合だけ
   SILVER_VALUE_CONFLICT の理由コードつき partial とし、参照され
   ない競合（諸表外項目の訂正前後混在等）は silver_conflict_* に
@@ -132,8 +137,9 @@ pipeline.statements.campaign が担い、本モジュールは書類 zip と Sil
   は no_statements_in_source として partial と区別し、諸表事実が
   あるのにロールが取れない形は NO_STATEMENTS として残す。
 - 旧タクソノミ jpfr（非 iXBRL）のロール・要素は Silver の cte:／
-  提出者拡張 asr: 接頭辞へ寄せて BS/PL/CF を読む。旧 SE ロールは
-  抽出器が se_trees へ入れないため MISSING_STATEMENT として残る。
+  提出者拡張 asr: 接頭辞へ寄せて BS/PL/CF を読む。旧 SE ロール
+  （ChangesInNetAssets）は抽出器が se_trees へ入れ、構成要素ごとの
+  節を列へ転置して同じ形式で取り込む。
 
 使い方: python -m pipeline.statements.generator --workspace DIR \
   --silver SILVER.parquet --catalog CATALOG.jsonl doc_id ...
@@ -162,7 +168,7 @@ except ImportError:  # スクリプトとして直接実行された場合
     from extractors.common import silver_element as _silver_element
     from extractors.common import silver_member
 
-GENERATOR_VERSION = "statements-generator-8"
+GENERATOR_VERSION = "statements-generator-9"
 HF_DATASET = "Yoshi-Dai/financial-lakehouse-v2"
 _PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 EXTRACTOR_DIR = os.path.join(_PACKAGE_DIR, "extractors")
@@ -412,7 +418,11 @@ def extract_tree(doc_id, instance=None):
             cached = _load_json(out)
         except Exception:
             cached = {}
-        if cached.get("extractor_version", 0) >= 1 and (
+        # 読込失敗（error）のキャッシュは再利用しない。タクソノミ
+        # 取得の一時失敗で空ツリーが固定されると、諸表のある書類が
+        # NO_STATEMENTS の partial として残る（2021-04 の94件）。
+        if not cached.get("error") \
+                and cached.get("extractor_version", 0) >= 2 and (
                 cached.get("instance") == instance["filename"]
                 if instance is not None
                 else _tree_cache_ok(out, doc_id)):
@@ -428,6 +438,10 @@ def extract_tree(doc_id, instance=None):
     print(f"  arelle: {r.stdout.strip()}")
     if r.returncode != 0:
         raise RuntimeError(f"arelle failed for {doc_id}: {r.stderr[-500:]}")
+    if _load_json(out).get("error"):
+        # 読込失敗は再試行可能な失敗にする（partial として確定
+        # させない）。台帳の failed は次巡で再処理される。
+        raise RuntimeError(f"arelle load failed for {doc_id}")
     return out
 
 
@@ -864,6 +878,185 @@ def instance_sidx(tree):
     return sidx
 
 
+def _instance_fact_values(zip_path, filename):
+    """原典インスタンス自身の数値事実を Silver と同じキー形式で返す。
+
+    manifest 外セットの混入等で Silver に同一キーの異なる値が競合
+    する場合に、帰属を原典で確定できるかを見るために使う。戻り値は
+    {(要素, 開始, 終了, 次元メンバー集合): {値, ...}}。同一キーに
+    JPY の事実がある場合は JPY の値だけを残す（Silver 側の二通貨
+    優先と同じ）。読めない場合は空 dict（競合は解消しない）。
+    """
+    import xml.etree.ElementTree as ET
+
+    try:
+        with zipfile.ZipFile(zip_path) as z:
+            name = next((n for n in z.namelist()
+                         if n == filename
+                         or n.endswith("/" + filename)), None)
+            if name is None:
+                return {}
+            data = z.read(name)
+    except Exception:
+        return {}
+    prefixes = {}
+    try:
+        for _event, (prefix, uri) in ET.iterparse(
+                io.BytesIO(data), events=("start-ns",)):
+            prefixes.setdefault(prefix, uri)
+        root = ET.fromstring(data)
+    except Exception:
+        return {}
+
+    def local(tag):
+        return tag.rsplit("}", 1)[-1]
+
+    def member_form(qname):
+        prefix, _, loc = (qname or "").partition(":")
+        ns = prefixes.get(prefix)
+        return silver_member(ns, loc) if ns and loc else qname
+
+    contexts = {}
+    units = {}
+    for el in root.iter():
+        if local(el.tag) == "context" and el.get("id"):
+            period = {}
+            members = []
+            for node in el.iter():
+                name = local(node.tag)
+                if name in ("instant", "startDate", "endDate") \
+                        and node.text:
+                    period[name] = node.text.strip()[:10]
+                elif name == "explicitMember" and node.text:
+                    members.append(member_form(node.text.strip()))
+                elif name == "typedMember":
+                    members.append(f"typed:{local(node.tag)}")
+            if "instant" in period:
+                start = end = period["instant"]
+            elif "startDate" in period and "endDate" in period:
+                start, end = period["startDate"], period["endDate"]
+            else:
+                continue
+            contexts[el.get("id")] = (start, end, frozenset(members))
+        elif local(el.tag) == "unit" and el.get("id"):
+            measure = next((node.text.strip() for node in el.iter()
+                            if local(node.tag) == "measure" and node.text),
+                           "")
+            units[el.get("id")] = measure
+    by_key = {}
+    for el in root.iter():
+        ctx_ref = el.get("contextRef")
+        if not ctx_ref or ctx_ref not in contexts or not el.text:
+            continue
+        if el.get("{http://www.w3.org/2001/XMLSchema-instance}nil") \
+                in ("true", "1"):
+            continue
+        try:
+            value = float(el.text.strip())
+        except ValueError:
+            continue
+        ns = el.tag[1:].split("}", 1)[0] if el.tag.startswith("{") else ""
+        start, end, members = contexts[ctx_ref]
+        key = (silver_element(ns, local(el.tag)), start, end, members)
+        measure = units.get(el.get("unitRef"), "")
+        by_key.setdefault(key, {}).setdefault(measure, set()).add(value)
+    out = {}
+    for key, by_measure in by_key.items():
+        jpy = [vals for measure, vals in by_measure.items()
+               if measure.startswith("iso4217:JPY")]
+        out[key] = set().union(*jpy) if jpy else \
+            set().union(*by_measure.values())
+    return out
+
+
+def _build_jpfr_se(uri, tdata, sidx):
+    """旧タクソノミ jpfr の SE を通常の SE 形式へ組み立てる。
+
+    jpfr の SE は軸を持たず、構成要素ごとの節（資本金・資本剰余金
+    合計・純資産合計等）の下に前期末残高・当期変動額の内訳・当期末
+    残高が並び、セルごとに要素が分かれる。節見出しを列（コンポー
+    ネント）、変動項目ラベルを行として転置し、値は Silver の
+    cte:/asr: 事実（次元なし）から結合する。組み立てられなければ
+    None を返す。
+    """
+    rows_raw = tdata["rows"]
+    blocks = []  # (見出し行, 残高要素, [(変動ラベル, 要素), ...])
+    for i, r in enumerate(rows_raw):
+        if not r["abstract"]:
+            continue
+        children = []
+        for q in rows_raw[i + 1:]:
+            if q["depth"] <= r["depth"]:
+                break
+            children.append(q)
+        direct = [q for q in children if q["depth"] == r["depth"] + 1]
+        opening = next((q for q in direct if not q["abstract"]
+                        and q["label_ja"] == "前期末残高"), None)
+        closing = next((q for q in direct if not q["abstract"]
+                        and q["label_ja"] == "当期末残高"), None)
+        if opening is None or closing is None:
+            continue
+        movements = [(q["label_ja"], silver_element(q["ns"], q["local"]))
+                     for q in children
+                     if not q["abstract"]
+                     and q["label_ja"] not in ("前期末残高", "当期末残高")]
+        blocks.append((r, silver_element(opening["ns"],
+                                         opening["local"]), movements))
+    if not blocks:
+        return None
+    move_els = {el for _r, _b, moves in blocks for _lab, el in moves}
+    keys = sorted({(s, en) for (e, s, en, d) in sidx
+                   if e in move_els and d == "" and s != en},
+                  key=lambda p: (p[1], p[0]), reverse=True)[:2]
+    if not keys:
+        return None
+    labels = []
+    for _r, _b, moves in blocks:
+        for lab, _el in moves:
+            if lab not in labels and lab != "当期変動額合計":
+                labels.append(lab)
+    row_labels = ["前期末残高"] + labels
+    if any(lab == "当期変動額合計"
+           for _r, _b, moves in blocks for lab, _el in moves):
+        row_labels.append("当期変動額合計")
+    row_labels.append("当期末残高")
+    rows = []
+    filled = 0
+    for lab in row_labels:
+        values = []
+        for (s, en) in keys:
+            opening = (date.fromisoformat(s)
+                       - timedelta(days=1)).isoformat()
+            per_comp = []
+            for _r, balance_el, moves in blocks:
+                if lab == "前期末残高":
+                    v = sidx.get((balance_el, opening, opening, ""))
+                elif lab == "当期末残高":
+                    v = sidx.get((balance_el, en, en, ""))
+                else:
+                    el = next((e for l, e in moves if l == lab), None)
+                    v = sidx.get((el, s, en, "")) if el else None
+                per_comp.append(v)
+                if v is not None:
+                    filled += 1
+            values.append(per_comp)
+        rows.append({"depth": 1, "label_ja": lab, "element": None,
+                     "abstract": False, "scaffold": False,
+                     "values": values})
+    return {
+        "kind": "SE",
+        "basis": "consolidated" if is_consolidated_role(uri)
+        else "non_consolidated",
+        "role": uri, "method": None,
+        "periods": [{"type": "duration", "start": s, "end": en,
+                     "label": ["当期", "前期"][i]}
+                    for i, (s, en) in enumerate(keys)],
+        "components": [{"member": None, "label_ja": r["label_ja"],
+                        "depth": r["depth"]} for r, _b, _m in blocks],
+        "rows": rows, "_filled": filled,
+    }
+
+
 def build_statements(tree, sidx, instance=None):
     """BS/PL/CF/CI の諸表をツリーと値索引から組み立てる。"""
     statements = []
@@ -1013,6 +1206,26 @@ def build(doc_id, catalog, silver_rows):
             sidx_norm[k] = r["value"]
     for k in norm_conflict_keys:
         sidx_norm[k] = None
+    if (conflict_keys or norm_conflict_keys) and not multi_instance \
+            and instances:
+        # manifest 外セットの混入等による Silver 競合は、原典
+        # インスタンス自身の事実で一意に決まる場合に限りその値で
+        # 結合する。決まらなければ競合として理由記録する
+        # （行順依存の選択はしない）。
+        inst_values = _instance_fact_values(
+            os.path.join(BASE, "zips", f"{doc_id}.zip"),
+            instances[0]["filename"])
+        for k in list(conflict_keys):
+            vals = inst_values.get(
+                (k[0], k[1], k[2], dim_members(k[3])))
+            if vals is not None and len(vals) == 1:
+                sidx[k] = next(iter(vals))
+                conflict_keys.discard(k)
+        for k in list(norm_conflict_keys):
+            vals = inst_values.get(k)
+            if vals is not None and len(vals) == 1:
+                sidx_norm[k] = next(iter(vals))
+                norm_conflict_keys.discard(k)
     # 競合は生成対象で参照された場合だけ partial とし、使われない
     # 競合（諸表外項目の訂正前後混在等）は情報として記録する。
     # 判定は生成後の参照キーとの突合で行う（後段）。複数
@@ -1052,9 +1265,18 @@ def build(doc_id, catalog, silver_rows):
         if not any(f in uri for f in ROLE_FAMILIES) \
                 or ("StatementOfChangesInEquity" not in uri
                     and "StatementOfUnitholdersEquity" not in uri
-                    and "StatementOfMembersEquity" not in uri):
+                    and "StatementOfMembersEquity" not in uri
+                    and "ChangesInNetAssets" not in uri):
             continue
         basis = "consolidated" if is_consolidated_role(uri) else "non_consolidated"
+        if "ChangesInNetAssets" in uri:
+            # 旧タクソノミ jpfr の SE は軸を持たないため専用の組み立て
+            stmt = _build_jpfr_se(uri, tdata, sidx)
+            if stmt is None:
+                problems.append(f"SE_SPLIT_FAILED:{basis}")
+            else:
+                statements.append(stmt)
+            continue
         noncons_member = NONCONS_DIM
         if not any(not r["abstract"] for r in tdata["rows"]):
             not_created_roles.add(uri)  # 見出しだけ＝作成されていない
@@ -1324,6 +1546,23 @@ def build(doc_id, catalog, silver_rows):
         # 表ごと落とす欠けを作っていたため行わない。
         keys = [(per["start"], per["end"]) for per in book_periods(basis)
                 if per["type"] == "duration"]
+        if not keys and meta.get("periodStart") and meta.get("periodEnd"):
+            # 連結は BS のみで duration が導けない形（PL・CF・SE は
+            # 個別のみ）では、書類メタの期間を当期とし、セグメント
+            # 指標要素の事実がある期間だけを表の期間とする。事実の
+            # 無い期間は作らない。
+            cur = (meta["periodStart"], meta["periodEnd"])
+            metric_set = set(metric_els)
+            fact_periods = {(s, en) for (e, s, en, _m) in sidx_norm
+                            if e in metric_set}
+            if cur in fact_periods or (cur[1], cur[1]) in fact_periods:
+                keys = [cur]
+                prior_end = (date.fromisoformat(cur[0])
+                             - timedelta(days=1)).isoformat()
+                prior_starts = [s for (s, en) in fact_periods
+                                if en == prior_end and s < en]
+                if prior_starts:
+                    keys.append((min(prior_starts), prior_end))
         if not keys:
             code = f"SEGMENT_EMPTY:{section}/{basis}"
             if code not in problems:
@@ -1681,15 +1920,38 @@ def build(doc_id, catalog, silver_rows):
                                  for it in p["items"]]
                     # 報告セグメント計のダッシュは金額なし（0）として
                     # 検算する（その他・調整額だけで計上額になる形）
-                    diff = p["consolidated"][pi] - (
-                        (p["segment_total"][pi] or 0)
-                        + sign * sum(item_vals))
+                    computed = (p["segment_total"][pi] or 0) \
+                        + sign * sum(item_vals)
+                    diff = p["consolidated"][pi] - computed
                     tol = p["unit_yen"] * (1 + len(item_vals))
                     st = ("exact" if diff == 0
                           else "within_tolerance" if abs(diff) <= tol
                           else "failed")
-                    verifs.append({"period_idx": pi, "diff": diff,
-                                   "tolerance": tol, "status": st})
+                    verif = {"period_idx": pi, "diff": diff,
+                             "tolerance": tol, "status": st}
+                    if st == "failed" and ej is not None \
+                            and pi < len(tbl["periods"]) \
+                            and p["segment_total"][pi] is not None \
+                            and base_vals.get(pi) is not None \
+                            and abs(p["segment_total"][pi]
+                                    - base_vals[pi]) <= p["unit_yen"]:
+                        # 印刷された連結計上額だけが誤りで、計算値が
+                        # タグ付け連結計上額と従来の許容幅内で一致する
+                        # 場合は、その期間の内訳を取り込む。連結計上額
+                        # の出力は印刷値ではなくタグ付け値とし、印刷値
+                        # との差は検証記録に残す。タグ付け値とも合わ
+                        # ない期間（表の算術自体の不一致）は不合格のまま。
+                        tagged = r["values"][pi][ej]
+                        if tagged is not None \
+                                and abs(tagged - computed) <= tol:
+                            verif.update(
+                                diff=tagged - computed,
+                                status=("exact" if tagged == computed
+                                        else "within_tolerance"),
+                                printed_consolidated=p["consolidated"][pi],
+                                printed_diff=diff,
+                                consolidated_source="tagged")
+                    verifs.append(verif)
                 return verifs
 
             verifs = identity(1)
@@ -1720,6 +1982,11 @@ def build(doc_id, catalog, silver_rows):
                 p["consolidated"][pi] = None
                 for it in p["items"]:
                     it["values"][pi] = None
+            for v in passed:
+                if v.get("consolidated_source") == "tagged":
+                    # 印刷値が誤りの期間はタグ付け値を出力する
+                    p["consolidated"][v["period_idx"]] = \
+                        r["values"][v["period_idx"]][ej]
             resolved.setdefault(r["element"], set()).update(
                 v["period_idx"] for v in passed)
 
@@ -1934,6 +2201,11 @@ def build(doc_id, catalog, silver_rows):
         # 欠けとして固定せず再試行可能な失敗にする
         status = "failed"
         problems.append("ALL_FILLED_ZERO")
+    if "NO_STATEMENTS" in problems:
+        # 諸表事実があるのにロールが取れていない形は抽出側の
+        # 一時失敗の可能性が高く、partial として確定させず
+        # 再試行可能な失敗にする
+        status = "failed"
     doc = {
         "schema_version": 1,
         "doc_id": doc_id,
