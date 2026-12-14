@@ -118,6 +118,7 @@ def label_key(s):
     t = re.sub(r"^\d+[．.、]\s*", "", t)
     t = re.sub(r"^[（(]\d+[）)]\s*", "", t)
     t = re.sub(r"\s+", "", t)
+    t = t.replace("1株当り", "1株当たり")
     t = t.replace("(", "（").replace(")", "）")
     # 末尾の注記参照（「売上高（注3）」「有形固定資産（注5及び6）」等）は
     # 項目名の一部ではないため落とす
@@ -431,8 +432,23 @@ def _two_col_layout(trs, unit_hint=None):
         return None
     grid, _ = _grid_rows(trs)
     head = grid[:4]
-    # 金額ヘッダ様式
+    # 金額ヘッダ様式。金額として読めるセルを持つ行（データ行）より
+    # 後ろはヘッダではない（1株当たり節見出しの「（円）」セル等を
+    # 金額ヘッダと誤認しない）。
     for hidx, row in enumerate(head):
+        def _amounts(r):
+            n = 0
+            for j, (t, _cs, start) in enumerate(r):
+                if start != j:
+                    continue
+                try:
+                    if parse_amount(t) is not None:
+                        n += 1
+                except ValueError:
+                    pass
+            return n
+        if _amounts(row) >= 2:
+            break
         cols = []
         for j, (t, cs, start) in enumerate(row):
             if start != j:
@@ -611,10 +627,12 @@ def load_statement_blocks(zip_path):
                 if kind in blocks:
                     continue
                 if any(kw in local for kw in kws):
-                    # 包括利益計算書は PL と誤判定しない
-                    # （StatementOfIncome を部分文字列として含まないため
-                    # 通常は衝突しないが、ProfitOrLoss 経由の衝突に備える）
-                    if kind == "PL" and "ComprehensiveIncome" in local:
+                    # 包括利益計算書は PL と誤判定しない。損益計算書と
+                    # 包括利益計算書の合併要素（StatementOfIncomeAnd
+                    # ...ComprehensiveIncome）は PL ブロックとして読む
+                    # （表が無ければ absent 判定で未作成と確定する）。
+                    if kind == "PL" and "ComprehensiveIncome" in local \
+                            and "StatementOfIncomeAnd" not in local:
                         continue
                     blocks[kind] = (full, el)
     return blocks
@@ -841,6 +859,55 @@ def stack_verify(rows, col, trunc=False):
                 # 最内グループの合計として解釈できる場合がある
                 candidates.append(
                     ("group", stack[-1][0], stack[-1][1], len(stack) - 1))
+            if prefix and len(_parts(prefix)) >= 2:
+                # 複合合計（「負債及び資本合計」「負債・資本合計」）は、
+                # 各構成要素の直前主要合計（「負債合計」「資本の部
+                # 合計」等）の和でも検算する。部見出し様式では資産側
+                # を含む閉じたセクションの和が二重計上になり、グルー
+                # プ見出し様式ではスタックが資本側だけになるため。
+                part_rows = []
+                for part in _parts(prefix):
+                    found = None
+                    for pr in reversed(rows[:idx]):
+                        if pr.get("table") == cur_table \
+                                and pr.get("kind") == "total" \
+                                and pr.get("main", True) \
+                                and pr["key"] in (part + "合計",
+                                                  part + "の部合計") \
+                                and pr[col] is not None:
+                            found = pr
+                            break
+                    if found is None or found in part_rows:
+                        part_rows = None
+                        break
+                    part_rows.append(found)
+                if part_rows:
+                    candidates.append(
+                        ("parts-sum",
+                         sum(pr[col] for pr in part_rows),
+                         len(part_rows), None))
+            if prefix:
+                # 帰属内訳の部分合計（「親会社の所有者に帰属する当期
+                # 利益合計」= 直前の継続・非継続明細の和）のように、
+                # 合計行と長い接頭辞を共有する直前連続明細の和も候補
+                # にする。接頭辞を共有しない明細は含めない。
+                run = []
+                for pr in reversed(rows[:idx]):
+                    if pr.get("table") != cur_table \
+                            or pr.get("kind") != "item":
+                        break
+                    shared = 0
+                    for a, b in zip(pr["key"], r["key"]):
+                        if a != b:
+                            break
+                        shared += 1
+                    if shared < 8:
+                        break
+                    run.append(pr)
+                present = [pr[col] for pr in run if pr[col] is not None]
+                if len(run) >= 2 and present:
+                    candidates.append(
+                        ("prefix-sum", sum(present), len(present), None))
             if closed[1] > 0 and ("及び" in r["key"] or "および" in r["key"]
                                   or "・" in r["key"]):
                 candidates.append(("grand", stack_sum() + closed[0],
@@ -999,12 +1066,17 @@ def stack_verify(rows, col, trunc=False):
                 # 値は「直前の合計 + その後の明細」として既にスタック側に
                 # 反映されているため、スタックは変更しない
                 pass
-            elif method in ("grand", "last-two-majors"):
+            elif method in ("grand", "last-two-majors", "parts-sum"):
                 stack = [[fold_value, 1]]
                 open_groups = [None]
                 closed = [0, 0]
                 majors.append(fold_value)
                 majors_all.append(fold_value)
+            elif method == "prefix-sum":
+                # 部分合計の構成明細だけを合計値へ置き換える
+                stack = [[stack_sum() - computed + fold_value,
+                          max(stack_cnt() - k + 1, 1)]]
+                open_groups = [None]
             elif method == "since-total":
                 # 直前の合計以降の明細分だけをこの合計に置き換え、それ
                 # 以前のグループ小計はスタックに残す
@@ -1195,7 +1267,7 @@ def parse_two_col_table(el, strict):
                 grid[ri], ri, lay["width"], label_col)
             label = _row_label(grid[ri], label_col,
                                min(s for s, _ in lay["groups"]))
-            if "1株当たり" in label:
+            if "1株当たり" in label or "1株当り" in label:
                 per_share = True
             if label_carried or overflow or (
                     len(cs) == 1 and _colspan(cs[0]) < lay["width"]):
@@ -1239,7 +1311,7 @@ def parse_two_col_table(el, strict):
                              "label": label})
                 continue
             if bad_cells and all(
-                    re.fullmatch(r"[（(]?\s*単位\s*[:：]\s*"
+                    re.fullmatch(r"[（(]?\s*(?:単位\s*[:：]\s*)?"
                                  r"(?:円|千円|百万円|億円|十億円)\s*[）)]?",
                                  norm(t))
                     for t in bad_cells) \
@@ -1338,6 +1410,7 @@ def parse_cf_table(el):
     prev_unit = None
     col_dates = {"prior": [], "current": [], "opening": []}
     rows = []
+    prev_layout = None  # (width, groups, unit) 継続表の継承用
     # 2列様式の表が無いブロックでは単一期間様式を試す
     single = not any(
         _two_col_layout(t.findall(".//tr"), unit_hint=unit_hint)
@@ -1352,6 +1425,36 @@ def parse_cf_table(el):
         notation = _table_unit_notation(tbl)
         if notation:
             prev_unit = notation
+        if tl is None and prev_layout is not None \
+                and not notation:
+            # 継続表: 見出し行が無くレイアウト判定できない表でも、
+            # 直前表と物理幅が一致し金額列位置のセルがすべて厳格
+            # 文法で読める場合は、直前表のレイアウトを継承する
+            # （BS の継続表と同じ規則）。
+            pwidth, pgroups, punit = prev_layout
+            grid0, width0 = _grid_rows(trs)
+            if width0 == pwidth:
+                first = next((ri for ri, row in enumerate(grid0)
+                              if any(norm(c[0]) for c in row)), None)
+                readable = first is not None
+                has_amount = False
+                if readable:
+                    for row in grid0[first:]:
+                        for start, span in pgroups:
+                            for k in range(span):
+                                try:
+                                    if parse_amount(
+                                            row[start + k][0]) is not None:
+                                        has_amount = True
+                                except ValueError:
+                                    readable = False
+                if readable and has_amount:
+                    unit_name = next(u for u, m in UNITS.items()
+                                     if m == punit)
+                    tl = {"hidx": first - 1, "width": pwidth,
+                          "groups": [(s, cs, unit_name)
+                                     for s, cs in pgroups],
+                          "above": {}}
         if tl is None:
             continue
         hidx = tl["hidx"]
@@ -1370,6 +1473,7 @@ def parse_cf_table(el):
             if dates and not col_dates[colname]:
                 col_dates[colname] = dates
             groups.append((start, span))
+        prev_layout = (width, groups, unit_mult)
         grid, _gw = _grid_rows(trs, with_origin=True)
         label_col = _label_col(grid, hidx, groups)
         for ri in range(hidx + 1, len(trs)):
@@ -1514,8 +1618,9 @@ def cf_key_values(rows):
     def _net_pred(k):
         if _is_adj(k):
             return False
-        # 末尾括弧（（△は減少）等）を除いてから末尾判定する
-        k = re.sub(r"（[^）]*）$", "", k)
+        # 末尾括弧（（△は減少）等）と末尾の「/」（増加/(減少)）を
+        # 除いてから末尾判定する
+        k = re.sub(r"（[^）]*）$", "", k).rstrip("/／")
         return ("増減額" in k or "純増減" in k
                 or "純増加" in k or "純減少" in k
                 or k.endswith("純増") or k.endswith("純減")
@@ -1580,9 +1685,13 @@ def cf_key_values(rows):
     }
 
 
-def cf_identity_checks(rows, trunc=False):
+def cf_identity_checks(rows, trunc=False, _fx_flip=False):
     """CF の恒等式の検算: 営業+投資+財務(+為替) = 純増加額、期首+純増加 = 期末。
 
+    為替行の帰属は印刷位置だけで決めず、位置どおりの帰属で両恒等式
+    が成立しない場合は反対の帰属も試し、成立する帰属が1通りだけの
+    場合にそれを採用する（どちらも成立しない場合は位置どおりの
+    不合格を返す）。許容幅は変えない。
     許容幅は 0.5 × (構成件数 + 1) 単位。戻り値: (checks, missing)
     """
     kv = cf_key_values(rows)
@@ -1596,7 +1705,7 @@ def cf_identity_checks(rows, trunc=False):
     net_idx = next(i for i, r in enumerate(rows) if r is kv["net"])
     if kv["fx"] is not None:
         fx_idx = next(i for i, r in enumerate(rows) if r is kv["fx"])
-        fx_after_net = fx_idx > net_idx
+        fx_after_net = (fx_idx > net_idx) != _fx_flip
     # 調整行の位置: 純増減額より前は第1恒等式、後は第2恒等式
     adj_before = [r for r in kv["adj"]
                   if next(i for i, x in enumerate(rows) if x is r)
@@ -1642,6 +1751,12 @@ def cf_identity_checks(rows, trunc=False):
         for r in rows[beg_idx + 1:end_idx]:
             if id(r) in skip or r.get("kind") not in ("item", "total"):
                 continue
+            if "残高" in r["key"] and ("期首" in r["key"]
+                                       or "期末" in r["key"]):
+                # 期首残高が2行ある様式（連結財政状態計算書計上額と
+                # 振戻後の期首残高）の2行目を調整行として二重に
+                # 数えない
+                continue
             if r[col] is None:
                 continue
             parts2.append(-r[col] if "控除" in r["key"] else r[col])
@@ -1652,6 +1767,12 @@ def cf_identity_checks(rows, trunc=False):
         checks.append({"identity": id2, "col": col, "diff": d2,
                        "tolerance": tol2, "exact": d2 == 0,
                        "within": abs(d2) <= tol2})
+    if not _fx_flip and kv["fx"] is not None \
+            and any(c["within"] is False for c in checks):
+        flipped, _ = cf_identity_checks(rows, trunc, _fx_flip=True)
+        if flipped and all(c["within"] is not False for c in flipped) \
+                and any(c["within"] for c in flipped):
+            return flipped, missing
     return checks, missing
 
 
@@ -1939,7 +2060,9 @@ def _parse_se_table(tbl, block_unit_texts):
             members = [jj for jj, c in components.items()
                        if jj != j and c.get("group_key") == comp["group_key"]
                        and not c["key"].endswith(("合計", "計"))]
-            if len(members) >= 2:
+            if members:
+                # 単一構成列のグループ小計も構成列を確定する
+                # （等値照合が課される）
                 comp["members"] = members
     # データ行（項目名列は金額列より前の文字列列として同定する）
     label_col = _label_col(grid, data_start - 1,
@@ -1969,7 +2092,8 @@ def _is_se_subtotal_row(row):
     小計行では内訳列の値が内部振替を除いた範囲で印刷され、合計列の
     値と範囲が異なる様式があるため、行方向の構成照合の対象から
     外し、列方向の小計照合で担保する。"""
-    return row["key"].endswith(("合計", "小計", "計")) \
+    key = re.sub(r"（[^）]*）$", "", row["key"])
+    return key.endswith(("合計", "小計", "計")) \
         and "残高" not in row["key"] and "現在" not in row["key"]
 
 
@@ -2030,14 +2154,70 @@ def _se_column_roles(parsed, trunc=False):
                              and comps[j].get("members")))]
     leaves = [j for j in cols if j not in (grand, nci, equity)
               and j not in group_totals]
+    # 「合計」で終わらないグループ小計列（その他の包括利益累計額等）:
+    # 列名が他の leaf 列のグループ見出しと一致し、全行で構成列の和と
+    # 一致する場合だけグループ小計として扱う
+    for j in list(leaves):
+        if j == equity_candidate:
+            continue
+        base = comps[j]["key"][:-1] if comps[j]["key"].endswith("計") \
+            else comps[j]["key"]
+        members = [jj for jj in leaves if jj != j
+                   and comps[jj].get("group_key")
+                   in (comps[j]["key"], base)]
+        def fits_members(ms):
+            checked = 0
+            for row in parsed["data_rows"]:
+                if _is_se_subtotal_row(row):
+                    continue
+                if row["values"].get(j) is None:
+                    continue
+                if not any(row["values"].get(m) is not None for m in ms):
+                    continue
+                checked += 1
+                total = sum(row["values"].get(m) or 0 for m in ms)
+                if abs(row["values"][j] - total) > _tol(len(ms), trunc):
+                    return False
+            return checked > 0
+
+        if len(members) < 2 or not fits_members(members):
+            # グループ見出しで構成列が決まらない小計列（累積その他
+            # の包括利益等）は、直前の連続した leaf 列のうち全行で
+            # 一致する範囲がちょうど1つの場合だけそれを構成列とする
+            before = [jj for jj in leaves if jj < j
+                      and jj != equity_candidate]
+            ranges = [before[i:] for i in range(len(before) - 1)]
+            good = [ms for ms in ranges if fits_members(ms)]
+            if len(good) == 1:
+                members = good[0]
+            elif len(members) < 2:
+                continue
+        if len(members) >= 2 and not fits_members(members):
+            # 列方向分割でグループ見出しが付かない構成列が1つある様式:
+            # グループ見出しの無い leaf を1つ加えて一致する集合が
+            # ちょうど1つの場合だけそれを構成列とする
+            extra = [members + [jj] for jj in leaves
+                     if jj != j and jj not in members
+                     and not comps[jj].get("group_key")
+                     and fits_members(members + [jj])]
+            members = extra[0] if len(extra) == 1 else None
+        if members:
+            comps[j]["members"] = members
+            leaves.remove(j)
+            group_totals.append(j)
     if equity is None and equity_candidate in leaves and (
             "帰属する持分" in comps[equity_candidate]["key"]
             or ("親会社" in comps[equity_candidate]["key"]
                 and "持分" in comps[equity_candidate]["key"])):
         # 「親会社の所有者に帰属する持分」（合計なし）列は、全行で
-        # 内訳列合計と一致する場合に限り株主資本合計とする
+        # 印刷階層の構成項（グループ小計を1項とし構成列を除く）の
+        # 合計と一致する場合に限り株主資本合計とする
         cand = equity_candidate
-        members = [j for j in leaves if j != cand]
+        grouped = set()
+        for g in group_totals:
+            grouped |= set(comps[g].get("members") or [])
+        members = [j for j in group_totals if comps[j].get("members")] \
+            + [j for j in leaves if j != cand and j not in grouped]
         checked = 0
         fits_all = bool(members)
         for row in parsed["data_rows"]:
@@ -2055,45 +2235,6 @@ def _se_column_roles(parsed, trunc=False):
         if fits_all and checked:
             equity = cand
             leaves.remove(cand)
-    # 「合計」で終わらないグループ小計列（その他の包括利益累計額等）:
-    # 列名が他の leaf 列のグループ見出しと一致し、全行で構成列の和と
-    # 一致する場合だけグループ小計として扱う
-    for j in list(leaves):
-        base = comps[j]["key"][:-1] if comps[j]["key"].endswith("計") \
-            else comps[j]["key"]
-        members = [jj for jj in leaves if jj != j
-                   and comps[jj].get("group_key")
-                   in (comps[j]["key"], base)]
-        if len(members) < 2:
-            continue
-        def fits_members(ms):
-            checked = 0
-            for row in parsed["data_rows"]:
-                if _is_se_subtotal_row(row):
-                    continue
-                if row["values"].get(j) is None:
-                    continue
-                if not any(row["values"].get(m) is not None for m in ms):
-                    continue
-                checked += 1
-                total = sum(row["values"].get(m) or 0 for m in ms)
-                if abs(row["values"][j] - total) > _tol(len(ms), trunc):
-                    return False
-            return checked > 0
-
-        if not fits_members(members):
-            # 列方向分割でグループ見出しが付かない構成列が1つある様式:
-            # グループ見出しの無い leaf を1つ加えて一致する集合が
-            # ちょうど1つの場合だけそれを構成列とする
-            extra = [members + [jj] for jj in leaves
-                     if jj != j and jj not in members
-                     and not comps[jj].get("group_key")
-                     and fits_members(members + [jj])]
-            members = extra[0] if len(extra) == 1 else None
-        if members:
-            comps[j]["members"] = members
-            leaves.remove(j)
-            group_totals.append(j)
     # グループ小計列の構成列の確定: 構造（グループ見出し）から決めた
     # 構成列で全行の検算が合わない場合は、同じグループ見出しを持つ
     # leaf 列の集合のうち、全行で値が一致するものがちょうど1つある
@@ -2313,9 +2454,12 @@ def _se_verify_period(parsed, roles, period_rows, trunc=False):
                 adj_base = v
                 prev_key = row["key"]
                 continue
-            is_total_label = (row["key"].endswith("合計")
-                              or row["key"].endswith("小計")
-                              or row["key"].endswith("計"))
+            # 小計行ラベル末尾の符号注記（「当期包括損失合計（△）」）
+            # は判定の前に除く
+            _key = re.sub(r"（[^）]*）$", "", row["key"])
+            is_total_label = (_key.endswith("合計")
+                              or _key.endswith("小計")
+                              or _key.endswith("計"))
             leaf_has = any(row["values"].get(c) is not None
                            for c in leaves)
             # leaf 列に値が無く株主資本合計列に値がある行は、その列の
@@ -2328,11 +2472,13 @@ def _se_verify_period(parsed, roles, period_rows, trunc=False):
             # 場合は小計として畳む。明細ラベルは値が偶然一致しても
             # 明細として扱う（振替・配当金等の誤判定防止）。
             fold_label = (
-                ("包括利益" in row["key"]
-                 and "その他の包括利益" not in row["key"])
+                (("包括利益" in row["key"] or "包括損失" in row["key"])
+                 and "その他の包括利益" not in row["key"]
+                 and "その他の包括損失" not in row["key"])
                 or ("所有者" in row["key"] and any(
                     m in row["key"] for m in ("取引", "配分", "拠出")))
-                or row["key"] in ("当期変動額", "持分変動額", "変動額"))
+                or row["key"] in ("当期変動額", "持分変動額", "変動額",
+                                  "当期増減額"))
             fold_match = False
             if fold_label and not is_total_label \
                     and not implicit_subtotal \
@@ -2461,7 +2607,8 @@ def _se_verify_period(parsed, roles, period_rows, trunc=False):
     return {"failures": failures, "counts": counts}
 
 
-def _parse_se_standard(el, block_unit_texts, trunc=False):
+def _parse_se_standard(el, block_unit_texts, trunc=False,
+                       split_stacked=False):
     """SE のテキストブロックを解析し、期間分割と検証までを行う。
 
     期間の分割は決定的に行う:
@@ -2488,6 +2635,33 @@ def _parse_se_standard(el, block_unit_texts, trunc=False):
         for tr in trs:
             tbl.append(_copy.deepcopy(tr))
         return tbl
+
+    if split_stacked:
+        # 列分割した2表が単一 table 要素に縦積みされた様式: 空白行
+        # に続いて注記列を持つヘッダ行が再出現する箇所で分割し、
+        # 既存の列分割結合へ渡す
+        expanded = []
+        for tbl in tables:
+            trs = tbl.findall(".//tr")
+            texts = [[norm(_cell_text(c)) for c in _cells(tr)]
+                     for tr in trs]
+            start = 0
+            for i, row in enumerate(texts):
+                if i <= start or any(row):
+                    continue
+                j = next((k for k in range(i + 1, len(texts))
+                          if any(texts[k])), None)
+                # 空白行の後にグループ見出し行を挟んで注記列を持つ
+                # ヘッダ行が再出現する様式もある
+                hdr = j is not None and any(
+                    any(t in ("注記", "注記番号") for t in texts[k])
+                    and sum(1 for t in texts[k] if t) >= 3
+                    for k in range(j, min(j + 3, len(texts))))
+                if hdr:
+                    expanded.append(combined(trs[start:i]))
+                    start = j
+            expanded.append(combined(trs[start:]) if start else tbl)
+        tables = expanded
 
     parsed_tables = []
     parsed_elems = []
@@ -2792,7 +2966,7 @@ def _try_merge_column_split(tables):
                        if jj != j
                        and c.get("group_key") == comp["group_key"]
                        and not c["key"].endswith("合計")]
-            if len(members) >= 2:
+            if members:
                 comp["members"] = members
     data_rows = []
     for i, j in aligned:
@@ -2821,6 +2995,12 @@ def parse_se(el, block_unit_texts, trunc=False):
     try:
         return _parse_se_standard(el, block_unit_texts, trunc)
     except TextblockFailure as e:
+        if e.code == "strict_grammar":
+            try:
+                return _parse_se_standard(el, block_unit_texts, trunc,
+                                          split_stacked=True)
+            except TextblockFailure:
+                raise e
         if e.code != "layout":
             raise
         try:
@@ -2973,7 +3153,7 @@ def _parse_se_transposed(el, block_unit_texts, trunc=False):
     for tbl in tables:
         grid, width = _expand_grid(tbl)
         if width < 3 or not grid:
-            raise TextblockFailure("layout", "転置様式SE: 表の列数が不足")
+            continue  # 単位だけの小表は本表候補から除外する
         if _se_data_start(grid, width) is None:
             continue  # 単位だけの表など、データ行の無い表は除外する
         hidx = None
@@ -3419,8 +3599,10 @@ def _emit_rows(rows, mult, main_only):
 
 
 _TRUNCATION_RE = re.compile(
-    r"(?:百万円|千円|億円|十億円)(?:未満[はをの]?|単位で|"
-    r"未満の金額については)切り捨て")
+    r"(?:百万円|千円|億円|十億円|単位)未満"
+    r"(?:の(?:端数|金額)(?:については|は|を)?|[はを、]?)?"
+    r"(?:切り捨て|切捨て)"
+    r"|(?:百万円|千円|億円|十億円)単位で(?:切り捨て|切捨て)")
 # 連結財務諸表について四捨五入が明記されている場合は、個別財務諸表や
 # 「従来…切り捨て」の文で切り捨て扱いにしない（許容幅を不当に
 # 広げないため。テキストブロックは連結諸表である）。
@@ -3439,7 +3621,8 @@ def _truncation_stated(zip_path):
                     or not name.endswith("_ixbrl.htm"):
                 continue
             data = z.read(name)
-            if "切り捨て".encode() in data or "四捨五入".encode() in data:
+            if "切り捨て".encode() in data or "切捨て".encode() in data \
+                    or "四捨五入".encode() in data:
                 texts.append(data.decode("utf-8", errors="ignore"))
     if any(_ROUNDING_CONSOLIDATED_RE.search(t) for t in texts):
         return False
@@ -3500,14 +3683,34 @@ def generate_textblock_statements(zip_path, silver_rows, meta):
                 return vals.pop()
         return None
 
+    anchor_basis = [None]  # 現在のテキストブロック要素が示す会計基準
+
     def anchor_compare(parsed_units, mult, key, start, end):
         """要約アンカーとの照合。標準候補に事実があればその照合結果を
         返し（不一致は呼び出し側で不合格）、無ければ旧様式候補を
-        試して一致した場合だけ照合結果を返す。"""
-        c = _compare(parsed_units, mult,
-                     fact_at_any(SUMMARY_ELEMENTS[key], start, end))
-        if c is not None:
-            return c
+        試して一致した場合だけ照合結果を返す。テキストブロック要素名
+        が示す基準（IFRS／米国基準）の要約要素を優先し、別基準の
+        比較数値を当期諸表のアンカーにしない。"""
+        elements = SUMMARY_ELEMENTS[key]
+        if anchor_basis[0]:
+            same = tuple(e for e in elements if anchor_basis[0] in e)
+            other = tuple(e for e in elements if anchor_basis[0] not in e)
+            c = _compare(parsed_units, mult,
+                         fact_at_any(same, start, end))
+            if c is not None:
+                return c
+            # 別基準の比較数値は、一致する場合だけアンカーとして
+            # 採用する（対応基準の事実が無い書類で別基準の値を
+            # 当期諸表の照合先にしない）。
+            c = _compare(parsed_units, mult,
+                         fact_at_any(other, start, end))
+            if c is not None and c["within"]:
+                return c
+        else:
+            c = _compare(parsed_units, mult,
+                         fact_at_any(elements, start, end))
+            if c is not None:
+                return c
         c = _compare(parsed_units, mult,
                      fact_at_any(SUMMARY_FALLBACK.get(key, ()), start, end))
         return c if c is not None and c["within"] else None
@@ -3517,6 +3720,8 @@ def generate_textblock_statements(zip_path, silver_rows, meta):
     if "BS" in blocks:
         try:
             full, el = blocks["BS"]
+            anchor_basis[0] = ("IFRS" if "IFRS" in full else
+                               "USGAAP" if "USGAAP" in full else None)
             unit, col_dates, rows = parse_two_col_table(el, strict=True)
             if col_dates["current"]:
                 # 検証に失敗しても、他種別の期間導出には日付行を使う
@@ -3622,6 +3827,17 @@ def generate_textblock_statements(zip_path, silver_rows, meta):
                     continue
                 c = anchor_compare(row["current"], unit, elem,
                                    cur_end, cur_end)
+                if name == "equity_parent" and c is not None \
+                        and not c["within"] and na_row is not None:
+                    # 要約の親会社持分要素に資本合計（非支配持分込み）
+                    # がタグ付けされている様式では、資本合計行と正確に
+                    # 一致する場合に限り非支配持分込み資本のアンカー
+                    # として扱う。どちらとも合わなければ不合格のまま。
+                    c2 = anchor_compare(na_row["current"], unit, elem,
+                                        cur_end, cur_end)
+                    if c2 is not None and c2["within"]:
+                        c = c2
+                        cc["equity_parent_is_total"] = True
                 cc[name] = c
                 if c is not None and not c["within"]:
                     raise TextblockFailure(
@@ -3667,6 +3883,8 @@ def generate_textblock_statements(zip_path, silver_rows, meta):
                 raise TextblockFailure("period_unknown",
                                        "書類の期間が導けない")
             full, el = blocks["PL"]
+            anchor_basis[0] = ("IFRS" if "IFRS" in full else
+                               "USGAAP" if "USGAAP" in full else None)
             unit, col_dates, rows = parse_two_col_table(el, strict=False)
             rows = classify(rows)
             checks = {"stack": {}, "crosscheck": {}}
@@ -3704,11 +3922,15 @@ def generate_textblock_statements(zip_path, silver_rows, meta):
             rev_cands = []
             after_eps = False
             for r in rows:
-                if "1株当たり" in r.get("label", ""):
+                if "1株当たり" in r.get("label", "") \
+                        or "1株当り" in r.get("label", ""):
                     after_eps = True
                 if after_eps or r.get("kind") not in ("item", "total"):
                     continue
-                if r["key"] in rev_keys:
+                if r["key"] in rev_keys or any(
+                        r["key"].startswith(k + "（") for k in rev_keys):
+                    # 基本名＋括弧書きの限定（「売上収益（酒税控除
+                    # 後）」等）も収益候補にする
                     rev_cands.append(r)
             if not any(r.get("main") for r in rev_cands):
                 pass  # 本表候補が無ければ非本表の候補も使う（従来どおり）
@@ -3720,7 +3942,8 @@ def generate_textblock_statements(zip_path, silver_rows, meta):
             in_rev = False
             rev_items = []
             for r in rows:
-                if "1株当たり" in r.get("label", ""):
+                if "1株当たり" in r.get("label", "") \
+                        or "1株当り" in r.get("label", ""):
                     break
                 if r.get("kind") == "header" and "その他" not in r["key"] \
                         and (
@@ -3755,11 +3978,14 @@ def generate_textblock_statements(zip_path, silver_rows, meta):
                         if any(r["current"] is not None for r in items)
                         else None})
             if not rev_cands:
-                # 「提携からの収益」のように収益源泉を冠する単一収益行
+                # 「提携からの収益」のように収益源泉を冠する単一収益行。
+                # 金融収益・その他の収益・持分法投資利益など収益本体
+                # でない行は候補にしない
                 for r in rows:
                     if r.get("kind") == "item" and r.get("main") \
                             and r["key"].endswith("収益") \
-                            and "その他" not in r["key"]:
+                            and not r["key"].startswith(
+                                ("金融", "その他", "持分法")):
                         rev_cands.append(r)
                         break
             rev_matches = []
@@ -3786,6 +4012,19 @@ def generate_textblock_statements(zip_path, silver_rows, meta):
                 row = _first_row(rows, keys, main_only=False)
                 c = anchor_compare(row["current"], unit, elem,
                                    cur_start, cur_end) if row else None
+                if name == "operating_income" and (
+                        c is None or not c["within"]):
+                    # 要約の営業利益が調整後営業利益でタグ付けされて
+                    # いる様式では、調整後営業利益／損失の行と正確に
+                    # 一致する場合に限りその候補で照合を通す
+                    adj = _first_row(
+                        rows, ("調整後営業利益", "調整後営業損失"),
+                        main_only=False)
+                    if adj is not None:
+                        c2 = anchor_compare(adj["current"], unit, elem,
+                                            cur_start, cur_end)
+                        if c2 is not None and c2["within"]:
+                            c = c2
                 checks["crosscheck"][name] = c
                 other_checks[name] = c
             if anchor is None:
@@ -3797,8 +4036,7 @@ def generate_textblock_statements(zip_path, silver_rows, meta):
                     + SUMMARY_FALLBACK.get("revenues", ()),
                     cur_start, cur_end)
                 tax_c = other_checks["profit_before_tax"]
-                if rev_cands and all(cand["current"] is None
-                                     for cand in rev_cands) \
+                if all(cand["current"] is None for cand in rev_cands) \
                         and rev_fact is None \
                         and tax_c is not None and tax_c["within"]:
                     checks["crosscheck"]["alternative_anchor"] = \
@@ -3847,6 +4085,8 @@ def generate_textblock_statements(zip_path, silver_rows, meta):
                 raise TextblockFailure("period_unknown",
                                        "書類の期間が導けない")
             full, el = blocks["CF"]
+            anchor_basis[0] = ("IFRS" if "IFRS" in full else
+                               "USGAAP" if "USGAAP" in full else None)
             unit, col_dates, rows = parse_cf_table(el)
             rows = classify(rows)
             checks = {"identity": {}, "crosscheck": {}}
@@ -3904,6 +4144,8 @@ def generate_textblock_statements(zip_path, silver_rows, meta):
     # ---- BS の現金の照合（オリックス型の定義差は説明済みとして扱う） ----
     if "BS" in parsed:
         p = parsed["BS"]
+        anchor_basis[0] = ("IFRS" if "IFRS" in p["full"] else
+                           "USGAAP" if "USGAAP" in p["full"] else None)
         unit = p["unit"]
         cur_end = p["dates"][1]
         cash_row = p["cash"]
@@ -4002,6 +4244,8 @@ def generate_textblock_statements(zip_path, silver_rows, meta):
                 raise TextblockFailure("period_unknown",
                                        "書類の期間が導けない")
             full, el = blocks["SE"]
+            anchor_basis[0] = ("IFRS" if "IFRS" in full else
+                               "USGAAP" if "USGAAP" in full else None)
             unit_texts = []
             node = el
             for _ in range(4):

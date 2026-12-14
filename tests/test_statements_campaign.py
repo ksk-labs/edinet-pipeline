@@ -3050,7 +3050,8 @@ class BsPlSegmentFixTest(unittest.TestCase):
             report["PL"]["checks"]["crosscheck"]["alternative_anchor"],
             "profit_before_tax")
 
-    def _segment_build(self, printed_cons, tagged_cons):
+    def _segment_build(self, printed_cons, tagged_cons,
+                       printed_seg=100, tagged_seg=100):
         # 差異調整表: 報告セグメント計100＋調整△20。印刷された
         # 連結計上額とタグ付け値を与えて取り込み可否を見る。
         jppfs = ("http://disclosure.edinet-fsa.go.jp/taxonomy/jppfs/"
@@ -3065,7 +3066,8 @@ class BsPlSegmentFixTest(unittest.TestCase):
             'StatementsTextBlock"><table>'
             "<tr><td>利益</td><td>前連結会計年度（百万円）</td>"
             "<td>当連結会計年度（百万円）</td></tr>"
-            "<tr><td>報告セグメント計</td><td>90</td><td>100</td></tr>"
+            "<tr><td>報告セグメント計</td><td>90</td>"
+            f"<td>{printed_seg}</td></tr>"
             "<tr><td>全社費用</td><td>△10</td><td>△20</td></tr>"
             f"<tr><td>連結財務諸表計上額</td><td>80</td>"
             f"<td>{printed_cons}</td></tr>"
@@ -3096,7 +3098,8 @@ class BsPlSegmentFixTest(unittest.TestCase):
             self._fact("jppfs_cor:OperatingIncome", "2024-04-01",
                        "2025-03-31", 80_000_000.0),
             self._fact("jppfs_cor:OperatingIncome", "2025-04-01",
-                       "2026-03-31", 100_000_000.0, dimension=total_dim),
+                       "2026-03-31", tagged_seg * 1_000_000.0,
+                       dimension=total_dim),
             self._fact("jppfs_cor:OperatingIncome", "2024-04-01",
                        "2025-03-31", 90_000_000.0, dimension=total_dim),
         ]
@@ -3122,6 +3125,25 @@ class BsPlSegmentFixTest(unittest.TestCase):
         metric = doc["segments"][0]["reconciliation"]["metrics"][0]
         self.assertIsNone(metric["consolidated"][0])
         self.assertIsNone(metric["segment_total"][0])
+
+    def test_segment_printed_segment_total_typo_uses_tagged(self):
+        # SEG-A: 印刷された報告セグメント計だけ誤り（110、タグ付け
+        # 100＋調整△20＝連結計上額80）ならタグ付け値を出力して
+        # 取り込む。タグ付け基準列でも合わなければ partial のまま。
+        doc, _stats, _status, reasons = self._segment_build(
+            80, 80, printed_seg=110, tagged_seg=100)
+        self.assertFalse(any("SEGMENT_RECONCILIATION" in r
+                             for r in reasons), reasons)
+        metric = doc["segments"][0]["reconciliation"]["metrics"][0]
+        self.assertEqual(metric["segment_total"][0], 100_000_000.0)
+        verif = metric["verification"][0]
+        self.assertEqual(verif["segment_total_source"], "tagged")
+        self.assertEqual(verif["printed_segment_total"], 110_000_000)
+        doc, _stats, status, reasons = self._segment_build(
+            80, 80, printed_seg=110, tagged_seg=105)
+        self.assertEqual(status, "partial")
+        self.assertTrue(any(r.endswith(":identity") for r in reasons),
+                        reasons)
 
     def test_segment_periods_from_meta_when_bs_only(self):
         # SEGEMPTY-1: 連結は BS のみでも書類メタ期間と指標事実から
@@ -3227,6 +3249,13 @@ class BsPlSegmentFixTest(unittest.TestCase):
         self.assertEqual(by_label["前期末残高"], [[100.0, 100.0]])
         self.assertEqual(by_label["新株の発行"], [[10.0, 10.0]])
         self.assertEqual(by_label["当期末残高"], [[110.0, 110.0]])
+        # SE-10: 期首行ラベルが「当期首残高」の旧様式も組み立てる
+        rows2 = [dict(r, label_ja="当期首残高")
+                 if r["label_ja"] == "前期末残高" else r for r in rows]
+        doc, _stats, status, reasons = self._build(
+            {}, silver, linkroles=[{"uri": se_uri}],
+            se_trees={se_uri: {"rows": rows2}})
+        self.assertEqual((status, reasons), ("ok", []))
 
     def test_silver_conflict_resolved_by_instance_fact(self):
         # SILVER-1: manifest 外セット混入による競合は、原典
@@ -3278,3 +3307,472 @@ class BsPlSegmentFixTest(unittest.TestCase):
         doc, _stats, status, reasons = self._build(trees, silver)
         self.assertEqual(status, "partial")
         self.assertIn("SILVER_VALUE_CONFLICT:1", reasons)
+
+
+class V10FixTest(unittest.TestCase):
+    """版10修正（2026-12-15 分類 B1・B2・B4・B5/P3・P1・P2・P4・P5・
+    P6・P7、SE-1・SE-2・SE-5・SE-6・SE-8・SE-9・SE-10、CF-1〜CF-5、
+    PL-1、SEG-M1・SEG-M2・SEG-A・SEG-C）の回帰テスト。検証基準・
+    許容幅を緩めていないこともあわせて確認する。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def _tb_row(self, label, kind, current):
+        return {"kind": kind, "label": label,
+                "key": textblock.label_key(label), "table": 0,
+                "main": True, "prior": current, "current": current,
+                "opening": None, "prior_sub": None, "current_sub": None,
+                "opening_sub": None}
+
+    def _parse(self, html, strict=False):
+        el = textblock.etree.fromstring(f"<div>{html}</div>")
+        return textblock.parse_two_col_table(el, strict=strict)
+
+    def _tb_zip(self, blocks, extra_text=""):
+        path = os.path.join(self.tmp, "tb.zip")
+        body = "".join(
+            f'<ix:nonNumeric name="jpcrp_cor:{name}">{html}'
+            "</ix:nonNumeric>" for name, html in blocks.items())
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr("XBRL/PublicDoc/doc_ixbrl.htm",
+                        f"<html><body>{extra_text}{body}</body></html>")
+        return path
+
+    def _tb_table(self, rows, unit="百万円"):
+        trs = "".join(
+            "<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>"
+            for row in rows)
+        return (f"<table><tr><td colspan='3'>(単位：{unit})</td></tr>"
+                "<tr><td></td>"
+                "<td>前連結会計年度（2025年3月31日）</td>"
+                "<td>当連結会計年度（2026年3月31日）</td></tr>"
+                f"{trs}</table>")
+
+    def _summary(self, element, start, end, value_million):
+        return {"element": element, "context_start": start,
+                "context_end": end, "dimension": "",
+                "value": value_million * 1_000_000.0}
+
+    def test_stack_parts_sum_and_prefix_sum(self):
+        # B1: 部見出し様式の「負債及び資本合計」は負債合計＋資本合計
+        # で検算する（資産側を含む和では二重計上になる）
+        rows = [
+            self._tb_row("資産の部", "section", None),
+            self._tb_row("現金", "item", 100),
+            self._tb_row("資産合計", "total", 100),
+            self._tb_row("負債の部", "section", None),
+            self._tb_row("借入金", "item", 40),
+            self._tb_row("負債合計", "total", 40),
+            self._tb_row("資本の部", "section", None),
+            self._tb_row("資本金", "item", 60),
+            self._tb_row("資本合計", "total", 60),
+            self._tb_row("負債及び資本合計", "total", 100),
+        ]
+        checks, _ = textblock.stack_verify(rows, "current")
+        self.assertTrue(all(c["within"] for c in checks), checks)
+        self.assertIn("parts-sum", [c["method"] for c in checks])
+        # 合わない総合計は従来どおり不合格
+        rows[-1] = self._tb_row("負債及び資本合計", "total", 105)
+        checks, _ = textblock.stack_verify(rows, "current")
+        self.assertTrue(any(not c["within"] for c in checks), checks)
+        # P6: 帰属内訳の部分合計は接頭辞を共有する直前明細の和
+        rows = [
+            self._tb_row("当期利益", "item", 80),
+            self._tb_row("親会社の所有者", "item", 71),
+            self._tb_row("非支配持分", "item", 9),
+            self._tb_row("親会社の所有者に帰属する継続事業から生じた"
+                         "当期利益", "item", 68),
+            self._tb_row("親会社の所有者に帰属する非継続事業から生じた"
+                         "当期利益", "item", 3),
+            self._tb_row("親会社の所有者に帰属する当期利益合計",
+                         "total", 71),
+        ]
+        checks, _ = textblock.stack_verify(rows, "current")
+        self.assertTrue(all(c["within"] for c in checks), checks)
+        self.assertIn("prefix-sum", [c["method"] for c in checks])
+
+    def test_truncation_notation_variants(self):
+        # B2/CF-5: 切り捨て明記の表記ゆれを検出する。四捨五入明記が
+        # 連結財務諸表についてある場合は切り捨て扱いにしない
+        for note in ("百万円未満の端数を切り捨てて表示",
+                     "百万円未満の端数は切り捨て",
+                     "百万円未満の金額を切り捨て",
+                     "単位未満を切り捨て",
+                     "百万円未満を切捨て",
+                     "千円未満を切捨て",
+                     "単位未満切捨て",
+                     "百万円未満の端数は切捨てで表示"):
+            path = self._tb_zip({}, extra_text=f"<p>{note}</p>")
+            self.assertTrue(textblock._truncation_stated(path), note)
+        path = self._tb_zip(
+            {}, extra_text="<p>連結財務諸表の金額は百万円未満を四捨五入"
+                           "して表示。個別財務諸表は百万円未満の端数を"
+                           "切り捨てて表示</p>")
+        self.assertFalse(textblock._truncation_stated(path))
+        path = self._tb_zip({}, extra_text="<p>表示単位未満の端数処理"
+                                          "については注記を参照</p>")
+        self.assertFalse(textblock._truncation_stated(path))
+
+    def test_pl_per_share_variants(self):
+        # P4: 節見出し行の「（円）」だけのセルは構造行
+        # P5: 「1株当り」表記でも1株当たり節として小数セルを読む
+        _unit, _dates, rows = self._parse(
+            "<table><tr><td colspan='3'>(単位：百万円)</td></tr>"
+            "<tr><td></td>"
+            "<td>前連結会計年度（自 2024年4月1日 至 2025年3月31日）</td>"
+            "<td>当連結会計年度（自 2025年4月1日 至 2026年3月31日）</td></tr>"
+            "<tr><td>売上収益</td><td>900</td><td>1,000</td></tr>"
+            "<tr><td>1株当り当期利益</td><td>(円)</td><td>（円）</td></tr>"
+            "<tr><td>基本的1株当り当期利益</td>"
+            "<td>84.15</td><td>90.20</td></tr></table>")
+        self.assertEqual(
+            next(r for r in rows if r.get("key") == "売上収益")["current"],
+            1000)
+        # 金額値と単位セルが混在する行は従来どおり不合格
+        with self.assertRaises(textblock.TextblockFailure):
+            self._parse(
+                "<table><tr><td colspan='3'>(単位：百万円)</td></tr>"
+                "<tr><td></td>"
+                "<td>前連結会計年度（自 2024年4月1日 至 2025年3月31日）</td>"
+                "<td>当連結会計年度（自 2025年4月1日 至 2026年3月31日）</td></tr>"
+                "<tr><td>売上収益</td><td>900</td><td>（円）</td></tr>"
+                "</table>")
+
+    def test_cf_identity_variants(self):
+        # CF-1: 為替行の印刷位置と帰属が逆でも、成立する帰属が
+        # 1通りだけなら採用する。CF-2: 期首残高2行を二重に数えない。
+        # CF-3: 純増減ラベル「増加/(減少)」を特定する。
+        def row(label, v):
+            return {"kind": "item", "label": label,
+                    "key": textblock.label_key(label), "table": 0,
+                    "main": True, "prior": v, "current": v,
+                    "opening": None}
+        rows = [
+            row("営業活動によるキャッシュ・フロー", 100),
+            row("投資活動によるキャッシュ・フロー", -30),
+            row("財務活動によるキャッシュ・フロー", -20),
+            row("現金及び現金同等物の増加/(減少)", 50),
+            row("現金及び現金同等物の期首残高（連結財政状態計算書計上額）",
+                200),
+            row("売却目的で保有する資産の振戻額", 5),
+            row("現金及び現金同等物の期首残高", 205),
+            row("現金及び現金同等物に係る換算差額", -3),
+            row("現金及び現金同等物の期末残高", 252),
+        ]
+        # 増減額は営業+投資+財務のみ、為替は期首+増減+為替=期末側
+        # （205+50-3=252）。印刷位置は期首・期末間だが帰属は同じ。
+        rows = textblock.classify(rows)
+        checks, missing = textblock.cf_identity_checks(rows)
+        self.assertEqual(missing, [])
+        self.assertTrue(all(c["within"] for c in checks), checks)
+        # 為替が純増減に含まれ、印刷位置は期首・期末間の形
+        rows2 = [
+            row("営業活動によるキャッシュ・フロー", 100),
+            row("投資活動によるキャッシュ・フロー", -30),
+            row("財務活動によるキャッシュ・フロー", -20),
+            row("現金及び現金同等物の増加額", 47),
+            row("現金及び現金同等物の期首残高", 200),
+            row("現金及び現金同等物に係る換算差額", -3),
+            row("現金及び現金同等物の期末残高", 247),
+        ]
+        rows2 = textblock.classify(rows2)
+        checks, missing = textblock.cf_identity_checks(rows2)
+        self.assertTrue(all(c["within"] for c in checks), checks)
+        # どちらの帰属でも成立しない場合は不合格のまま
+        rows2[-1] = row("現金及び現金同等物の期末残高", 260)
+        rows2 = textblock.classify(rows2)
+        checks, _ = textblock.cf_identity_checks(rows2)
+        self.assertTrue(any(c["within"] is False for c in checks), checks)
+
+    def test_cf_continuation_table_without_header(self):
+        # CF-4: ヘッダの無い継続表が直前表のレイアウトを継承する
+        html = (
+            "<table><tr><td colspan='3'>(単位：百万円)</td></tr>"
+            "<tr><td></td>"
+            "<td>前連結会計年度（自 2024年4月1日 至 2025年3月31日）</td>"
+            "<td>当連結会計年度（自 2025年4月1日 至 2026年3月31日）</td></tr>"
+            "<tr><td>営業活動によるキャッシュ・フロー</td>"
+            "<td>90</td><td>100</td></tr></table>"
+            "<table>"
+            "<tr><td>投資活動によるキャッシュ・フロー</td>"
+            "<td>△30</td><td>△40</td></tr>"
+            "<tr><td>財務活動によるキャッシュ・フロー</td>"
+            "<td>△20</td><td>△10</td></tr>"
+            "<tr><td>現金及び現金同等物の増加額</td>"
+            "<td>40</td><td>50</td></tr>"
+            "<tr><td>現金及び現金同等物の期首残高</td>"
+            "<td>160</td><td>200</td></tr>"
+            "<tr><td>現金及び現金同等物の期末残高</td>"
+            "<td>200</td><td>250</td></tr></table>")
+        el = textblock.etree.fromstring(f"<div>{html}</div>")
+        _unit, _dates, rows = textblock.parse_cf_table(el)
+        rows = textblock.classify(rows)
+        checks, missing = textblock.cf_identity_checks(rows)
+        self.assertEqual(missing, [])
+        self.assertTrue(all(c["within"] for c in checks), checks)
+
+    def test_anchor_basis_and_variants(self):
+        # B5/P3: IFRS書類では別基準（米国基準）の要約事実より
+        # IFRS要約を優先する。B4: 資本合計が親会社持分要素で
+        # タグ付けされていても資本合計行との一致で通す。
+        # P1: 調整後営業利益、P2: 括弧付き売上収益行。
+        meta = {"periodStart": "2025-04-01", "periodEnd": "2026-03-31"}
+        bs = self._tb_table([
+            ["資産", "", ""],
+            ["現金及び現金同等物", "60", "62"],
+            ["その他資産", "40", "48"],
+            ["資産合計", "100", "110"],
+            ["負債及び資本", "", ""],
+            ["負債", "", ""],
+            ["借入金", "45", "50"],
+            ["負債合計", "45", "50"],
+            ["資本", "", ""],
+            ["親会社の所有者に帰属する持分", "50", "55"],
+            ["非支配持分", "5", "5"],
+            ["資本合計", "55", "60"],
+            ["負債及び資本合計", "100", "110"],
+        ])
+        pl = self._tb_table([
+            ["売上収益（酒税込み）", "1,100", "1,200"],
+            ["酒税", "△100", "△200"],
+            ["売上収益（酒税控除後）", "1,000", "1,000"],
+            ["金融収益", "10", "12"],
+            ["調整後営業利益", "90", "100"],
+            ["営業利益", "80", "95"],
+            ["税引前当期純利益", "85", "98"],
+        ])
+        blocks = {
+            "ConsolidatedStatementOfFinancialPositionIFRSTextBlock": bs,
+            "ConsolidatedStatementOfIncomeIFRSTextBlock": pl,
+        }
+        silver = [
+            # 米国基準の比較数値（別基準）と IFRS 要約が併存する
+            self._summary(
+                "jpcrp_cor:TotalAssetsUSGAAPSummaryOfBusinessResults",
+                "2026-03-31", "2026-03-31", 999),
+            self._summary(
+                "jpcrp_cor:TotalAssetsIFRSSummaryOfBusinessResults",
+                "2026-03-31", "2026-03-31", 110),
+            # 資本合計60が親会社持分要素でタグ付けされている
+            self._summary(
+                "jpcrp_cor:EquityAttributableToOwnersOfParentIFRS"
+                "SummaryOfBusinessResults",
+                "2026-03-31", "2026-03-31", 60),
+            self._summary(
+                "jpcrp_cor:RevenuesUSGAAPSummaryOfBusinessResults",
+                "2025-04-01", "2026-03-31", 999),
+            self._summary(
+                "jpcrp_cor:RevenueIFRSSummaryOfBusinessResults",
+                "2025-04-01", "2026-03-31", 1000),
+            self._summary(
+                "jpcrp_cor:OperatingIncomeLossIFRS"
+                "SummaryOfBusinessResults",
+                "2025-04-01", "2026-03-31", 100),
+            self._summary(
+                "jpcrp_cor:ProfitLossBeforeTaxIFRS"
+                "SummaryOfBusinessResults",
+                "2025-04-01", "2026-03-31", 98),
+        ]
+        statements, report = textblock.generate_textblock_statements(
+            self._tb_zip(blocks), silver, meta)
+        self.assertEqual(report["BS"]["status"], "ok", report)
+        self.assertEqual(report["PL"]["status"], "ok", report)
+        self.assertIn("BS", statements)
+        self.assertIn("PL", statements)
+
+    def test_pl_no_revenue_alt_anchor(self):
+        # P7: 収益行も収益要約事実も無く、金融収益だけがある場合は
+        # 税引前損失アンカーの一致で代替を認める
+        meta = {"periodStart": "2025-04-01", "periodEnd": "2026-03-31"}
+        pl = self._tb_table([
+            ["研究開発費", "200", "300"],
+            ["一般管理費", "50", "60"],
+            ["金融収益", "10", "12"],
+            ["営業損失", "△240", "△348"],
+            ["税引前当期損失", "△240", "△348"],
+        ])
+        blocks = {"ConsolidatedStatementOfIncomeIFRSTextBlock": pl}
+        silver = [
+            self._summary(
+                "jpcrp_cor:ProfitLossBeforeTaxIFRS"
+                "SummaryOfBusinessResults",
+                "2025-04-01", "2026-03-31", -348),
+            self._summary(
+                "jpcrp_cor:OperatingIncomeLossIFRS"
+                "SummaryOfBusinessResults",
+                "2025-04-01", "2026-03-31", -348),
+        ]
+        _statements, report = textblock.generate_textblock_statements(
+            self._tb_zip(blocks), silver, meta)
+        self.assertEqual(report["PL"]["status"], "ok", report)
+
+    def test_segment_reconciliation_variants(self):
+        # SEG-M1: 先頭行「セグメント利益」を報告セグメント計として読む
+        raw = [
+            ["利益", "前連結会計年度（百万円）", "当連結会計年度（百万円）"],
+            ["セグメント利益", "23,783", "23,779"],
+            ["セグメント間取引消去", "△103", "1"],
+            ["その他", "△603", "△1,561"],
+            ["連結損益計算書の経常利益", "23,077", "22,219"],
+        ]
+        parsed, skipped = generator.parse_segment_reconciliation_table(raw)
+        self.assertEqual(skipped, 0)
+        self.assertEqual(parsed[0]["segment_total"],
+                         {1: 23_783_000_000, 0: 23_779_000_000})
+        # SEG-M2: 合体行を2行に分けて読む
+        raw = [
+            ["売上高", "前連結会計年度（百万円）",
+             "当連結会計年度（百万円）"],
+            ["報告セグメント計 本社管理部門及び各報告セグメント間の"
+             "相殺消去", "21 -", "41 △17"],
+            ["連結財務諸表の売上高", "21", "23"],
+        ]
+        parsed, skipped = generator.parse_segment_reconciliation_table(raw)
+        self.assertEqual(skipped, 0)
+        self.assertEqual(parsed[0]["segment_total"],
+                         {1: 21_000_000, 0: 41_000_000})
+        self.assertEqual(parsed[0]["items"][0]["values"],
+                         {1: None, 0: -17_000_000})
+        # SEG-C: 内訳行が続く行の括弧付き計上額は内訳金額として読む
+        raw = [
+            ["", "報告セグメント計", "その他", "調整額",
+             "連結財務諸表計上額"],
+            ["", "前連結会計年度（百万円）", "前連結会計年度（百万円）",
+             "前連結会計年度（百万円）", "前連結会計年度（百万円）"],
+            ["特別損失", "248", "-", "△233", "(14)"],
+            ["（関係会社株式評価損）", "164", "-", "△149", "(14)"],
+            ["（抱合せ株式消滅差損）", "83", "-", "△83", "(―)"],
+        ]
+        parsed, skipped = generator.parse_segment_reconciliation_table(raw)
+        self.assertEqual(skipped, 0)
+        by_label = {p["metric_label"]: p for p in parsed}
+        self.assertEqual(by_label["特別損失"]["consolidated"],
+                         {1: 14_000_000})
+
+    def test_combined_income_block_absent(self):
+        # PL-1: 損益・包括利益合併要素で表も金額も無ければ absent
+        path = self._tb_zip({
+            "ConsolidatedStatementOfIncomeAndConsolidatedStatementOf"
+            "ComprehensiveIncomeTextBlock":
+                "<p>連結損益計算書は作成しておりません。</p>",
+        })
+        blocks = textblock.load_statement_blocks(path)
+        self.assertIn("PL", blocks)
+        self.assertTrue(textblock._block_absent(blocks["PL"][1]))
+
+    def _se_parsed(self, cols, rows):
+        comps = {}
+        for j, (key, group) in enumerate(cols, start=1):
+            comps[j] = {"key": key, "label_ja": key, "span": None,
+                        "col": j, "group_key": group,
+                        "group_label": group, "bare": None}
+        data = [{"label": label, "key": textblock.label_key(label),
+                 "values": {j + 1: v for j, v in enumerate(vals)}}
+                for label, vals in rows]
+        return {"unit_mult": 1_000_000, "components": comps,
+                "data_rows": data, "width": len(cols) + 1}
+
+    def _se_verify(self, parsed):
+        roles = textblock._se_column_roles(parsed)
+        return roles, textblock._se_verify_period(
+            parsed, roles, parsed["data_rows"])["failures"]
+
+    def test_se_cumulative_oci_and_parent_without_total(self):
+        # SE-1: 累積その他の包括利益の小計列と「合計」なし親会社持分列
+        parsed = self._se_parsed(
+            [("資本金", None), ("利益剰余金", None),
+             ("売却可能金融資産評価損益", None),
+             ("在外営業活動体の換算損益", None),
+             ("累積その他の包括利益", None),
+             ("親会社の所有者に帰属する持分", None),
+             ("非支配持分", None), ("資本合計", None)],
+            [("期首残高", [10, 50, 2, 3, 5, 65, 5, 70]),
+             ("当期利益", [None, 10, None, None, None, 10, None, 10]),
+             ("その他の包括利益", [None, None, 1, -1, 0, 0, None, 0]),
+             ("期末残高", [10, 60, 3, 2, 5, 75, 5, 80])])
+        roles, failures = self._se_verify(parsed)
+        self.assertEqual(failures, [])
+        self.assertEqual(roles["equity"], 6)
+        self.assertIn(5, roles["group_totals"])
+        self.assertEqual(parsed["components"][5]["members"], [3, 4])
+
+    def test_se_subtotal_sign_note_and_increase_row(self):
+        # SE-2: 「当期包括損失合計（△）」を小計行として畳む
+        # SE-6: 「当期増減額」行を期間総変動の小計として畳む
+        parsed = self._se_parsed(
+            [("利益剰余金", None), ("株主資本合計", None),
+             ("資本合計", None)],
+            [("期首残高", [100, 100, 100]),
+             ("当期損失", [-10, -10, -10]),
+             ("その他の包括損失", [-4, -4, -4]),
+             ("当期包括損失合計（△）", [-14, -14, -14]),
+             ("配当金", [-3, -3, -3]),
+             ("所有者との取引額合計", [-3, -3, -3]),
+             ("当期増減額", [-17, -17, -17]),
+             ("期末残高", [83, 83, 83])])
+        _roles, failures = self._se_verify(parsed)
+        self.assertEqual(failures, [])
+
+    def test_se_single_member_group_total(self):
+        # SE-5: 単一構成列のグループ小計列
+        parsed = self._se_parsed(
+            [("資本金", None),
+             ("売却可能金融資産", "その他の資本の構成要素"),
+             ("その他の資本の構成要素合計", "その他の資本の構成要素"),
+             ("株主資本合計", None), ("資本合計", None)],
+            [("期首残高", [10, 5, 5, 15, 15]),
+             ("その他の包括利益", [None, 2, 2, 2, 2]),
+             ("期末残高", [10, 7, 7, 17, 17])])
+        parsed["components"][3]["members"] = [2]
+        roles, failures = self._se_verify(parsed)
+        self.assertEqual(failures, [])
+        self.assertIn(3, roles["group_totals"])
+
+    def _se_element(self, tables):
+        html = "<div>" + "".join(
+            "<table>" + "".join(
+                "<tr>" + "".join(f"<td>{c}</td>" for c in row) + "</tr>"
+                for row in table) + "</table>"
+            for table in tables) + "</div>"
+        return textblock.etree.fromstring(html)
+
+    def test_se_stacked_column_split_table(self):
+        # SE-8: 列分割2表が単一 table に縦積みされた様式
+        rows = [
+            ["", "注記", "資本金", "利益剰余金"],
+            ["2016年1月1日残高", "", "10", "5"],
+            ["当期利益", "", "－", "3"],
+            ["2016年12月31日残高", "", "10", "8"],
+            ["", "", "", ""],
+            ["", "注記", "株主資本合計", "資本合計"],
+            ["2016年1月1日残高", "", "15", "15"],
+            ["当期利益", "", "3", "3"],
+            ["2016年12月31日残高", "", "18", "18"],
+        ]
+        se = textblock.parse_se(self._se_element([rows]),
+                                ["(単位：百万円)"])
+        self.assertEqual(len(se["periods"]), 2)
+
+    def test_se_transposed_unit_only_small_table(self):
+        # SE-9: 転置様式の前に置かれた単位だけの小表を除外する
+        rows = [
+            ["", "注記", "前連結会計年度（自 2016年4月1日 至 2017年3月31日）",
+             "当連結会計年度（自 2017年4月1日 至 2018年3月31日）"],
+            ["資本金", "", "", ""],
+            ["期首残高", "", "10", "10"],
+            ["期末残高", "", "10", "10"],
+            ["利益剰余金", "", "", ""],
+            ["期首残高", "", "5", "8"],
+            ["当期利益", "", "3", "2"],
+            ["期末残高", "", "8", "10"],
+            ["株主資本合計", "", "18", "20"],
+            ["資本合計", "", "18", "20"],
+        ]
+        unit_table = [["（単位：百万円）"]]
+        se = textblock.parse_se(
+            self._se_element([unit_table, rows]), [])
+        self.assertTrue(se.get("transposed"))
+        self.assertEqual(
+            textblock._se_verify_transposed(se)["failures"], [])
