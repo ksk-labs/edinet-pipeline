@@ -357,3 +357,25 @@ Limits ページで確認済み）を超えた。コード側の計算は 99,926
   Python 387件合格。
 - 実地確認（デプロイ後の応答での ACAO の確認）はマージ・デプロイ
   後にメインが行う。本修正の範囲はコードとテストと本記録まで。
+
+## 修正（2026-12-14、入力ダウンロード破損への対応）
+
+- 症状: D1 初期投入の再実行で、HF から取得した
+  master_companies.parquet 等が途中までしか書けていない状態で
+  確定し、pyarrow の読み込みが「Parquet magic bytes not found in
+  footer」で落ちた。2026-12-14 に繰り返し発生した。
+- 根本原因: download_inputs が shutil.copyfileobj で読み切った
+  ものとして os.replace で確定していた。copyfileobj は接続切断に
+  よる短い読み取りを例外にしないため、長さの検証が無いまま
+  破損ファイルが正本の位置に入っていた。
+- 修正: 確定前に完全性を確認する _verify_download を追加した。
+  Content-Length がある場合は実バイト数と照合し、parquet は
+  末尾マジック PAR1 も確認する（Content-Length が無い応答でも
+  parquet の破損は検出できる）。不一致は OSError として既存の
+  再試行（最大3回）に乗せる。再試行を使い切った場合は例外で
+  終わり、既存の確定済みファイルは上書きされない。
+- テスト: tests/test_serving_sync.py に DownloadInputsTest 3件を
+  追加した（短い読み取りで再試行して完全なファイルだけが確定
+  すること、Content-Length 無しでもマジック不一致で再試行する
+  こと、再試行を使い切っても既存ファイルが残ること）。検証の
+  呼び出しを外すと3件とも落ちることを確認した。
