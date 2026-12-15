@@ -1949,8 +1949,7 @@ class FailureRecordTest(unittest.TestCase):
                             "workflows", "statements_campaign.yml")
         with open(path, encoding="utf-8") as fh:
             workflow = fh.read()
-        # manifest / run / aggregate / migrate-layout（一時）の
-        # 4ジョブすべてが対象。移行完了後に3へ戻す。
+        # manifest / run / aggregate / daily の4ジョブすべてが対象。
         self.assertEqual(
             workflow.count("            work/statements/failure.txt"), 4)
         self.assertEqual(workflow.count("-stderr"), 8)
@@ -2123,10 +2122,9 @@ class FailureRecordTest(unittest.TestCase):
 
     def test_workflow_creates_work_dir_before_tee(self):
         # tee の出力先 work/ が無いと tee が起動直後に失敗し、
-        # 結果印字の BrokenPipeError でジョブが落ちる。全ジョブ
-        # （migrate-layout は一時）の tee ステップで先に作ること。
-        # manifest の索引取得ステップ分と合わせて5か所。
-        # 移行完了後に4へ戻す。
+        # 結果印字の BrokenPipeError でジョブが落ちる。全ジョブの
+        # tee ステップで先に作ること。manifest の索引取得ステップ分と
+        # 合わせて5か所。
         path = os.path.join(os.path.dirname(__file__), "..", ".github",
                             "workflows", "statements_campaign.yml")
         with open(path, encoding="utf-8") as fh:
@@ -2312,150 +2310,97 @@ class ShardingTest(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(
             tmp, "out", "company", "E00", "E00001.json")))
 
-class _FakeRepoApi:
-    """パス集合に対して Copy / Delete を適用する移行テスト用の偽 API。"""
+class DailyTest(unittest.TestCase):
+    """段階4 日次差分。新規追加・対象月・増分集約の判定。"""
 
-    def __init__(self, paths):
-        self.paths = set(paths)
-        self.commits = []
+    def _catalog_row(self, doc_id, **overrides):
+        row = {
+            "docID": doc_id, "docTypeCode": "120",
+            "ordinanceCode": "010", "formCode": "030000",
+            "edinetCode": "E00001", "fundCode": None,
+            "secCode": "12340", "filerName": "提出者株式会社",
+            "docDescription": "有価証券報告書",
+            "periodStart": "2026-04-01", "periodEnd": "2027-03-31",
+            "submitDateTime": "2026-12-15 09:00", "parentDocID": None,
+            "xbrlFlag": True,
+        }
+        row.update(overrides)
+        return row
 
-    def list_repo_tree(self, repo_id, prefix, repo_type=None,
-                       recursive=False):
-        # HF はディレクトリ自体が無いと404になる。
-        entries = [SimpleNamespace(path=p) for p in sorted(self.paths)
-                   if p.startswith(prefix + "/")]
-        if not entries:
-            raise EntryNotFoundError(f"{prefix} not found")
-        return entries
+    def test_merge_adds_only_new_target_docs_and_restages(self):
+        existing = campaign.build_manifest([_index_row("OLD")])
+        rows, added = campaign.merge_catalog_into_manifest(existing, [
+            self._catalog_row("NEW"),
+            self._catalog_row("OLD"),  # 既存は書き換えない
+            self._catalog_row("OTHER", docTypeCode="140"),  # 対象外
+            self._catalog_row("AMEND", docTypeCode="130",
+                              parentDocID="NEW", periodStart=None,
+                              periodEnd=None),
+        ])
+        self.assertEqual(added, ["AMEND", "NEW"])
+        by_id = {r["doc_id"]: r for r in rows}
+        # 既存行の v1 由来情報は保たれる。
+        self.assertTrue(by_id["OLD"]["raw_zip_path"])
+        # 新しい有報が段階1になり、前年度は段階2へ移る。
+        self.assertEqual(by_id["NEW"]["stage"], 1)
+        self.assertEqual(by_id["AMEND"]["stage"], 1)
+        self.assertEqual(by_id["OLD"]["stage"], 2)
+        # 訂正は親の期間を引き継ぐ。
+        self.assertEqual(by_id["AMEND"]["period_end"], "2027-03-31")
+        # 追加が無ければ既存をそのまま返す。
+        rows2, added2 = campaign.merge_catalog_into_manifest(
+            rows, [self._catalog_row("NEW")])
+        self.assertEqual(added2, [])
+        self.assertEqual(rows2, rows)
 
-    def create_commit(self, repo_id=None, repo_type=None, operations=None,
-                      commit_message=None):
-        self.commits.append(operations)
-        for op in operations:
-            src = getattr(op, "src_path_in_repo", None)
-            if src is not None:
-                assert src in self.paths
-                self.paths.add(op.path_in_repo)
-            else:
-                self.paths.discard(op.path_in_repo)
-        return SimpleNamespace(commit_url="fake")
+    def test_daily_months_previous_and_current(self):
+        from datetime import date
+        self.assertEqual(campaign.daily_months(date(2026, 12, 16)),
+                         ["2026-11", "2026-12"])
+        self.assertEqual(campaign.daily_months(date(2027, 1, 1)),
+                         ["2026-12", "2027-01"])
 
-
-class MigrateLayoutTest(unittest.TestCase):
-    """一時コマンド migrate-layout。移行完了後にテストごと削除する。"""
-
-    def _manifest(self, tmp, rows):
-        path = os.path.join(tmp, "manifest.jsonl")
-        campaign.write_jsonl(path, rows)
-        return path
-
-    def test_moves_docs_deletes_companies_and_is_idempotent(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            manifest = self._manifest(tmp, [
-                {"doc_id": "A", "submit_month": "2026-11"},
-                {"doc_id": "B", "submit_month": "2026-06"},
-                {"doc_id": "C", "submit_month": "2026-06"},
-            ])
-            api = _FakeRepoApi({
-                "statements/doc/A.json",
-                "statements/doc/B.json",
-                "statements/doc/C.json",
-                # C はシャーディング後に再生成済み。平坦分だけ消す。
-                "statements/doc/2026-06/C.json",
-                "statements/company/E00001.json",
-                "statements/company/G14001.json",
-                "statements/company/E00/E00001.json",
-            })
-            result = campaign.run_migrate_layout(
-                work_dir=tmp, manifest_file=manifest, api=api,
-                upload=True, chunk=2, min_interval_sec=0)
-            self.assertEqual(result["doc_flat_before"], 3)
-            self.assertEqual(result["doc_moved"], 2)
-            self.assertEqual(result["doc_already_sharded"], 1)
-            self.assertEqual(result["doc_moved_by_month"],
-                             {"2026-06": 1, "2026-11": 1})
-            self.assertEqual(result["company_flat_before"], 2)
-            self.assertEqual(result["doc_flat_after"], 0)
-            self.assertEqual(result["company_flat_after"], 0)
-            # 書類2塊（2件+1件）＋会社1塊。
-            self.assertEqual(result["commits"], 3)
-            self.assertEqual(api.paths, {
-                "statements/doc/2026-11/A.json",
-                "statements/doc/2026-06/B.json",
-                "statements/doc/2026-06/C.json",
-                "statements/company/E00/E00001.json",
-            })
-            # 再実行しても何も起きない。
-            again = campaign.run_migrate_layout(
-                work_dir=tmp, manifest_file=manifest, api=api,
-                upload=True, chunk=2, min_interval_sec=0)
-            self.assertEqual(again["doc_flat_before"], 0)
-            self.assertEqual(again["commits"], 0)
-            self.assertEqual(len(api.commits), 3)
-
-    def test_company_dir_gone_after_migration_is_not_an_error(self):
-        # 会社旧平坦分だけを消すと statements/company ごと消え、
-        # 最終確認の列挙が404になる。空集合として完了すること。
-        with tempfile.TemporaryDirectory() as tmp:
-            manifest = self._manifest(tmp, [
-                {"doc_id": "A", "submit_month": "2026-11"}])
-            api = _FakeRepoApi({
-                "statements/doc/A.json",
-                "statements/company/E00001.json",
-            })
-            result = campaign.run_migrate_layout(
-                work_dir=tmp, manifest_file=manifest, api=api,
-                upload=True, min_interval_sec=0)
-            self.assertEqual(result["company_flat_after"], 0)
-            self.assertEqual(api.paths,
-                             {"statements/doc/2026-11/A.json"})
-
-    def test_repo_paths_404_is_empty_but_other_errors_propagate(self):
-        def api_raising(exc):
-            api = mock.Mock()
-            api.list_repo_tree.side_effect = exc
-            return api
-
-        http_404 = HfHubHTTPError(
-            "not found",
-            response=SimpleNamespace(status_code=404, headers={},
-                                     request=None),
-            server_message="not found")
+    def test_stale_companies_detects_unindexed_and_changed(self):
+        rows = campaign.build_manifest([_index_row("A"),
+                                        _index_row("B", edinet_code="E00002",
+                                                   code="JP:99990")])
+        entries = [
+            {"doc_id": "A", "status": "ok", "sha256": "aaa",
+             "processed_at": "2026-12-15T00:00:00+00:00"},
+            {"doc_id": "B", "status": "ok", "sha256": "bbb",
+             "processed_at": "2026-12-15T00:00:00+00:00"},
+        ]
+        index = {"companies": {"E00001": {"documents": [
+            {"doc_id": "A", "sha256": "aaa"}]}}}
         self.assertEqual(
-            campaign._repo_paths(api_raising(http_404),
-                                 "statements/company"), set())
-        http_403 = HfHubHTTPError(
-            "forbidden",
-            response=SimpleNamespace(status_code=403, headers={},
-                                     request=None),
-            server_message="forbidden")
-        with self.assertRaises(HfHubHTTPError):
-            campaign._repo_paths(api_raising(http_403),
-                                 "statements/company")
+            campaign._stale_companies(rows, entries, index), {"E00002"})
+        index["companies"]["E00001"]["documents"][0]["sha256"] = "old"
+        self.assertEqual(
+            campaign._stale_companies(rows, entries, index),
+            {"E00001", "E00002"})
 
-    def test_unknown_doc_aborts_before_any_commit(self):
+    def test_run_daily_dry_run_enumerates_without_upload(self):
         with tempfile.TemporaryDirectory() as tmp:
-            manifest = self._manifest(tmp, [
-                {"doc_id": "A", "submit_month": "2026-11"}])
-            api = _FakeRepoApi({"statements/doc/A.json",
-                                "statements/doc/UNKNOWN.json"})
-            with self.assertRaises(RuntimeError):
-                campaign.run_migrate_layout(
-                    work_dir=tmp, manifest_file=manifest, api=api,
-                    upload=True, min_interval_sec=0)
-            self.assertEqual(api.commits, [])
-
-    def test_without_upload_only_plans(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            manifest = self._manifest(tmp, [
-                {"doc_id": "A", "submit_month": "2026-11"}])
-            api = _FakeRepoApi({"statements/doc/A.json",
-                                "statements/company/E00001.json"})
-            result = campaign.run_migrate_layout(
-                work_dir=tmp, manifest_file=manifest, api=api)
-            self.assertEqual(result["doc_moved"], 1)
-            self.assertEqual(result["commits"], 0)
-            self.assertEqual(api.commits, [])
+            manifest = os.path.join(tmp, "manifest.jsonl")
+            campaign.write_jsonl(
+                manifest, campaign.build_manifest([_index_row("OLD")]))
+            catalog_dir = os.path.join(tmp, "catalog")
+            os.makedirs(catalog_dir)
+            campaign.write_jsonl(
+                os.path.join(catalog_dir, "ledger.jsonl"),
+                [self._catalog_row("NEW")])
+            with mock.patch.object(campaign, "_download_ledger_entries",
+                                   return_value=[]), \
+                    mock.patch.object(campaign, "publish_files") as pub:
+                result = campaign.run_daily(
+                    work_dir=os.path.join(tmp, "work"),
+                    months=["2026-11", "2026-12"], dry_run=True,
+                    manifest_file=manifest, catalog_dir=catalog_dir,
+                    fetch_catalog=False)
+            self.assertEqual(result["added_documents"], 1)
+            self.assertEqual(result["pending"],
+                             {"2026-11": 1, "2026-12": 1})
+            pub.assert_not_called()
 
 
 if __name__ == "__main__":

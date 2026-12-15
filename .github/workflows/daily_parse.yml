@@ -17,6 +17,15 @@ name: daily_parse
 #   の実行が透かしで回収する。対象期間は Gold の全期間に合わせて
 #   since_month=2016-03 とする。gold.yml との競合は concurrency
 #   グループ gold-write で直列化して防ぐ。
+# - statements-daily (段階4): merge の後段で財務諸表 JSON の日次差分
+#   (pipeline.statements.campaign daily) を実行する。catalog の新規
+#   書類をマニフェストへ追加し、当月・前月の未完了分を生成して、
+#   索引と食い違う会社だけ増分集約する。needs で同一 run の後段に
+#   置くため、Silver へ反映された差分がそのまま生成へ入る。対象が
+#   0件の日も、前回落ちた分の回収のため実行する。解析が失敗した日は
+#   実行せず、翌日の実行が台帳と索引の食い違いから回収する。
+#   statements_campaign の手動 daily とは concurrency グループ
+#   statements-daily で直列化し、HF への並行配置を防ぐ。
 # - workflow_dispatch: 日付を指定して手動実行する。date は提出日で、
 #   空なら未解析の全件が対象になる (doc_ids 指定時はそちらが優先)。
 # - schedule: 毎日 05:30 JST。date は空で実行し、未解析の全件を対象に
@@ -217,3 +226,49 @@ jobs:
           name: gold-update-result
           path: work/gold/result.json
           if-no-files-found: ignore
+
+  statements-daily:
+    needs: [plan, merge]
+    if: ${{ !cancelled() && (needs.merge.result == 'success' || needs.plan.outputs.targets == '0') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    concurrency:
+      group: statements-daily
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install arelle-release==2.47.5
+      - name: Restore arelle taxonomy cache
+        uses: actions/cache@v4
+        with:
+          path: work/statements/webcache
+          key: statements-arelle-2.47.5-daily
+          restore-keys: |
+            statements-arelle-2.47.5-
+      - name: Run daily statements diff
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          python -m pipeline.statements.campaign daily \
+            --work-dir work/statements --upload \
+            2> >(tee work/statements-daily-stderr.log >&2) \
+            | tee work/statements-daily-result.json
+      - name: Upload daily evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: statements-daily
+          path: |
+            work/statements-daily-result.json
+            work/statements-daily-stderr.log
+            work/statements/failure.txt
+          if-no-files-found: warn
