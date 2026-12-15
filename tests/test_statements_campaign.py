@@ -262,6 +262,26 @@ class GeneratorTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 safe_extract_zip(zf, os.path.join(self.tmp, "out"))
 
+    def test_safe_extract_zip_duplicate_identical_entry(self):
+        zip_path = os.path.join(self.tmp, "dup.zip")
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("a/b.txt", "same")
+            zf.writestr("a/b.txt", "same")
+        out = os.path.join(self.tmp, "out")
+        with zipfile.ZipFile(zip_path) as zf:
+            safe_extract_zip(zf, out)
+        self.assertEqual(open(os.path.join(out, "a", "b.txt")).read(), "same")
+
+    def test_safe_extract_zip_duplicate_differing_entry_keeps_first(self):
+        zip_path = os.path.join(self.tmp, "dup2.zip")
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("a.txt", "one")
+            zf.writestr("a.txt", "two")
+        out = os.path.join(self.tmp, "out")
+        with zipfile.ZipFile(zip_path) as zf:
+            safe_extract_zip(zf, out)
+        self.assertEqual(open(os.path.join(out, "a.txt")).read(), "one")
+
 
 
 class SeTextblockFixTest(unittest.TestCase):
