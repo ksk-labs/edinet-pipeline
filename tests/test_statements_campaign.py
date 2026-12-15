@@ -1617,8 +1617,11 @@ class RunMonthTest(RunMonthTestBase, unittest.TestCase):
                 info.size = len(data)
                 tf.addfile(info, io.BytesIO(data))
         row = campaign.build_manifest([_index_row("OKDOC")])[0]
+        def fake_download(repo_id, filename, local_dir, revision=None):
+            return None if repo_id == campaign.V2_REPO else tar_path
+
         with mock.patch.object(campaign, "_download_or_none",
-                               return_value=tar_path):
+                               side_effect=fake_download):
             acquired = campaign.acquire_zips([row], self.work)
         path, source = acquired["OKDOC"]
         self.assertEqual(source, "v1_tar")
@@ -1794,16 +1797,20 @@ class ReviewFixTest(unittest.TestCase):
             path, reason = campaign._acquire_direct(row, self.tmp)
         self.assertIsNone(path)
         self.assertTrue(reason.startswith("E_ZIP_ACQUIRE:RuntimeError"))
-        # tar が壊れていても v2 raw フォールバックへ進む。
+        # tar が壊れていても理由コードで隔離される。
         tar_path = os.path.join(self.tmp, "broken.tar")
         with open(tar_path, "wb") as fh:
             fh.write(b"not a tar")
         with mock.patch.object(campaign, "_download_or_none",
-                               return_value=tar_path), \
-                mock.patch.object(campaign, "_acquire_direct",
-                                  return_value=("/tmp/D1.zip", "v2_raw")):
+                               return_value=tar_path):
             acquired = campaign._acquire_tar_group(
                 [row], "raw/edinet/2026/11/16.tar", self.tmp)
+        self.assertEqual(acquired["D1"],
+                         (None, "E_ZIP_MISSING:v1_tar+v2_raw"))
+        # v2 raw (一次情報) があれば tar より優先される。
+        with mock.patch.object(campaign, "_acquire_direct",
+                               return_value=("/tmp/D1.zip", "v2_raw")):
+            acquired = campaign.acquire_zips([row], self.tmp)
         self.assertEqual(acquired["D1"], ("/tmp/D1.zip", "v2_raw"))
 
     def test_generate_one_isolates_configure_and_copy_failures(self):

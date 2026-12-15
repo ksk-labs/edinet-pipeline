@@ -844,11 +844,11 @@ def _submit_tar_path(row):
     return f"raw/edinet/{day}.tar" if len(day) == 10 else None
 
 
-def _acquire_tar_group(rows, tar_path, work_dir, direct_fallback=True):
+def _acquire_tar_group(rows, tar_path, work_dir):
     """日次 tar を1回取得し、必要な zip だけを取り出す。
 
     tar の取得・展開の失敗はグループ全体を落とさず、書類ごとに
-    v2 raw へフォールバックし、それも失敗すれば理由コードで返す。
+    理由コードで返す。
     tar 内の対象は zip/ 配下の項目だけに限る（同名ファイルの後勝ちを
     防ぐ）。
     """
@@ -900,21 +900,19 @@ def _acquire_tar_group(rows, tar_path, work_dir, direct_fallback=True):
                 pass
     for row in rows:
         if row["doc_id"] not in found:
-            if not direct_fallback:
-                found[row["doc_id"]] = (None, "E_ZIP_MISSING:v1_tar+v2_raw")
-                continue
-            path, source = _acquire_direct(row, work_dir)
-            if not path and source == "E_ZIP_MISSING:v2_raw":
-                source = "E_ZIP_MISSING:v1_tar+v2_raw"
-            found[row["doc_id"]] = (path, source)
+            found[row["doc_id"]] = (None, "E_ZIP_MISSING:v1_tar+v2_raw")
     return found
 
 
 def acquire_zips(rows, work_dir, zip_dir=None):
-    """対象書類の zip を取得し doc_id -> (path, source/reason) を返す。"""
+    """対象書類の zip を取得し doc_id -> (path, source/reason) を返す。
+
+    v2 raw の個別 zip (EDINET API から取得した一次情報) を優先し、
+    無い書類だけ v1 日次 tar (二次情報) へフォールバックする。
+    再取得が進むほど一次情報で生成される。
+    """
     acquired = {}
-    tar_groups = defaultdict(list)
-    direct_rows = []
+    pending = []
     for row in rows:
         doc_id = row["doc_id"]
         if zip_dir:
@@ -922,40 +920,28 @@ def acquire_zips(rows, work_dir, zip_dir=None):
             if os.path.exists(local):
                 acquired[doc_id] = (local, "local")
                 continue
-        tar_path = tar_path_of(row.get("raw_zip_path"))
-        if tar_path:
-            tar_groups[tar_path].append(row)
-        else:
-            direct_rows.append(row)
+        pending.append(row)
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+        futures = {pool.submit(_acquire_direct, row, work_dir):
+                   row["doc_id"] for row in pending}
+        for future in concurrent.futures.as_completed(futures):
+            doc_id = futures[future]
+            try:
+                acquired[doc_id] = future.result()
+            except Exception as exc:
+                acquired[doc_id] = (
+                    None, f"E_ZIP_ACQUIRE:{type(exc).__name__}:{exc}")
+    tar_groups = defaultdict(list)
+    for row in pending:
+        if acquired[row["doc_id"]] == (None, "E_ZIP_MISSING:v2_raw"):
+            tar_path = tar_path_of(row.get("raw_zip_path")) \
+                or _submit_tar_path(row)
+            if tar_path:
+                tar_groups[tar_path].append(row)
     for tar_path in sorted(tar_groups):
         acquired.update(_acquire_tar_group(
             tar_groups[tar_path], tar_path, work_dir))
-    if direct_rows:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-            futures = {pool.submit(_acquire_direct, row, work_dir):
-                       row["doc_id"] for row in direct_rows}
-            for future in concurrent.futures.as_completed(futures):
-                doc_id = futures[future]
-                try:
-                    acquired[doc_id] = future.result()
-                except Exception as exc:
-                    acquired[doc_id] = (
-                        None,
-                        f"E_ZIP_ACQUIRE:{type(exc).__name__}:{exc}")
-        # raw_zip_path が無く v2 raw にも無い書類は、提出日から
-        # 組み立てた v1 日次 tar を最後に試す（索引未収穫分の救済）。
-        fallback_groups = defaultdict(list)
-        for row in direct_rows:
-            if acquired[row["doc_id"]] == (None, "E_ZIP_MISSING:v2_raw"):
-                tar_path = _submit_tar_path(row)
-                if tar_path:
-                    fallback_groups[tar_path].append(row)
-        for tar_path in sorted(fallback_groups):
-            acquired.update(_acquire_tar_group(
-                fallback_groups[tar_path], tar_path, work_dir,
-                direct_fallback=False))
     return acquired
-
 
 def _merge_ledger_file(path, remote_entries):
     """ローカル台帳とリモート台帳の履歴を統合して書き戻す。"""

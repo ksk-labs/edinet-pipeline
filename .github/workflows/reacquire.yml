@@ -1,0 +1,87 @@
+name: reacquire
+
+# EDINET 全書類の再取得 (一次情報化、pipeline.reacquire)。
+# v1 (二次情報) 由来の全書類を EDINET API から取り直し、v2 raw へ
+# 置く。閲覧期間の満了が近い最も過去の提出月から処理するため、
+# matrix は古い月順に並べ、max-parallel で同時実行を絞る
+# (EDINET API の 429 閾値は未公表のため少数系統から実測する)。
+# 取得状態は reacquire/month=YYYY-MM/ledger.jsonl で管理され、
+# 再実行しても取得済みは飛ばされる (冪等・再開可能)。
+# 1ジョブは2提出月分で、6時間上限に収める。
+
+on:
+  workflow_dispatch:
+    inputs:
+      shards_json:
+        description: "対象シャードの JSON 配列 [[開始月, 終了月], ...] (古い順。空なら全期間)"
+        required: false
+        type: string
+        default: ""
+      max_parallel:
+        description: "同時実行数"
+        required: false
+        type: string
+        default: "4"
+      max_docs:
+        description: "1ジョブで試行する書類数の上限 (空なら無制限。動作確認用)"
+        required: false
+        type: string
+        default: ""
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - id: plan
+        env:
+          SHARDS_JSON: ${{ inputs.shards_json }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          shards = os.environ.get("SHARDS_JSON", "").strip()
+          if not shards:
+              months = []
+              y, m = 2016, 12
+              while (y, m) <= (2026, 12):
+                  months.append(f"{y:04d}-{m:02d}")
+                  m += 1
+                  if m == 13:
+                      y, m = y + 1, 1
+              shards = json.dumps(
+                  [[months[i], months[min(i + 1, len(months) - 1)]]
+                   for i in range(0, len(months), 2)])
+          with open(os.environ["GITHUB_OUTPUT"], "a") as f:
+              f.write(f"shards={shards}\n")
+          PY
+
+  reacquire:
+    needs: plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run reacquisition
+        env:
+          EDINET_API_KEY: ${{ secrets.EDINET_API_KEY }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          START_MONTH: ${{ matrix.shard[0] }}
+          END_MONTH: ${{ matrix.shard[1] }}
+          MAX_DOCS: ${{ inputs.max_docs }}
+        run: |
+          set -euo pipefail
+          args=(--start-month "$START_MONTH" --end-month "$END_MONTH"
+                --work-dir work/reacquire)
+          if [ -n "$MAX_DOCS" ]; then args+=(--max-docs "$MAX_DOCS"); fi
+          python -m pipeline.reacquire "${args[@]}"
