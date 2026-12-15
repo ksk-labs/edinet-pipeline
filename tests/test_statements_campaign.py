@@ -727,11 +727,8 @@ class GeneratorFixTest(unittest.TestCase):
         with zipfile.ZipFile(zip_path, "w") as zf:
             zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
             zf.writestr("XBRL/PublicDoc/doc_ixbrl.htm", html)
-        trees = {
-            "BS:http://x/role/jppfs/rol_ConsolidatedBalanceSheet": {
-                "rows": [self._row("Assets", jppfs, "資産合計")]},
-            "PL:http://x/role/jppfs/rol_ConsolidatedStatementOfIncome": {
-                "rows": [self._row("OperatingIncome", jppfs, "営業利益")]}}
+        trees = {"PL:http://x/role/jppfs/rol_ConsolidatedStatementOfIncome": {
+            "rows": [self._row("OperatingIncome", jppfs, "営業利益")]}}
         seg_uri = ("http://x/role/jpcrp/rol_NotesSegmentInformationEtc"
                    "ConsolidatedFinancialStatements-02")
         segment_trees = {seg_uri: {
@@ -857,11 +854,8 @@ class GeneratorFixTest(unittest.TestCase):
         with zipfile.ZipFile(zip_path, "w") as zf:
             zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
             zf.writestr("XBRL/PublicDoc/doc_ixbrl.htm", html)
-        trees = {
-            "BS:http://x/role/jppfs/rol_ConsolidatedBalanceSheet": {
-                "rows": [self._row("Assets", jppfs, "資産合計")]},
-            "PL:http://x/role/jppfs/rol_ConsolidatedStatementOfIncome": {
-                "rows": [self._row("OperatingIncome", jppfs, "営業利益")]}}
+        trees = {"PL:http://x/role/jppfs/rol_ConsolidatedStatementOfIncome": {
+            "rows": [self._row("OperatingIncome", jppfs, "営業利益")]}}
         seg_uri = ("http://x/role/jpcrp/rol_NotesSegmentInformationEtc"
                    "ConsolidatedFinancialStatements-02")
         segment_trees = {seg_uri: {
@@ -912,11 +906,8 @@ class GeneratorFixTest(unittest.TestCase):
                          "jppfs_cor:NonConsolidatedMember")
         self.assertFalse(hasattr(generator, "NONCONS_BY_FAMILY"))
         jppfs = "http://disclosure.edinet-fsa.go.jp/taxonomy/jppfs/2025-11-01/jppfs_cor"
-        trees = {
-            "BS:http://x/role/jppfs/rol_ConsolidatedBalanceSheet": {
-                "rows": [self._row("Assets", jppfs, "資産合計")]},
-            "PL:http://x/role/jppfs/rol_ConsolidatedStatementOfIncome": {
-                "rows": [self._row("OperatingIncome", jppfs, "営業利益")]}}
+        trees = {"PL:http://x/role/jppfs/rol_ConsolidatedStatementOfIncome": {
+            "rows": [self._row("OperatingIncome", jppfs, "営業利益")]}}
         silver = [
             self._fact("jppfs_cor:OperatingIncome", "2025-04-01",
                        "2026-03-31", 50.0,
@@ -1060,11 +1051,8 @@ class GeneratorFixTest(unittest.TestCase):
         with zipfile.ZipFile(zip_path, "w") as zf:
             zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
             zf.writestr("XBRL/PublicDoc/doc_ixbrl.htm", html)
-        trees = {
-            "BS:http://x/role/jppfs/rol_ConsolidatedBalanceSheet": {
-                "rows": [self._row("Assets", jppfs, "資産合計")]},
-            "PL:http://x/role/jppfs/rol_ConsolidatedStatementOfIncome": {
-                "rows": [self._row("OperatingIncome", jppfs, "営業利益")]}}
+        trees = {"PL:http://x/role/jppfs/rol_ConsolidatedStatementOfIncome": {
+            "rows": [self._row("OperatingIncome", jppfs, "営業利益")]}}
         seg_uri = ("http://x/role/jpcrp/rol_NotesSegmentInformationEtc"
                    "ConsolidatedFinancialStatements-02")
         segment_trees = {seg_uri: {
@@ -3160,11 +3148,8 @@ class BsPlSegmentFixTest(unittest.TestCase):
         with zipfile.ZipFile(zip_path, "w") as zf:
             zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
             zf.writestr("XBRL/PublicDoc/doc_ixbrl.htm", html)
-        trees = {
-            "BS:http://x/role/jppfs/rol_ConsolidatedBalanceSheet": {
-                "rows": [self._row("Assets", jppfs, "資産合計")]},
-            "PL:http://x/role/jppfs/rol_ConsolidatedStatementOfIncome": {
-                "rows": [self._row("OperatingIncome", jppfs, "営業利益")]}}
+        trees = {"PL:http://x/role/jppfs/rol_ConsolidatedStatementOfIncome": {
+            "rows": [self._row("OperatingIncome", jppfs, "営業利益")]}}
         seg_uri = ("http://x/role/jpcrp/rol_NotesSegmentInformationEtc"
                    "ConsolidatedFinancialStatements-02")
         segment_trees = {seg_uri: {
