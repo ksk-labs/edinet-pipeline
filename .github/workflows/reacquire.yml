@@ -7,7 +7,10 @@ name: reacquire
 # (EDINET API の 429 閾値は未公表のため少数系統から実測する)。
 # 取得状態は reacquire/month=YYYY-MM/ledger.jsonl で管理され、
 # 再実行しても取得済みは飛ばされる (冪等・再開可能)。
-# 1ジョブは2提出月分で、6時間上限に収める。
+# 1ジョブは1提出月分。繁忙月 (6月提出分は約10時間) は時間予算
+# 300分で止め、stopped_early なら同じシャードを自動で再dispatch
+# して台帳から続きを処理する (人の再dispatchなしに完了まで進む)。
+# 同一シャードの二重dispatchは concurrency で直列化する。
 
 on:
   workflow_dispatch:
@@ -49,9 +52,7 @@ jobs:
                   m += 1
                   if m == 13:
                       y, m = y + 1, 1
-              shards = json.dumps(
-                  [[months[i], months[min(i + 1, len(months) - 1)]]
-                   for i in range(0, len(months), 2)])
+              shards = json.dumps([[m, m] for m in months])
           with open(os.environ["GITHUB_OUTPUT"], "a") as f:
               f.write(f"shards={shards}\n")
           PY
@@ -60,6 +61,12 @@ jobs:
     needs: plan
     runs-on: ubuntu-latest
     timeout-minutes: 350
+    permissions:
+      actions: write
+      contents: read
+    concurrency:
+      group: reacquire-${{ matrix.shard[0] }}-${{ matrix.shard[1] }}
+      cancel-in-progress: false
     strategy:
       fail-fast: false
       max-parallel: ${{ fromJSON(inputs.max_parallel) }}
@@ -82,6 +89,18 @@ jobs:
         run: |
           set -euo pipefail
           args=(--start-month "$START_MONTH" --end-month "$END_MONTH"
-                --work-dir work/reacquire)
+                --work-dir work/reacquire --time-budget-minutes 300)
           if [ -n "$MAX_DOCS" ]; then args+=(--max-docs "$MAX_DOCS"); fi
-          python -m pipeline.reacquire "${args[@]}"
+          python -m pipeline.reacquire "${args[@]}" | tee summary.json
+      - name: Re-dispatch unfinished shard
+        if: ${{ inputs.max_docs == '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          START_MONTH: ${{ matrix.shard[0] }}
+          END_MONTH: ${{ matrix.shard[1] }}
+        run: |
+          set -euo pipefail
+          if python3 -c "import json,sys; sys.exit(0 if json.load(open('summary.json')).get('stopped_early') else 1)"; then
+            gh workflow run reacquire.yml --ref "$GITHUB_REF_NAME" \
+              -f shards_json="[[\"$START_MONTH\",\"$END_MONTH\"]]"
+          fi

@@ -31,6 +31,7 @@ import json
 import os
 import shutil
 import sys
+import time
 import traceback
 from calendar import monthrange
 from datetime import date
@@ -106,7 +107,8 @@ def _key(entry):
 
 
 def run_reacquire(months, work_dir, repo=DEFAULT_REPO, client=None,
-                  api=None, batch_docs=200, max_docs=None, kinds=None):
+                  api=None, batch_docs=500, max_docs=None, kinds=None,
+                  time_budget_sec=None):
     """対象月 (昇順) の全書類を再取得し、実行サマリ (dict) を返す。"""
     api = api or HfApi()
     wanted = [k for k in _KIND_BY_NAME if kinds is None or k in kinds]
@@ -116,6 +118,8 @@ def run_reacquire(months, work_dir, repo=DEFAULT_REPO, client=None,
                "failed": 0, "failures": [], "list_failed": 0,
                "stopped_early": False}
     attempted = 0
+    deadline = (time.monotonic() + time_budget_sec
+                if time_budget_sec else None)
     for month in months:
         state_dir = os.path.join(work_dir, "state")
         stage_dir = os.path.join(work_dir, "stage")
@@ -213,6 +217,10 @@ def run_reacquire(months, work_dir, repo=DEFAULT_REPO, client=None,
                 if max_docs is not None and attempted >= max_docs:
                     summary["stopped_early"] = True
                     break
+                if deadline is not None and time.monotonic() >= deadline:
+                    # 時間予算切れ。残りは自動再実行が台帳から続ける。
+                    summary["stopped_early"] = True
+                    break
                 attempted += 1
                 staged_docs += 1
                 for kind, type_, path in targets:
@@ -257,12 +265,14 @@ def main(argv=None):
     ap.add_argument("--end-month", required=True, help="終了提出月 YYYY-MM")
     ap.add_argument("--work-dir", required=True, help="作業ディレクトリ")
     ap.add_argument("--repo", default=DEFAULT_REPO)
-    ap.add_argument("--batch-docs", type=int, default=200,
+    ap.add_argument("--batch-docs", type=int, default=500,
                     help="アップロードをまとめる書類数")
     ap.add_argument("--max-docs", type=int, default=None,
                     help="今回試行する書類数の上限 (動作確認用)")
     ap.add_argument("--kinds", default=None,
                     help="対象の種別 (カンマ区切り。既定は zip,pdf,attach,english)")
+    ap.add_argument("--time-budget-minutes", type=float, default=None,
+                    help="時間予算 (分)。切れたら stopped_early で終わる")
     ap.add_argument("--interval", type=float, default=1.1,
                     help="EDINET API のリクエスト間隔 (秒)")
     args = ap.parse_args(argv)
@@ -283,7 +293,9 @@ def main(argv=None):
         summary = run_reacquire(
             months_between(args.start_month, args.end_month), args.work_dir,
             repo=args.repo, client=client, batch_docs=args.batch_docs,
-            max_docs=args.max_docs, kinds=kinds)
+            max_docs=args.max_docs, kinds=kinds,
+            time_budget_sec=(args.time_budget_minutes * 60
+                             if args.time_budget_minutes else None))
     except EdinetError as e:
         print(json.dumps({"status": "failed",
                           "error": client._sanitize(f"{e}")},

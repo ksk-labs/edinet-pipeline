@@ -159,6 +159,24 @@ class RunReacquireTest(unittest.TestCase):
         self.assertEqual(len(failed), 1)
         self.assertEqual(failed[0]["source"], "v1_secondary")
 
+    def test_time_budget_stops_early_for_auto_redispatch(self):
+        client = FakeClient({"2026-11-16": [make_doc("D1")]})
+        summary, _ = self.run_it(client, time_budget_sec=0.000001)
+        # 予算切れは取得せず stopped_early (自動再実行が続きを担う)
+        self.assertTrue(summary["stopped_early"])
+        self.assertEqual(client.doc_calls, [])
+
+    def test_workflow_shards_concurrency_and_redispatch(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, ".github/workflows/reacquire.yml"),
+                  encoding="utf-8") as f:
+            wf = f.read()
+        self.assertIn("[[m, m] for m in months]", wf)  # 1か月シャード
+        self.assertIn("concurrency:", wf)
+        self.assertIn("reacquire-${{ matrix.shard[0] }}", wf)
+        self.assertIn("--time-budget-minutes 300", wf)
+        self.assertIn("gh workflow run reacquire.yml", wf)
+
     def test_event_rows_skipped(self):
         client = FakeClient({"2026-11-16": [
             make_doc("D1", opeDateTime="2026-11-16 10:00")]})
