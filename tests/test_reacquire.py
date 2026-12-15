@@ -1,0 +1,189 @@
+"""pipeline.reacquire のテスト (EDINET 全書類の再取得)。
+
+実行: リポジトリのルートで `python -m unittest discover -s tests`
+"""
+import json
+import os
+import sys
+import tempfile
+import unittest
+from datetime import date
+from unittest import mock
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from pipeline import discovery, reacquire
+from tests.test_discovery import FakeHfApi, make_hf_download, read_ledger
+
+
+def make_doc(doc_id, submit="2026-11-16 09:00", **kw):
+    doc = {"docID": doc_id, "submitDateTime": submit,
+           "xbrlFlag": "1", "pdfFlag": "1", "attachDocFlag": "0",
+           "englishDocFlag": "0", "legalStatus": "1",
+           "withdrawalStatus": "0", "disclosureStatus": "0",
+           "opeDateTime": None}
+    doc.update(kw)
+    return doc
+
+
+class FakeClient:
+    def __init__(self, docs_by_date, errors=None):
+        self._docs = docs_by_date
+        self._errors = errors or {}
+        self.request_count = 0
+        self.doc_calls = []
+        self.list_calls = []
+
+    def fetch_list(self, day):
+        self.list_calls.append(day)
+        return {"metadata": {"status": "200"},
+                "results": self._docs.get(day, [])}
+
+    def fetch_document(self, doc_id, type_):
+        self.doc_calls.append((doc_id, type_))
+        self.request_count += 1
+        if (doc_id, type_) in self._errors:
+            raise self._errors[(doc_id, type_)]
+        return b"PK fake" if type_ == 1 else b"%PDF fake"
+
+    def _sanitize(self, text):
+        return str(text)
+
+
+class ClassifyTest(unittest.TestCase):
+    def test_classify(self):
+        self.assertIsNone(reacquire.classify(make_doc("D1")))
+        self.assertEqual(reacquire.classify(
+            make_doc("D1", legalStatus="0")), "expired")
+        self.assertEqual(reacquire.classify(
+            make_doc("D1", withdrawalStatus="2", legalStatus="0")),
+            "withdrawn")
+        self.assertEqual(reacquire.classify(
+            make_doc("D1", disclosureStatus="2")), "undisclosed")
+
+    def test_viewing_years(self):
+        self.assertEqual(reacquire.viewing_years(
+            "010", "120", date(2016, 6, 1)), 10)
+        self.assertEqual(reacquire.viewing_years(
+            "030", "120", date(2021, 6, 1)), 5)
+        self.assertEqual(reacquire.viewing_years(
+            "010", "160", date(2023, 6, 1)), 5)
+        self.assertEqual(reacquire.viewing_years(
+            "010", "160", date(2024, 6, 1)), 10)
+        self.assertEqual(reacquire.viewing_years(
+            "010", "180", date(2023, 6, 1)), 2)
+        self.assertEqual(reacquire.viewing_years(
+            "010", "220", date(2025, 6, 1)), 1)
+        self.assertEqual(reacquire.viewing_years(
+            "060", "350", date(2021, 6, 1)), 5)
+
+    def test_months_between_oldest_first(self):
+        self.assertEqual(reacquire.months_between("2016-12", "2017-02"),
+                         ["2016-12", "2017-01", "2017-02"])
+
+
+class RunReacquireTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.work = os.path.join(self.tmp.name, "work")
+        self.cache = os.path.join(self.tmp.name, "cache")
+
+    def run_it(self, client, remote=None, **kw):
+        api = FakeHfApi(remote if remote is not None else {})
+        with mock.patch.object(
+                discovery, "hf_hub_download",
+                make_hf_download(api.remote, self.cache)):
+            summary = reacquire.run_reacquire(
+                ["2026-11"], self.work, client=client, api=api, **kw)
+        return summary, api
+
+    def test_downloads_and_records_provenance(self):
+        client = FakeClient({"2026-11-16": [make_doc("D1")]})
+        summary, api = self.run_it(client)
+        self.assertEqual(summary["downloaded"], 2)
+        self.assertIn("raw/edinet/2026/11/16/zip/D1.zip", api.remote)
+        self.assertIn("raw/edinet/2026/11/16/pdf/D1.pdf", api.remote)
+        rows = read_ledger(api.remote, "reacquire/month=2026-11/ledger.jsonl")
+        ok = [r for r in rows if r["status"] == "ok"]
+        self.assertEqual(len(ok), 2)
+        self.assertTrue(all(r["source"] == "edinet_api" for r in ok))
+        self.assertTrue(all(r["sha256"] for r in ok))
+
+    def test_impossible_docs_marked_v1_secondary(self):
+        docs = [make_doc("D1", legalStatus="0", submitDateTime=None),
+                make_doc("D2", withdrawalStatus="2", legalStatus="0",
+                         submitDateTime=None),
+                make_doc("D3", disclosureStatus="2")]
+        client = FakeClient({"2026-11-16": docs})
+        summary, api = self.run_it(client)
+        self.assertEqual(client.doc_calls, [])
+        self.assertEqual((summary["expired"], summary["withdrawn"],
+                          summary["undisclosed"]), (1, 1, 1))
+        rows = read_ledger(api.remote, "reacquire/month=2026-11/ledger.jsonl")
+        self.assertEqual({r["status"] for r in rows},
+                         {"expired", "withdrawn", "undisclosed"})
+        self.assertTrue(all(r["source"] == "v1_secondary"
+                            and r["trust"] == "low" for r in rows))
+
+    def test_rerun_skips_done_and_existing_acquisition(self):
+        client = FakeClient({"2026-11-16": [make_doc("D1")]})
+        _, api = self.run_it(client)
+        client2 = FakeClient({"2026-11-16": [make_doc("D1")]})
+        summary, _ = self.run_it(client2, remote=api.remote)
+        self.assertEqual(client2.doc_calls, [])
+        self.assertEqual(summary["skipped_done"], 2)
+        # 日次取得済み (acquisition ok) も再取得しない
+        acq = json.dumps({"doc_id": "D9", "kind": "zip", "status": "ok",
+                          "sha256": "x", "size": 1,
+                          "path": "raw/edinet/2026/11/16/zip/D9.zip",
+                          "fetched_at": "2026-11-17T00:00:00+00:00"})
+        remote = {"acquisition/month=2026-11/ledger.jsonl":
+                  (acq + "\n").encode()}
+        client3 = FakeClient({"2026-11-16": [
+            make_doc("D9", pdfFlag="0")]})
+        summary, api = self.run_it(client3, remote=remote)
+        self.assertEqual(client3.doc_calls, [])
+        rows = read_ledger(api.remote, "reacquire/month=2026-11/ledger.jsonl")
+        self.assertEqual(rows[-1]["note"], "existing_acquisition")
+
+    def test_failure_isolated_and_recorded(self):
+        client = FakeClient(
+            {"2026-11-16": [make_doc("D1"), make_doc("D2")]},
+            errors={("D1", 1): discovery.EdinetError("boom")})
+        summary, api = self.run_it(client)
+        self.assertEqual(summary["failed"], 1)
+        self.assertEqual(summary["downloaded"], 3)
+        rows = read_ledger(api.remote, "reacquire/month=2026-11/ledger.jsonl")
+        failed = [r for r in rows if r["status"] == "failed"]
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(failed[0]["source"], "v1_secondary")
+
+    def test_time_budget_stops_early_for_auto_redispatch(self):
+        client = FakeClient({"2026-11-16": [make_doc("D1")]})
+        summary, _ = self.run_it(client, time_budget_sec=0.000001)
+        # 予算切れは取得せず stopped_early (自動再実行が続きを担う)
+        self.assertTrue(summary["stopped_early"])
+        self.assertEqual(client.doc_calls, [])
+
+    def test_workflow_shards_concurrency_and_redispatch(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, ".github/workflows/reacquire.yml"),
+                  encoding="utf-8") as f:
+            wf = f.read()
+        self.assertIn("[[m, m] for m in months]", wf)  # 1か月シャード
+        self.assertIn("concurrency:", wf)
+        self.assertIn("reacquire-${{ matrix.shard[0] }}", wf)
+        self.assertIn("--time-budget-minutes 300", wf)
+        self.assertIn("gh workflow run reacquire.yml", wf)
+
+    def test_event_rows_skipped(self):
+        client = FakeClient({"2026-11-16": [
+            make_doc("D1", opeDateTime="2026-11-16 10:00")]})
+        summary, _ = self.run_it(client)
+        self.assertEqual(summary["listed"], 0)
+        self.assertEqual(client.doc_calls, [])
+
+
+if __name__ == "__main__":
+    unittest.main()
