@@ -1651,6 +1651,13 @@ def run_daily(work_dir="work/statements", out_dir=None, months=None,
     if fetch_catalog:
         catalog_rows.extend(fetch_catalog_rows(work_dir))
     rows, added = merge_catalog_into_manifest(existing, catalog_rows)
+    # 取得・解析が1か月超止まると、追加書類の提出月が前月より古く
+    # なる。その月も生成・増分集約の対象へ合流させ、取りこぼしを
+    # 自動回収する（古い partial の毎日再試行はしない）。
+    added_ids = set(added)
+    months = sorted(set(months) | {
+        r["submit_month"] for r in rows
+        if r["doc_id"] in added_ids and r.get("submit_month")})
     result = {"months": months, "added_documents": len(added),
               "added_doc_ids": added[:20], "dry_run": dry_run}
     manifest_local = os.path.join(out_dir, "manifest.jsonl")

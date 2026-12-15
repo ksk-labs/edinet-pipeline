@@ -2402,6 +2402,29 @@ class DailyTest(unittest.TestCase):
                              {"2026-11": 1, "2026-12": 1})
             pub.assert_not_called()
 
+    def test_run_daily_includes_old_added_month(self):
+        # 1か月超の停止後に追加された古い提出月の書類も対象月へ入る。
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = os.path.join(tmp, "manifest.jsonl")
+            campaign.write_jsonl(
+                manifest, campaign.build_manifest([_index_row("OLD")]))
+            catalog_dir = os.path.join(tmp, "catalog")
+            os.makedirs(catalog_dir)
+            campaign.write_jsonl(
+                os.path.join(catalog_dir, "ledger.jsonl"),
+                [self._catalog_row(
+                    "LATE", submitDateTime="2026-08-15 09:00")])
+            with mock.patch.object(campaign, "_download_ledger_entries",
+                                   return_value=[]):
+                result = campaign.run_daily(
+                    work_dir=os.path.join(tmp, "work"),
+                    months=["2026-11", "2026-12"], dry_run=True,
+                    manifest_file=manifest, catalog_dir=catalog_dir,
+                    fetch_catalog=False)
+            self.assertEqual(result["months"],
+                             ["2026-08", "2026-11", "2026-12"])
+            self.assertEqual(result["pending"]["2026-08"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
