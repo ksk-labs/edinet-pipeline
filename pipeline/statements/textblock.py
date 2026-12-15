@@ -606,7 +606,8 @@ def _dates_in(text):
 def load_statement_blocks(zip_path):
     """zip 内の PublicDoc iXBRL から連結テキストブロック要素を集める。
 
-    戻り値: {kind: (full_element_name, element)}（kind は BS/PL/CF/SE）
+    戻り値: {kind: (full_element_name, element)}（kind は BS/PL/CF/SE、
+    連結注記全体の要素は NOTES）
     """
     z = zipfile.ZipFile(zip_path)
     blocks = {}
@@ -620,6 +621,13 @@ def load_statement_blocks(zip_path):
         for el in tree.iter():
             full = el.get("name") or ""
             local = full.split(":")[-1]
+            if local in ("NotesToConsolidatedFinancialStatements"
+                         "USGAAPTextBlock",
+                         "NotesToConsolidatedFinancialStatements"
+                         "IFRSTextBlock"):
+                # 連結注記全体のブロック（notesblock.py が解析する）
+                blocks.setdefault("NOTES", (full, el))
+                continue
             if not local.startswith("Consolidated") \
                     or not local.endswith("TextBlock"):
                 continue
@@ -2157,8 +2165,12 @@ def _se_column_roles(parsed, trunc=False):
     # 「合計」で終わらないグループ小計列（その他の包括利益累計額等）:
     # 列名が他の leaf 列のグループ見出しと一致し、全行で構成列の和と
     # 一致する場合だけグループ小計として扱う
+    grouped_members = set()
+    for g in group_totals:
+        grouped_members |= set(comps[g].get("members") or [])
     for j in list(leaves):
-        if j == equity_candidate:
+        if j == equity_candidate or j in grouped_members:
+            # 既存グループ小計の構成列は、それ自体が小計列ではない
             continue
         base = comps[j]["key"][:-1] if comps[j]["key"].endswith("計") \
             else comps[j]["key"]
