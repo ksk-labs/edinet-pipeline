@@ -529,6 +529,19 @@ def load_cf_module(cf_api_path=None):
     return module
 
 
+def _verify_download(path, rel, expected_length):
+    size = os.path.getsize(path)
+    if expected_length is not None and size != int(expected_length):
+        raise OSError(
+            f"{rel}: downloaded {size} bytes, "
+            f"Content-Length is {expected_length}")
+    if rel.endswith(".parquet"):
+        with open(path, "rb") as f:
+            f.seek(-4, os.SEEK_END)
+            if f.read() != b"PAR1":
+                raise OSError(f"{rel}: parquet footer magic missing")
+
+
 def download_inputs(cache_dir):
     os.makedirs(cache_dir, exist_ok=True)
     for rel in INPUT_FILES:
@@ -537,9 +550,13 @@ def download_inputs(cache_dir):
         last_error = None
         for attempt in range(3):
             try:
-                with urllib.request.urlopen(url, timeout=300) as resp, \
-                        open(dest + ".tmp", "wb") as f:
-                    shutil.copyfileobj(resp, f)
+                with urllib.request.urlopen(url, timeout=300) as resp:
+                    expected_length = resp.headers.get("Content-Length")
+                    with open(dest + ".tmp", "wb") as f:
+                        shutil.copyfileobj(resp, f)
+                # copyfileobj は接続切断による短い読み取りを例外に
+                # しないため、確定前に完全性を確認する。
+                _verify_download(dest + ".tmp", rel, expected_length)
                 os.replace(dest + ".tmp", dest)
                 break
             except OSError as exc:
