@@ -18,6 +18,10 @@
   10,000ファイルであり、平坦配置では全件91,275件に届かないため、
   書類は提出月（最大月3,274件）で分ける。月次ジョブ内では一定件数
   ごとにまとめて1コミットにし、書類ごとのコミットはしない。
+- 日次（段階4）は v2 catalog の新規書類をマニフェストへ追加し、
+  当月・前月の未完了分を生成して、索引と食い違う会社だけを増分集約
+  する。daily_parse の後段で毎日実行し、公開から表示までの遅れを
+  取得・解析の連鎖の範囲に収める。
 - 集約は台帳と書類 JSON を突き合わせ、
   statements/company/<キー先頭3文字>/<キー>.json（会社キーは全件で
   11,430件あり平坦では上限を超える。先頭3文字の最大は929件）と
@@ -38,11 +42,11 @@ import tarfile
 import time
 import traceback
 from collections import Counter, defaultdict
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import pyarrow.parquet as pq
-from huggingface_hub import CommitOperationAdd, CommitOperationCopy, \
-    CommitOperationDelete, HfApi, hf_hub_download, snapshot_download
+from huggingface_hub import CommitOperationAdd, HfApi, \
+    hf_hub_download, snapshot_download
 from huggingface_hub.errors import EntryNotFoundError, HfHubHTTPError
 
 from ..hf_sync import _with_retry
@@ -277,9 +281,19 @@ def build_manifest(index_rows, catalog_rows=()):
             if existing.get(key) in (None, "") and value not in (None, ""):
                 existing[key] = value
         existing["source"] = "v1_index+v2_catalog"
-    # 訂正書類は索引・catalog とも期間が空であるため、親書類の期間を
-    # 引き継ぐ。親を一意に辿れて提出者が一致する場合だけ入れ、
-    # 辿れない・食い違う場合は null のままにする（期間を推定しない）。
+    _inherit_parent_periods(by_id)
+    rows = sorted(by_id.values(),
+                  key=lambda r: (r.get("submit_at") or "", r["doc_id"]))
+    return assign_stages(rows)
+
+
+def _inherit_parent_periods(by_id):
+    """訂正書類へ親書類の期間を引き継ぐ。
+
+    訂正書類は索引・catalog とも期間が空であるため、親を一意に
+    辿れて提出者が一致する場合だけ入れ、辿れない・食い違う場合は
+    null のままにする（期間を推定しない）。
+    """
     for row in by_id.values():
         if row.get("period_start") and row.get("period_end"):
             continue
@@ -297,9 +311,6 @@ def build_manifest(index_rows, catalog_rows=()):
                     row["period_end"] = parent["period_end"]
                 break
             parent = by_id.get(parent.get("parent_doc_id"))
-    rows = sorted(by_id.values(),
-                  key=lambda r: (r.get("submit_at") or "", r["doc_id"]))
-    return assign_stages(rows)
 
 
 def manifest_summary(rows):
@@ -1496,126 +1507,228 @@ def run_aggregate(work_dir="work/statements", input_dir=None,
     }
 
 
-# --- 一時コマンド migrate-layout（配置移行の完了後に削除する） ---
-# シャーディング前の平坦配置を新配置へ移す一回限りの移行である。
-# 書類は内容を変えずに提出月別へ移し（台帳の sha256 照合がそのまま
-# 通る）、会社ファイルの旧平坦分は集約の再実行で新配置へ書き直さ
-# れるため削除する。移行が終わったら、この節とワークフローの
-# migrate-layout 選択肢・ジョブを取り除く。
+# --- 段階4 日次差分 ---
 
-def _repo_paths(api, prefix):
-    """prefix 配下の全ファイルパスを列挙する。
+def merge_catalog_into_manifest(existing_rows, catalog_rows):
+    """既存マニフェストへ catalog の新規書類だけを追加する。
 
-    ディレクトリ自体が無い場合（404）は空集合を返す。移行で
-    平坦分を全て消すと statements/company のようにディレクトリ
-    ごと消えるため、最終確認の列挙が404で落ちてはならない。
-    列挙はジェネレータのため、list() で実体化してから返す
-    （ページング中の失敗も再試行の対象にする）。
+    日次取得で増えた書類の入口である。既存行は書き換えず（v1 索引
+    由来の raw_zip_path 等を保つ）、新規行だけを catalog から作る。
+    段階は全体で付け直すため、新しい有報が段階1になり前年度は
+    段階2へ移る。生成済み書類の再生成判定は台帳の版で行うため、
+    段階の付け直しで完了分が再生成されることはない。
+    戻り値は (行列, 追加した doc_id 列)。
     """
-    try:
-        entries = _with_retry(
-            f"list {prefix}",
-            lambda: list(api.list_repo_tree(
-                V2_REPO, prefix, repo_type="dataset", recursive=True)))
-    except EntryNotFoundError:
-        return set()
-    except HfHubHTTPError as exc:
-        if _http_status(exc) != 404:
-            raise
-        return set()
-    return {entry.path for entry in entries
-            if entry.path.endswith(".json")}
+    by_id = {r["doc_id"]: dict(r) for r in existing_rows}
+    added = []
+    for row in catalog_rows:
+        if _text(row.get("docTypeCode")) not in TARGET_DOC_TYPES:
+            continue
+        if not row.get("docID") or row["docID"] in by_id:
+            continue
+        item = _manifest_row_from_catalog(row)
+        by_id[item["doc_id"]] = item
+        added.append(item["doc_id"])
+    if not added:
+        return list(existing_rows), []
+    _inherit_parent_periods(by_id)
+    rows = sorted(by_id.values(),
+                  key=lambda r: (r.get("submit_at") or "", r["doc_id"]))
+    return assign_stages(rows), sorted(added)
 
 
-def _flat_paths(paths, prefix):
-    """prefix 直下の平坦配置ファイルだけを返す。"""
-    return sorted(p for p in paths
-                  if p.count("/") == prefix.count("/") + 1)
+def daily_months(today=None):
+    """日次生成の対象提出月（前月と当月、JST）。
 
-
-def run_migrate_layout(work_dir="work/statements", manifest_file=None,
-                       api=None, upload=False, chunk=250,
-                       min_interval_sec=DEFAULT_AGGREGATE_MIN_INTERVAL_SEC):
-    """平坦配置の書類・会社ファイルを新配置へ移行する（一時コマンド）。
-
-    塊は既定250ファイル（書類は Copy＋Delete で500操作）。HF 公式の
-    推奨は1コミット50〜100ファイル、既存運用では500件の追加が
-    1コミットで成立しているため、その範囲に収める。失敗した場合は
-    --chunk を小さくして再実行する。移行済みは平坦配置に残らない
-    ため再実行で飛ばされ、冪等である。宛先に既にファイルがある
-    書類（シャーディング後に再生成された分）は平坦分だけを消し、
-    新しい内容を古い内容で上書きしない。マニフェストに無い書類は
-    宛先を決められないため、1件でもあれば何も移さずに失敗する。
-    upload でない場合は列挙と計画だけを返す。
+    取得は前日分まで、解析はその後段であるため、新規書類の提出月は
+    当月か前月に限られる。前月分を含めることで、月替わり直後の
+    取りこぼしと partial / failed の再試行も同じ連鎖で回収する。
+    それより古い partial は源泉側の理由で残るものが大半であり、
+    毎日再試行しても結果は変わらないため対象にしない。
     """
-    api = api or HfApi()
+    if today is None:
+        today = datetime.now(timezone(timedelta(hours=9))).date()
+    previous = (today.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+    return [previous, today.strftime("%Y-%m")]
+
+
+def _stale_companies(manifest_rows, ledger_entries, index):
+    """索引に未反映の ok 書類を持つ会社キーの集合。
+
+    台帳で ok なのに索引の書類一覧に無い、または sha256 が食い違う
+    書類があれば、その会社を増分集約の対象にする。前回の日次が
+    生成後・集約前に落ちても、翌日の実行がここで回収する。
+    """
+    rows = {r["doc_id"]: r for r in manifest_rows}
+    indexed = {doc["doc_id"]: doc.get("sha256")
+               for company in (index or {}).get("companies", {}).values()
+               for doc in company.get("documents", [])}
+    stale = set()
+    for doc_id, entry in latest_ledger_entries(ledger_entries).items():
+        if entry.get("status") != "ok" or doc_id not in rows:
+            continue
+        if indexed.get(doc_id) != entry.get("sha256"):
+            stale.add(_company_key(rows[doc_id]))
+    return stale
+
+
+def _download_ledger_entries(months, work_dir):
+    entries = []
+    for month in sorted(set(months)):
+        remote = _download_or_none(
+            V2_REPO, LEDGER_PATH.format(month=month),
+            os.path.join(work_dir, "downloads"))
+        if remote:
+            entries.extend(read_jsonl(remote))
+    return entries
+
+
+def _rebuild_companies(keys, manifest_rows, work_dir, out_dir,
+                       local_doc_dir=None, api=None):
+    """指定会社だけ会社ファイルと索引断片を再構築する。"""
+    rows = [r for r in manifest_rows if _company_key(r) in keys]
+    entries = _download_ledger_entries(
+        [r["submit_month"] for r in rows if r.get("submit_month")],
+        work_dir)
+    latest = latest_ledger_entries(entries)
+    documents = {}
+    for row in rows:
+        entry = latest.get(row["doc_id"])
+        if not entry or entry.get("status") != "ok":
+            continue
+        local = os.path.join(local_doc_dir, row["submit_month"],
+                             f"{row['doc_id']}.json") \
+            if local_doc_dir else None
+        if not local or not os.path.exists(local):
+            local = _download_or_none(
+                V2_REPO,
+                DOC_PATH.format(month=row["submit_month"],
+                                doc_id=row["doc_id"]),
+                os.path.join(work_dir, "downloads"))
+        if not local:
+            raise FileNotFoundError(
+                f"集約対象の書類 JSON がありません: {row['doc_id']}")
+        with open(local, "rb") as fh:
+            payload = fh.read()
+        documents[row["doc_id"]] = (
+            json.loads(payload.decode("utf-8")),
+            hashlib.sha256(payload).hexdigest())
+    companies, sub_index = aggregate_documents(rows, entries, documents)
+    files = []
+    for key in sorted(companies):
+        local = os.path.join(out_dir, "company", key[:3], f"{key}.json")
+        write_json(local, companies[key])
+        files.append((COMPANY_PATH.format(shard=key[:3], key=key), local))
+    return files, sub_index["companies"]
+
+
+def run_daily(work_dir="work/statements", out_dir=None, months=None,
+              workers=3, upload=False, dry_run=False, manifest_file=None,
+              catalog_dir=None, fetch_catalog=True, api=None):
+    """段階4 日次差分。新規書類の追加・生成・増分集約を1回で行う。
+
+    失敗は例外としてジョブを落とし、翌日の実行が台帳と索引の
+    食い違いから回収する（生成済みは台帳で飛ばし、未集約は
+    _stale_companies が拾う）。dry_run は対象の列挙だけで、
+    生成も配置もしない。
+    """
+    work_dir = os.path.abspath(work_dir)
+    out_dir = os.path.abspath(out_dir or os.path.join(work_dir, "out",
+                                                      "statements"))
+    os.makedirs(work_dir, exist_ok=True)
+    months = months or daily_months()
     if not manifest_file:
         manifest_file = _download_or_none(
             V2_REPO, MANIFEST_PATH, os.path.join(work_dir, "downloads"))
         if not manifest_file:
-            raise RuntimeError(
+            raise FileNotFoundError(
                 f"{MANIFEST_PATH} がありません。先に manifest を実行して"
                 "ください")
-    month_by_doc = {row["doc_id"]: row.get("submit_month")
-                    for row in read_jsonl(manifest_file, strict=True)}
-    doc_paths = _repo_paths(api, "statements/doc")
-    company_paths = _repo_paths(api, "statements/company")
-    flat_docs = _flat_paths(doc_paths, "statements/doc")
-    flat_companies = _flat_paths(company_paths, "statements/company")
-    moves = []  # (平坦パス, 宛先パス or None=宛先に既存あり)
-    unknown = []
-    for path in flat_docs:
-        doc_id = os.path.basename(path)[:-len(".json")]
-        month = month_by_doc.get(doc_id)
-        if not month:
-            unknown.append(doc_id)
-            continue
-        dest = DOC_PATH.format(month=month, doc_id=doc_id)
-        moves.append((path, None if dest in doc_paths else dest))
-    if unknown:
-        raise RuntimeError(
-            f"マニフェストに提出月が無い平坦書類が{len(unknown)}件"
-            f"あります（例: {unknown[:5]}）。移行を中止しました")
-    result = {
-        "doc_flat_before": len(flat_docs),
-        "doc_moved": sum(1 for _src, dest in moves if dest),
-        "doc_already_sharded": sum(1 for _src, dest in moves
-                                   if not dest),
-        "doc_moved_by_month": dict(sorted(Counter(
-            dest.split("/")[2] for _src, dest in moves if dest).items())),
-        "company_flat_before": len(flat_companies),
-        "commits": 0,
-        "upload": upload,
-    }
-    if not upload:
+    existing = read_jsonl(manifest_file, strict=True)
+    catalog_rows = []
+    if catalog_dir:
+        catalog_rows.extend(load_catalog_dir(catalog_dir))
+    if fetch_catalog:
+        catalog_rows.extend(fetch_catalog_rows(work_dir))
+    rows, added = merge_catalog_into_manifest(existing, catalog_rows)
+    # 取得・解析が1か月超止まると、追加書類の提出月が前月より古く
+    # なる。その月も生成・増分集約の対象へ合流させ、取りこぼしを
+    # 自動回収する（古い partial の毎日再試行はしない）。
+    added_ids = set(added)
+    months = sorted(set(months) | {
+        r["submit_month"] for r in rows
+        if r["doc_id"] in added_ids and r.get("submit_month")})
+    result = {"months": months, "added_documents": len(added),
+              "added_doc_ids": added[:20], "dry_run": dry_run}
+    manifest_local = os.path.join(out_dir, "manifest.jsonl")
+    write_jsonl(manifest_local, rows)
+    if added and upload and not dry_run:
+        summary_local = os.path.join(out_dir, "manifest-summary.json")
+        write_json(summary_local, manifest_summary(rows))
+        publish_files(
+            [(MANIFEST_PATH, manifest_local),
+             (MANIFEST_SUMMARY_PATH, summary_local)],
+            f"statements: daily manifest +{len(added)} documents",
+            api=api)
+    month_rows = {m: [r for r in rows if r.get("submit_month") == m]
+                  for m in months}
+    if dry_run:
+        result["pending"] = {}
+        for month in months:
+            entries = _download_ledger_entries([month], work_dir)
+            result["pending"][month] = len(pending_rows(
+                month_rows[month], entries))
         return result
-    batches = [moves[i:i + chunk] for i in range(0, len(moves), chunk)]
-    batches += [[(path, None) for path in flat_companies[i:i + chunk]]
-                for i in range(0, len(flat_companies), chunk)]
-    for batch in batches:
-        operations = []
-        for src, dest in batch:
-            if dest:
-                operations.append(CommitOperationCopy(
-                    src_path_in_repo=src, path_in_repo=dest))
-            operations.append(CommitOperationDelete(path_in_repo=src))
-        _commit_operations(
-            operations,
-            f"statements: migrate layout {len(batch)} files",
-            api, min_interval_sec)
-        result["commits"] += 1
-        print(f"migrate-layout: {result['commits']}/{len(batches)} "
-              f"commits", file=sys.stderr)
-    doc_after = _flat_paths(_repo_paths(api, "statements/doc"),
-                            "statements/doc")
-    company_after = _flat_paths(_repo_paths(api, "statements/company"),
-                                "statements/company")
-    result["doc_flat_after"] = len(doc_after)
-    result["company_flat_after"] = len(company_after)
-    if doc_after or company_after:
-        raise RuntimeError(
-            f"移行後に平坦配置が残っています: doc {len(doc_after)}件、"
-            f"company {len(company_after)}件")
+    result["runs"] = {}
+    for month in months:
+        if not month_rows[month]:
+            continue
+        summary = run_month(month, stage=0, work_dir=work_dir,
+                            out_dir=out_dir,
+                            manifest_file=manifest_local,
+                            workers=workers, upload=upload, api=api)
+        result["runs"][month] = {
+            "pending_at_start": summary["pending_at_start"],
+            "status_counts": summary["status_counts"],
+            "reason_counts": summary["reason_counts"],
+        }
+    index_file = _download_or_none(
+        V2_REPO, INDEX_PATH, os.path.join(work_dir, "downloads"))
+    if not index_file:
+        # 索引が無い状態では増分集約の前提が崩れるため、全量集約で
+        # 作り直す（通常運用では起きない）。
+        result["aggregate"] = run_aggregate(
+            work_dir=work_dir, out_dir=out_dir, upload=upload, api=api)
+        return result
+    with open(index_file, encoding="utf-8") as fh:
+        index = json.load(fh)
+    entries = _download_ledger_entries(months, work_dir)
+    # 生成直後の台帳はローカル out 側が最新であるため、そちらを
+    # 後ろに重ねて最新判定へ反映する。
+    for month in months:
+        local_ledger = os.path.join(out_dir, "ledger",
+                                    f"month={month}.jsonl")
+        if os.path.exists(local_ledger):
+            entries.extend(read_jsonl(local_ledger))
+    stale = _stale_companies(rows, entries, index)
+    result["stale_companies"] = sorted(stale)
+    if stale:
+        files, companies = _rebuild_companies(
+            stale, rows, work_dir, out_dir,
+            local_doc_dir=os.path.join(out_dir, "doc"), api=api)
+        index.setdefault("companies", {}).update(companies)
+        index["generated_at"] = _now()
+        index_local = os.path.join(out_dir, "index.json")
+        write_json(index_local, index)
+        files.append((INDEX_PATH, index_local))
+        if upload:
+            for start in range(0, len(files), 250):
+                publish_files(
+                    files[start:start + 250],
+                    "statements: daily aggregate "
+                    f"{len(stale)} companies",
+                    api=api,
+                    min_interval_sec=DEFAULT_AGGREGATE_MIN_INTERVAL_SEC)
     return result
 
 
@@ -1833,14 +1946,16 @@ def main(argv=None):
                    default=DEFAULT_AGGREGATE_MIN_INTERVAL_SEC)
     p.add_argument("--upload", action="store_true")
 
-    # 一時コマンド。配置移行の完了後に削除する。
-    p = sub.add_parser("migrate-layout",
-                       help="平坦配置を新配置へ移行する（一時）")
+    p = sub.add_parser("daily", help="段階4 日次差分（追加・生成・増分集約）")
     p.add_argument("--work-dir", default="work/statements")
+    p.add_argument("--out-dir")
+    p.add_argument("--months", help="対象提出月（カンマ区切り、空なら前月・当月）")
+    p.add_argument("--workers", type=_positive_int, default=3)
     p.add_argument("--manifest-file")
-    p.add_argument("--chunk", type=_positive_int, default=250)
-    p.add_argument("--min-interval-sec", type=_non_negative_float,
-                   default=DEFAULT_AGGREGATE_MIN_INTERVAL_SEC)
+    p.add_argument("--catalog-dir")
+    p.add_argument("--no-fetch-catalog", action="store_true")
+    p.add_argument("--dry-run", action="store_true",
+                   help="対象の列挙だけを行い、生成も配置もしない")
     p.add_argument("--upload", action="store_true")
 
     args = parser.parse_args(argv)
@@ -1867,11 +1982,14 @@ def main(argv=None):
                 out_dir=args.out_dir, include_partial=args.include_partial,
                 upload=args.upload, publish_chunk=args.publish_chunk,
                 publish_min_interval_sec=args.publish_min_interval_sec)
-        else:  # migrate-layout（一時コマンド）
-            result = run_migrate_layout(
-                work_dir=args.work_dir, manifest_file=args.manifest_file,
-                upload=args.upload, chunk=args.chunk,
-                min_interval_sec=args.min_interval_sec)
+        else:  # daily
+            result = run_daily(
+                work_dir=args.work_dir, out_dir=args.out_dir,
+                months=args.months.split(",") if args.months else None,
+                workers=args.workers, upload=args.upload,
+                dry_run=args.dry_run, manifest_file=args.manifest_file,
+                catalog_dir=args.catalog_dir,
+                fetch_catalog=not args.no_fetch_catalog)
     except Exception as exc:
         # 失敗の実物を成果物へ残してから、従来どおり失敗として伝える。
         # upload 有効時は HF へも配置し、成果物が読めない経路でも
