@@ -11,9 +11,11 @@
   その他列の恒等式（許容幅は textblock._tol の導出による。
   「その他」の置き場所は候補制）と、同名・同義の本体諸表行との
   アンカー照合（同名行があるのに合わない表は不合格）
-- 注記一般表: グループ見出しと対応する合計行のスタック検算
-  （構造的に特定できる検算だけを合否に使う。他の合計行の検算
-  結果は記録のみ。ロールフォワード等の非加算表を落とさないため）
+- 注記一般表: スタック検算の全ての合計行（方法を問わず、1件でも
+  許容幅を超えればその表の数値は出さない。fail-closed）
+- 結合（前・当期、列分割、行結合）は単位・列役割・行種別が一致
+  する場合だけ行う。不一致は数値を出さず unit_mismatch で残す
+- 単位宣言の継承は同じ節の中だけ（節をまたがない）
 - 単位が特定できない金額表は不合格（円換算を推測しない）
 
 会社名・書類 ID による分岐は無い。列の役割はラベル語彙だけで決める。
@@ -39,7 +41,7 @@ _HEADING_RE = re.compile(
     r"|([Ⅰ-Ⅻ]+)|([IVX]{1,5}))\s*(?=\S)")
 _SINGLE_RE = re.compile(
     r"単一[のな]?(?:報告)?セグメント|セグメント[はが]単一|"
-    r"[1１一]つの(?:報告)?セグメント|単一の[^、。]{0,12}事業|"
+    r"[1１一]つの(?:報告)?セグメント|単一の事業(?!年度|期間)(?:のみ|だけ|であります|である|として)|"
     r"報告セグメントは[1１一]つ|"
     r"複数の(?:事業)?セグメントを有しておりません|"
     r"複数の(?:事業)?セグメントを有していない|"
@@ -48,6 +50,21 @@ _SINGLE_RE = re.compile(
     r"(?:報告)?セグメントが[1１一]つであるため|"
     r"(?:報告)?セグメントは[^、。]{0,24}単一|"
     r"区分すべき[^、。]{0,12}セグメントが存在しない")
+_SINGLE_NEGATION_RE = re.compile(
+    r"単一[^。]{0,8}(?:ではなく|ではない|でない|とはいえない|とは言えない)"
+    r"|セグメント[はが][^。]{0,12}複数"
+    r"|複数の(?:事業)?セグメントを有して(?:おり|いる)")
+
+
+def _single_segment_mentioned(text):
+    """単一セグメントの言及か。否定文（単一ではなく複数等）は除く。"""
+    for sentence in re.split(r"。", text or ""):
+        if _SINGLE_RE.search(sentence) and \
+                not _SINGLE_NEGATION_RE.search(sentence):
+            return True
+    return False
+
+
 _NON_SEGMENT_CONTEXT_RE = re.compile(
     r"地域別|製品別|商品別|主要な顧客|主要顧客|所在地別|仕向地別|"
     r"売上収益の分解|収益の分解|サービスに関する情報|サービス別|"
@@ -71,13 +88,23 @@ def unit_declaration(text):
 
 
 def period_heading(text):
-    """見出し段落が単一期間（前／当）の宣言なら期間番号を返す。"""
+    """見出し段落が単一期間（前／当）の宣言なら期間番号を返す。
+
+    文（句点・「ます／です」終わり、比較の叙述）は期間宣言ではない。
+    「前連結会計年度と比較しております。」のような文で後続表の
+    期間を推測しないため、見出しらしい形だけを受ける。
+    """
     t = tb.norm(text or "")
-    if len(t) > 60:
+    if len(t) > 60 or "。" in t or t.endswith(("ます", "です")):
         return None
     m = re.search(r"(前|当)(?:連結)?(?:会計年度|事業年度|会計期間|期末|年度)",
                   t)
-    return {"当": 0, "前": 1}[m.group(1)] if m else None
+    if not m:
+        return None
+    if m.start() <= 2 or f"（{m.group(0)}" in t or f"({m.group(0)}" in t \
+            or len(t) <= 20:
+        return {"当": 0, "前": 1}[m.group(1)]
+    return None
 
 
 def _heading_number(text):
@@ -106,24 +133,35 @@ def _heading_number(text):
 
 
 def _items(el):
-    """ブロック直下の子要素を文書順の項目列にする。
+    """ブロックを文書順の項目列にする。
 
+    表を含む要素は再帰して中の見出し・単位・期間の文も項目化する
+    （見出しと表が同じ div にある形で節切りを失わないため）。
+    表の中へは降りない（入れ子表の二重計上を防ぐ）。
     戻り値: [("text", 文字列) | ("table", table要素), ...]
     """
     out = []
-    if el.text and tb.norm(el.text):
-        out.append(("text", tb.norm(el.text)))
-    for ch in el:
-        tbls = ch.findall(".//table")
-        if tbls:
-            for tbl in tbls:
-                out.append(("table", tbl))
-        else:
-            t = tb.norm("".join(ch.itertext()))
+
+    def tag(node):
+        return str(node.tag).rsplit("}", 1)[-1].lower()
+
+    def walk(node, is_root=False):
+        if not is_root and tag(node) == "table":
+            out.append(("table", node))
+            return
+        if node.find(".//table") is None:
+            t = tb.norm("".join(node.itertext()))
             if t:
                 out.append(("text", t))
-        if ch.tail and tb.norm(ch.tail):
-            out.append(("text", tb.norm(ch.tail)))
+            return
+        if node.text and tb.norm(node.text):
+            out.append(("text", tb.norm(node.text)))
+        for ch in node:
+            walk(ch)
+            if ch.tail and tb.norm(ch.tail):
+                out.append(("text", tb.norm(ch.tail)))
+
+    walk(el, is_root=True)
     return out
 
 
@@ -145,7 +183,18 @@ def _cell_value(raw):
             return ("amount_unit", (tb.parse_amount(m.group(1)),
                                     tb.UNITS[m.group(2)]))
         except ValueError:
-            return ("bad", raw)
+            pass
+        # 小数＋単位（「165.53円」「1.5百万円」）は小数として読む
+        dm = re.fullmatch(r"([△▲(（-]?[\d,]+\.\d+)\s*[)）]?",
+                          m.group(1))
+        if dm:
+            neg = dm.group(1)[0] in "△▲(（-"
+            num = float(re.sub(r"[^\d.]", "", dm.group(1)))
+            num = -num if neg else num
+            if tb.UNITS[m.group(2)] == 1:
+                return ("decimal", num)
+            return ("amount_unit", (num, tb.UNITS[m.group(2)]))
+        return ("bad", raw)
     try:
         v = tb.parse_amount(t)
     except ValueError:
@@ -174,11 +223,6 @@ def _cell_value(raw):
         neg = t[0] in "△▲(（-"
         num = float(re.sub(r"[^\d.]", "", m.group(1)))
         return ("decimal", -num if neg else num)
-    m = re.fullmatch(r"([△▲(（-]?[\d,]+\.\d+)\s*円", t)
-    if m:
-        neg = t[0] in "△▲(（-"
-        num = float(re.sub(r"[^\d.]", "", m.group(1)))
-        return ("decimal", -num if neg else num)
     # 数値らしいのに厳格文法を通らないセル（連結した金額等）は
     # 推測で読まず不合格の根拠にする。日付・期間区分・名称は文字列。
     if "," in t or "，" in t:
@@ -186,6 +230,12 @@ def _cell_value(raw):
             return ("bad", raw)
     if re.search(r"\d", t) and re.fullmatch(
             r"[△▲(（+\-－−]?\s*[\d,，.．]+\s*[%％円株名件倍]?\s*[)）]?", t):
+        return ("bad", raw)
+    # 連結・破損した数値らしいセル（「23,099-」「100 50」等）は
+    # 文字列として素通しせず不合格の根拠にする
+    if re.search(r"\d", t) and re.fullmatch(
+            r"[△▲(（+\-－−]?\s*[\d,，.．\s]+[%％円株名件倍]?"
+            r"\s*[)）\-－−]?", t):
         return ("bad", raw)
     return ("text", t)
 
@@ -218,6 +268,13 @@ def _grid(tbl):
 
 
 def _is_data_row(row):
+    # 見出し行の年（「2016」「2017」）を金額データ行と誤認しない。
+    # ラベルが空で、数値セルが全て4桁の年だけの行は見出しである
+    if not row[0]:
+        vals = [_cell_value(c) for c in row[1:] if c]
+        if vals and all(k == "amount" and 1900 <= v <= 2099
+                        for k, v in vals):
+            return False
     return any(_cell_value(c)[0] in ("amount", "amount_unit", "percent",
                                       "decimal", "bad")
                for c in row[1:])
@@ -304,12 +361,25 @@ def _parse_grid_table(tbl, inherited_unit):
                       if k in ("amount", "amount_unit", "percent",
                                "decimal", "bad", "count"))
         header_text = " ".join(r[j] for r in header if j < len(r))
+        # 年・件数・割合等の列は、表の金額単位を継承して円にしない。
+        # 列ラベル（期間等のグループ見出しを除いた葉）の語彙で決める
+        leaf = labels[j]
+        amount_leaf = bool(re.search(r"金額|残高", leaf))
+        count_col = not amount_leaf and bool(re.search(
+            r"年度|年次|満期|期限|期日|件数|人数|社数|個数|名数|"
+            r"店舗数|従業員数|株数|株式数|千株", leaf))
+        ratio_col = not amount_leaf and bool(re.search(
+            r"割合|比率|構成比|利率|利回り|倍率|（％）|\(%\)|％$|%$",
+            leaf))
         non_yen = bool(re.search(
             r"千株|株数|（株）|\(株\)|社数|（人）|\(人\)|千通貨単位|"
             r"通貨単位|（個）|\(個\)|（名）|\(名\)", header_text)) or \
-            any(k == "count" for k in kinds)
+            any(k == "count" for k in kinds) or count_col
         if j == 0 or not kinds or numeric * 2 < len(kinds):
             col_kind.append("label" if j == 0 else "text")
+        elif ratio_col and not any(k == "amount_unit" for k in kinds):
+            col_kind.append("percent" if any(k == "percent" for k in kinds)
+                            else "decimal")
         elif non_yen and not any(k == "amount_unit" for k in kinds):
             col_kind.append("count")
         elif all(k in ("percent", "empty") for k in kinds):
@@ -346,11 +416,19 @@ def _parse_grid_table(tbl, inherited_unit):
                     cells.append(v)
                 elif kind == "empty":
                     cells.append(None)
+                elif any(ch.isdigit() for ch in str(v)):
+                    # 数字を含む文字列セル（連結金額・範囲等）は
+                    # 金額列では推測で読まず表を不合格にする
+                    return None, "strict_grammar", None
                 else:
                     # 金額列の文字列セル（「該当なし」等）は文字列のまま
                     cells.append(v)
             elif col_kind[j] in ("percent", "decimal", "count"):
                 if kind == "bad":
+                    return None, "strict_grammar", None
+                if kind == "text" and any(ch.isdigit() for ch in str(v)):
+                    return None, "strict_grammar", None
+                if kind == "amount_unit":
                     return None, "strict_grammar", None
                 cells.append(v if kind in ("percent", "decimal",
                                            "amount", "count") else
@@ -372,8 +450,10 @@ def _parse_grid_table(tbl, inherited_unit):
 def _verify_grid_table(table, trunc):
     """注記一般表の検算。失敗検証名または None を返す。
 
-    グループ見出しと対応する合計行（stack_verify の group /
-    group-partial / combined-line）だけを合否に使う。
+    stack_verify の全ての合計行検算を合否に使う（方法を問わない）。
+    1件でも許容幅を超えればその表の数値は出さない（fail-closed）。
+    ロールフォワード等の非加算表で合計行が積み上げと合わない場合も
+    数値は出さず、理由コードで残す。
     """
     data = table["_display"]
     for j, kind in enumerate(table["_col_kind"]):
@@ -396,9 +476,7 @@ def _verify_grid_table(table, trunc):
                 r["kind"] = "header"
         rows = tb.classify(rows)
         checks, _ = tb.stack_verify(rows, "current", trunc)
-        bad = [c for c in checks if c["within"] is False
-               and c["method"] in ("group", "group-partial",
-                                   "combined-line")]
+        bad = [c for c in checks if c["within"] is False]
         if bad:
             return "stack_check"
         table.setdefault("verification", []).append({
@@ -452,6 +530,18 @@ def _segment_candidate(header, data, context):
     if labels[1:] and all("移行日" in lab for lab in labels[1:]):
         return False
     roles = [_column_role(lab) for lab in labels[1:]]
+    # 地域別表は列ラベル自体でも止める（文脈見出しが取れない形でも
+    # セグメント表にしない。注記一般表へ回す）
+    region_labels = {"日本", "国内", "海外", "国外", "米国", "北米",
+                     "南米", "欧州", "ヨーロッパ", "アジア", "中国",
+                     "韓国", "台湾", "インド", "オセアニア",
+                     "その他地域", "北米・欧州", "アジア・オセアニア"}
+    seg_labels_all = [lab for lab, role in zip(labels[1:], roles)
+                      if role == "segment"]
+    if seg_labels_all and all(
+            lab in region_labels or lab.endswith("地域")
+            for lab in seg_labels_all):
+        return False
     segs = roles.count("segment")
     has_total = "total" in roles or "consolidated" in roles
     if segs >= 1 and has_total and "total" in roles and (
@@ -524,6 +614,18 @@ def _parse_segment_table(rows, inherited_unit, context):
         header, data = _split_header(rows)
     width = len(rows[0])
     labels = _column_labels(header, width)
+    # 列ごとに違う単位が宣言された表は単一単位で読めない
+    header_units = set()
+    for r in header:
+        for c in r:
+            hu = tb._amount_header_unit(c)
+            if hu in tb.UNITS:
+                header_units.add(tb.UNITS[hu])
+            m = re.search(r"[（(](百万円|千円|億円|十億円)[）)]", c)
+            if m:
+                header_units.add(tb.UNITS[m.group(1)])
+    if len(header_units) > 1:
+        return None, "unit_mismatch"
     unit = _table_unit(header, rows, inherited_unit)
     if unit is None:
         return None, "unit_unknown"
@@ -533,6 +635,9 @@ def _parse_segment_table(rows, inherited_unit, context):
     for ri, r in enumerate(data):
         vals = [_cell_value(c) for c in r[1:]]
         if len(header) + ri in percent_rows:
+            if any(k not in ("amount", "decimal", "percent", "empty")
+                   for k, _v in vals):
+                return None, "strict_grammar"
             out_rows.append({
                 "label_ja": r[0], "kind": "percent",
                 "values": [v if k in ("amount", "decimal", "percent")
@@ -562,15 +667,30 @@ def _parse_segment_table(rows, inherited_unit, context):
                                  "values": [None] * len(vals)})
                 continue
             if texts and not r[0] and len(set(texts)) == 1:
-                # ラベルが中列に置かれ計上額列だけに値がある行
-                values = [v if k == "amount" else None
-                          for k, v in vals]
+                # ラベルが中列に置かれ計上額列だけに値がある行。
+                # 単位つき金額（「10百万円」）も落とさず読む
+                values = []
+                for k, v in vals:
+                    if k == "amount":
+                        values.append(v)
+                    elif k == "amount_unit":
+                        if v[1] != unit:
+                            return None, "unit_mismatch"
+                        values.append(v[0])
+                    elif k in ("empty", "text"):
+                        values.append(None)
+                    else:
+                        return None, "strict_grammar"
                 out_rows.append({"label_ja": texts[0],
                                  "kind": "amount", "values": values})
                 continue
             # 金額列に文字列が混ざる行は指標行として読めない
             if texts:
                 return None, "strict_grammar"
+        if kinds - {"amount", "amount_unit"}:
+            # 金額行に％・小数・件数が混ざる行は種別を特定できない。
+            # セルを None に落として素通しせず表を不合格にする
+            return None, "strict_grammar"
         values = []
         for k, v in vals:
             if k == "amount":
@@ -707,15 +827,33 @@ _ANCHOR_GROUPS = [
       "親会社株主に帰属する当期純利益"},
      {"当期純利益", "親会社の所有者に帰属する当期純利益",
       "親会社株主に帰属する当期純利益"}),
+    ({"セグメント資産", "資産合計", "総資産"},
+     {"資産合計", "資産の部合計", "総資産"}),
+    ({"セグメント負債", "負債合計"}, {"負債合計"}),
+    ({"資本合計", "純資産合計", "純資産の部合計"},
+     {"資本合計", "純資産合計", "純資産の部合計"}),
 ]
 
 
 def _anchor_check(parsed, period_idx, anchors, trunc):
-    """計上額列の同名・同義行が本体諸表と合うか。合わなければ False。"""
+    """計上額列（合計列だけの表は合計列）の同名・同義行が本体諸表と
+    合うか。合わなければ False。
+
+    同名の本体行が複数あり値が食い違う場合は、どれか1つに合っても
+    特定できないため不合格にする（any-match で通さない）。
+    タグ付け諸表のアンカーがある場合は、テキストブロック生成諸表の
+    アンカーより優先する（同じ印刷表同士の照合を避ける）。
+    """
     roles = [c["role"] for c in parsed["columns"]]
-    if "consolidated" not in roles or not anchors:
+    if not anchors:
         return True
-    cj = roles.index("consolidated")
+    if "consolidated" in roles:
+        cj = roles.index("consolidated")
+    elif "total" in roles and set(roles) <= {"segment", "total"}:
+        # 合計列だけの表（調整・その他が無い）は合計＝計上額として照合
+        cj = roles.index("total")
+    else:
+        return True
     unit = parsed["unit_yen"]
     tol = (1 if trunc else 0.5) * unit
     for row in parsed["rows"]:
@@ -728,11 +866,21 @@ def _anchor_check(parsed, period_idx, anchors, trunc):
         for seg_labels, stmt_labels in _ANCHOR_GROUPS:
             if key not in seg_labels:
                 continue
-            cands = [a["value"] for a in anchors
+            cands = [a for a in anchors
                      if a["period_idx"] == period_idx
                      and tb.label_key(a["label_ja"]) in stmt_labels]
-            if cands and not any(abs(v * unit - c) <= tol
-                                 for c in cands):
+            tagged = [a["value"] for a in cands
+                      if a.get("source") != "textblock"]
+            values = tagged or [a["value"] for a in cands]
+            if not values:
+                continue
+            distinct = []
+            for c in values:
+                if not any(abs(c - d) <= tol for d in distinct):
+                    distinct.append(c)
+            if len(distinct) > 1:
+                return False
+            if abs(v * unit - distinct[0]) > tol:
                 return False
     return True
 
@@ -1159,8 +1307,24 @@ def _transposed_period_metric(rows, inherited_unit, context):
             if role in ("total", "consolidated"):
                 role = "segment"
         columns.append({"label_ja": r[0], "role": role})
-        row_values.append([v if k == "amount" else None
-                           for k, v in vals])
+        converted = []
+        for k, v in vals:
+            if k == "amount":
+                converted.append(v)
+            elif k == "amount_unit":
+                # 単位つき金額を None に落とさない。表の単位と違う
+                # 場合は円換算が表単位で割り切れる場合だけ読む
+                if v[1] == unit:
+                    converted.append(v[0])
+                elif (v[0] * v[1]) % unit == 0:
+                    converted.append(v[0] * v[1] // unit)
+                else:
+                    return None
+            elif k == "empty":
+                converted.append(None)
+            else:
+                return None
+        row_values.append(converted)
     if not any(c["role"] == "total" for c in columns) or \
             sum(1 for c in columns if c["role"] == "segment") < 2:
         return None
@@ -1303,6 +1467,10 @@ def parse_notes_block(el, full_name, trunc=False, periods=None,
                     last_main = num_of(num)
                 context = payload
                 inherited_period = None
+                # 単位宣言の継承は節内だけ。節をまたいで前の節の単位を
+                # 引き継ぐと、単位を取り違えても検算では止まらない
+                inherited_unit = None
+                scan_declaration(payload)
                 continue
             if len(payload) <= 60 and unit_declaration(payload) is None \
                     and period_heading(payload) is None \
@@ -1336,9 +1504,11 @@ def parse_notes_block(el, full_name, trunc=False, periods=None,
 
     seg_sections = [s for s in sections
                     if s["heading"] and "セグメント" in s["heading"]]
+    # 単一セグメントの言及はセグメント節の中だけを見る。無関係な節の
+    # 文や否定文で single_segment を立てない
     single_phrase = any(
-        kind == "text" and _SINGLE_RE.search(payload)
-        for s in sections for kind, payload in s["items"])
+        kind == "text" and _single_segment_mentioned(payload)
+        for s in seg_sections for kind, payload in s["items"])
 
     # 全表を文書順に処理する。セグメント節の表はまずセグメント表
     # として試し、候補でなければ注記一般表へ回す。
@@ -1391,6 +1561,11 @@ def parse_notes_block(el, full_name, trunc=False, periods=None,
                                   context_at.get(id(payload)))
                           if trans:
                               for pi, tp in trans:
+                                  if tp.get("extra_period"):
+                                      # 移行日等の第3期間列の数値は
+                                      # セグメント表に入らないため、
+                                      # 理由コードで残す（無音で落とさない）
+                                      seg_failures.append("extra_period")
                                   placement, checks = _verify_segment(
                                       tp, trunc)
                                   if placement:
@@ -1435,7 +1610,7 @@ def parse_notes_block(el, full_name, trunc=False, periods=None,
             if handled:
                 continue
             table, failure, _u = _parse_grid_table(
-                payload, unit_at.get(id(payload)) or sec_unit)
+                payload, unit_at.get(id(payload)))
             if table is None:
                 if failure:
                     problems.append(
@@ -1467,9 +1642,16 @@ def parse_notes_block(el, full_name, trunc=False, periods=None,
             if pending_split and pi == pending_split[0][1] and \
                     _col_key(parsed["columns"]) == \
                     _col_key(pending_split[0][0]["columns"]) and \
+                    [c["role"] for c in parsed["columns"]] == \
+                    [c["role"] for c in pending_split[0][0]["columns"]] and \
                     not ({r["label_ja"] for r in parsed["rows"]}
                          & {r["label_ja"]
                             for r in pending_split[0][0]["rows"]}):
+                if parsed["unit_yen"] != pending_split[0][0]["unit_yen"]:
+                    # 行結合で単位が違う表同士は結合せず、数値も出さない
+                    pending_split.pop(0)
+                    seg_failures.append("unit_mismatch")
+                    continue
                 # 同じ列で積まれた表（その他の項目等）は行を結合する
                 nxt = pending_split.pop(0)[0]
                 parsed = {"columns": parsed["columns"],
@@ -1483,6 +1665,13 @@ def parse_notes_block(el, full_name, trunc=False, periods=None,
                     {c["label_ja"] for c in parsed["columns"]}
                     & {c["label_ja"]
                        for c in nxt["columns"]})
+                if disjoint and pi == npi and \
+                        parsed["unit_yen"] != nxt["unit_yen"]:
+                    # 列分割表の結合で単位が違う場合は結合せず、
+                    # どちらの数値も出さず理由コードで残す
+                    pending_split.pop(0)
+                    seg_failures.append("unit_mismatch")
+                    continue
                 if disjoint and pi == npi:
                     # 行ラベル（出現順つき）で対応付けて結合する
                     def keyed(rows):
@@ -1495,6 +1684,11 @@ def parse_notes_block(el, full_name, trunc=False, periods=None,
                         return out
                     left = keyed(parsed["rows"])
                     right = dict(keyed(nxt["rows"]))
+                    if any(r1["kind"] != right[key]["kind"]
+                           for key, r1 in left if key in right):
+                        pending_split.pop(0)
+                        seg_failures.append("kind_mismatch")
+                        continue
                     merged_rows = []
                     for key, r1 in left:
                         r2 = right.pop(key, None)
@@ -1542,16 +1736,29 @@ def parse_notes_block(el, full_name, trunc=False, periods=None,
                 }],
             })
 
-    # 期間トークン（第N期・YYYY年度）は最大を当期として解決する
-    token_max = {}
+    # 期間トークン（第N期・YYYY年度）は、2件以上あって最大が当期と
+    # 特定できる場合だけ解決する。1件だけの場合は本体諸表の期間
+    # （年度トークンと期間末年の一致）と突き合わせ、それでも特定
+    # できなければ period_unknown にする（前期だけの表を当期と
+    # 推測しない）
+    token_values = {}
     for pi, _p, _pl, _c in seg_parsed:
         if isinstance(pi, tuple):
-            token_max[pi[0]] = max(token_max.get(pi[0], pi[1]), pi[1])
+            token_values.setdefault(pi[0], set()).add(pi[1])
     resolved = []
     for pi, parsed, placement, checks in seg_parsed:
         if isinstance(pi, tuple):
-            diff = token_max[pi[0]] - pi[1]
-            pi = diff if diff in (0, 1) else None
+            values = token_values[pi[0]]
+            if len(values) >= 2:
+                diff = max(values) - pi[1]
+                pi = diff if diff in (0, 1) else None
+            elif pi[0] == "year" and periods:
+                pi = next(
+                    (i for i, per in enumerate(periods[:2])
+                     if str(per.get("end") or "")[:4] == str(pi[1])),
+                    None)
+            else:
+                pi = None
         if pi is None:
             seg_failures.append("period_unknown")
             continue
@@ -1566,13 +1773,39 @@ def parse_notes_block(el, full_name, trunc=False, periods=None,
             problems.append(code)
 
     # 前・当の表を同じ形で結合し、既存 segments 形式にする
+    # 同じ形で単位が違う前・当表は結合せず、数値も出さない
+    shape_units = {}
+    for pi, parsed, placement, checks in seg_parsed:
+        shape_key = (
+            tuple(re.sub(r"[（(]注.*?[）)]", "", c["label_ja"])
+                  for c in parsed["columns"]),
+            tuple(c["role"] for c in parsed["columns"]),
+            tuple((r["label_ja"], r["kind"]) for r in parsed["rows"]))
+        shape_units.setdefault(shape_key, set()).add(parsed["unit_yen"])
+    if any(len(units) > 1 for units in shape_units.values()):
+        seg_parsed = [
+            item for item in seg_parsed
+            if len(shape_units[(
+                tuple(re.sub(r"[（(]注.*?[）)]", "", c["label_ja"])
+                      for c in item[1]["columns"]),
+                tuple(c["role"] for c in item[1]["columns"]),
+                tuple((r["label_ja"], r["kind"])
+                      for r in item[1]["rows"]))]) == 1]
+        if "unit_mismatch" not in seg_failures:
+            seg_failures.append("unit_mismatch")
+            code = "SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch"
+            if code not in problems:
+                problems.append(code)
     segment_tables = []
     segment_filled = {}
     by_shape = {}
     for pi, parsed, placement, checks in seg_parsed:
         shape = (tuple(re.sub(r"[（(]注.*?[）)]", "", c["label_ja"])
                        for c in parsed["columns"]),
-                 tuple(r["label_ja"] for r in parsed["rows"]))
+                 tuple(c["role"] for c in parsed["columns"]),
+                 tuple((r["label_ja"], r["kind"])
+                       for r in parsed["rows"]),
+                 parsed["unit_yen"])
         entry = by_shape.get(shape)
         if entry is None or pi in entry["periods_done"]:
             entry = {"parsed": parsed, "placement": placement,
@@ -1651,7 +1884,10 @@ def parse_notes_block(el, full_name, trunc=False, periods=None,
         })
         segment_filled[f"{section}/consolidated"] = filled
 
-    single_segment = bool(single_phrase and not out_segments)
+    # 検算に失敗したセグメント表がある場合は、言及があっても
+    # 単一セグメントとは判定しない（失敗理由コードが残る）
+    single_segment = bool(single_phrase and not out_segments
+                          and not seg_failures)
     if not out_segments and not single_segment and not seg_failures:
         problems.append("SEGMENT_TEXTBLOCK_NOT_FOUND")
     return {
@@ -1665,6 +1901,15 @@ def parse_notes_block(el, full_name, trunc=False, periods=None,
             "sections": len(numbered),
             "segment_tables": len(out_segments),
             "segment_failures": seg_failures,
+            # 恒等式で照合されなかった金額行の件数（計上額列だけに
+            # 値がある行等）。後から数えられる形で記録する
+            "segment_unverified_rows": sum(
+                1 for _pi, parsed, _pl, checks in seg_parsed
+                for row in parsed["rows"]
+                if row["kind"] == "amount"
+                and any(v is not None for v in row["values"])
+                and row["label_ja"] not in
+                {c["label_ja"] for c in checks}),
         },
     }
 

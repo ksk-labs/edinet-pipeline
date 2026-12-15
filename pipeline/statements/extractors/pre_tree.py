@@ -45,7 +45,9 @@ try:
 except ImportError:  # スクリプトとして直接実行された場合
     from common import main_instance_path, safe_extract_zip, silver_element
 
-EXTRACTOR_VERSION = 2
+# 版3: セグメント／注記ロールの期間様式判定を変更したため、
+# 旧キャッシュ（版2以下）を再利用しない
+EXTRACTOR_VERSION = 3
 TARGET_PATTERNS = [
     ("BS", ("BalanceSheet", "FinancialPosition", "貸借対照表", "財政状態計算書")),
     ("PL", ("StatementOfIncome", "ProfitOrLoss", "損益計算書")),

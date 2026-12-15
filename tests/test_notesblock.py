@@ -228,6 +228,285 @@ class SeColumnRolesFesoTest(unittest.TestCase):
         self.assertEqual(roles["group_totals"], [5])
         self.assertIn(4, roles["leaves"])
 
+    def _se_parsed(self, cols, rows, members=None):
+        comps = {}
+        for j, (key, group) in enumerate(cols, start=1):
+            comps[j] = {"key": key, "label_ja": key, "span": None,
+                        "col": j, "group_key": group,
+                        "group_label": group, "bare": None}
+        if members:
+            for j, ms in members.items():
+                comps[j]["members"] = ms
+        data = [{"label": label, "key": textblock.label_key(label),
+                 "values": {j + 1: v for j, v in enumerate(vals)}}
+                for label, vals in rows]
+        return {"unit_mult": 1_000_000, "components": comps,
+                "data_rows": data, "width": len(cols) + 1}
+
+    def test_group_member_leaf_without_members(self):
+        # S8: members 未確定でもグループ見出しから構成列を特定する
+        cols = [("資本金", None), ("利益剰余金", None),
+                ("在外換算差額", "その他の資本の構成要素"),
+                ("確定給付再測定", "その他の資本の構成要素"),
+                ("その他の資本の構成要素合計", "その他の資本の構成要素"),
+                ("株主資本合計", None), ("非支配持分", None),
+                ("資本合計", None)]
+        rows = [("期首残高", [100, 50, 10, 5, 15, 165, 20, 185]),
+                ("期末残高", [100, 60, 10, 5, 15, 175, 20, 195])]
+        roles = textblock._se_column_roles(self._se_parsed(cols, rows))
+        self.assertIn(4, roles["leaves"])
+        self.assertNotIn(4, roles["group_totals"])
+
+    def test_legit_nested_subtotal_column(self):
+        # S8 回帰: 正当な入れ子小計列（累計額）は小計として扱う
+        cols = [("資本金", None), ("利益剰余金", None),
+                ("在外換算差額", "その他の資本の構成要素"),
+                ("確定給付再測定", "その他の資本の構成要素"),
+                ("その他の包括利益累計額", "その他の資本の構成要素"),
+                ("株主資本合計", None), ("非支配持分", None),
+                ("資本合計", None)]
+        rows = [("期首残高", [100, 50, 10, 5, 15, 165, 20, 185]),
+                ("期末残高", [100, 60, 12, 6, 18, 178, 20, 198])]
+        roles = textblock._se_column_roles(self._se_parsed(cols, rows))
+        self.assertIn(5, roles["group_totals"])
+        self.assertNotIn(5, roles["leaves"])
+
+
+class NotesBlockReviewFixTest(unittest.TestCase):
+    """PR #89 レビューの再現入力を故障ケースとして固定する。"""
+
+    def _tables(self, result):
+        return [t for n in result["notes"] for s in n["sections"]
+                for t in s["tables"]]
+
+    def test_prior_current_unit_mismatch_withholds(self):
+        # M1: 前期千円・当期百万円の同形表は結合せず数値を出さない
+        body = ("<p>1．セグメント情報</p><p>前連結会計年度</p>"
+                "<p>（単位：千円）</p>" + _table(SEG_TABLE)
+                + "<p>当連結会計年度</p><p>（単位：百万円）</p>"
+                + _table(SEG_TABLE))
+        result = _parse(body)
+        self.assertEqual(result["segments"], [])
+        self.assertIn("SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch",
+                      result["problems"])
+
+    def test_column_split_unit_mismatch_withholds(self):
+        # M1: 左千円・右百万円の列分割表は結合しない
+        body = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
+                + _table([["", "事業A （千円）", "事業B （千円）"],
+                          ["売上高", "100", "50"]])
+                + _table([["", "事業C （百万円）", "調整額 （百万円）",
+                           "連結 （百万円）"],
+                          ["売上高", "10", "△5", "155"]]))
+        result = _parse(body)
+        self.assertEqual(result["segments"], [])
+        self.assertIn("SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch",
+                      result["problems"])
+
+    def test_row_join_unit_mismatch_withholds(self):
+        # M1: 同じ列の表の行結合でも単位一致が必須
+        left = [["", "事業A", "事業B", "計", "連結"],
+                ["売上高", "100", "50", "150", "150"]]
+        right = [["", "事業A", "事業B", "計", "連結"],
+                 ["営業利益", "20", "10", "30", "30"]]
+        body = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
+                "<p>（単位：千円）</p>" + _table(left)
+                + "<p>（単位：百万円）</p>" + _table(right))
+        result = _parse(body)
+        self.assertEqual(result["segments"], [])
+        self.assertIn("SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch",
+                      result["problems"])
+
+    def test_single_segment_negation_and_unrelated(self):
+        # M3: 否定文・無関係な文では single_segment を立てない
+        for phrase in ("当社のセグメントは単一ではなく、複数であります。",
+                       "単一の事業年度における表示であります。"):
+            body = ("<p>1．セグメント情報</p><p>" + phrase + "</p>")
+            result = _parse(body)
+            self.assertFalse(result["single_segment"], phrase)
+            self.assertIn("SEGMENT_TEXTBLOCK_NOT_FOUND",
+                          result["problems"], phrase)
+        # セグメント節の外の言及でも立てない
+        body = ("<p>1．作成の基礎</p>"
+                "<p>当社は単一の報告セグメントであります。</p>"
+                "<p>2．セグメント情報</p><p>本文です。</p>")
+        self.assertFalse(_parse(body)["single_segment"])
+
+    def test_single_segment_not_set_when_table_failed(self):
+        # M3: 検算失敗表がある場合は言及があっても単一としない
+        bad = [row[:] for row in SEG_TABLE]
+        bad[1][-1] = "999"
+        body = ("<p>1．セグメント情報</p>"
+                "<p>当社は単一の報告セグメントであります。</p>"
+                "<p>当連結会計年度</p><p>（単位：百万円）</p>"
+                + _table(bad))
+        result = _parse(body)
+        self.assertFalse(result["single_segment"])
+        self.assertIn("SEGMENT_TEXTBLOCK_VERIFY_FAILED:identity",
+                      result["problems"])
+
+    def test_notes_broken_amount_cell_withholds(self):
+        # M4: 金額列の壊れたセルは文字列で素通ししない
+        for broken in ("23,099-", "100 50"):
+            body = ("<p>1．注記</p><p>（単位：百万円）</p>"
+                    + _table([["", "金額"],
+                              ["現金", "10"],
+                              ["預金", broken],
+                              ["債券", "20"]])
+                    + "<p>2．セグメント情報</p>"
+                    "<p>当社は単一セグメントであります。</p>")
+            result = _parse(body)
+            self.assertEqual(self._tables(result), [], broken)
+            self.assertTrue(any(
+                p.endswith(":strict_grammar")
+                for p in result["problems"]), result["problems"])
+
+    def test_notes_year_column_and_year_header(self):
+        # M4: 満期年度列の年を金額にせず、見出しの年をデータにしない
+        body = ("<p>1．注記</p><p>（単位：百万円）</p>"
+                + _table([["", "満期年度", "金額"],
+                          ["社債", "2030", "100"]])
+                + _table([["", "2016", "2017"],
+                          ["現金", "10", "20"]])
+                + "<p>2．セグメント情報</p>"
+                "<p>当社は単一セグメントであります。</p>")
+        result = _parse(body)
+        tables = self._tables(result)
+        self.assertEqual(tables[0]["columns"][1]["kind"], "count")
+        self.assertEqual(tables[0]["rows"][0]["cells"][1], 2030)
+        self.assertEqual(tables[0]["rows"][0]["cells"][2], 100_000_000)
+        self.assertEqual(
+            [c["label_ja"] for c in tables[1]["columns"][1:]],
+            ["2016", "2017"])
+        self.assertEqual(len(tables[1]["rows"]), 1)
+
+    def test_notes_stack_check_all_methods_fail_closed(self):
+        # M5: 資産合計が積み上げと合わない表は数値を出さない
+        body = ("<p>1．注記</p><p>（単位：百万円）</p>"
+                + _table([["", "金額"],
+                          ["流動資産", "100"],
+                          ["固定資産", "50"],
+                          ["資産合計", "999"]])
+                + "<p>2．セグメント情報</p>"
+                "<p>当社は単一セグメントであります。</p>")
+        result = _parse(body)
+        self.assertEqual(self._tables(result), [])
+        self.assertTrue(any(p.endswith(":stack_check")
+                            for p in result["problems"]))
+
+    def test_extra_period_column_reason_coded(self):
+        # M6: 移行日列がある転置表は理由コードで残す
+        body = ("<p>1．セグメント情報</p><p>売上収益</p>"
+                "<p>（単位：百万円）</p>"
+                + _table([["", "移行日", "前連結会計年度",
+                           "当連結会計年度"],
+                          ["事業A", "80", "90", "100"],
+                          ["事業B", "30", "40", "50"],
+                          ["小計", "110", "130", "150"],
+                          ["合計", "110", "130", "150"]]))
+        result = _parse(body)
+        self.assertIn("SEGMENT_TEXTBLOCK_VERIFY_FAILED:extra_period",
+                      result["problems"])
+
+    def test_amount_unit_cells_not_dropped(self):
+        # M6: 期間×指標転置型の単位つき金額を落とさない
+        body = ("<p>1．セグメント情報</p><p>（単位：百万円）</p>"
+                + _table([["", "前連結会計年度", "前連結会計年度",
+                           "当連結会計年度", "当連結会計年度"],
+                          ["", "売上高", "減価償却費", "売上高",
+                           "減価償却費"],
+                          ["事業A", "90", "8百万円", "100", "10百万円"],
+                          ["事業B", "40", "4百万円", "50", "5百万円"],
+                          ["計", "130", "12百万円", "150", "15百万円"],
+                          ["調整額", "△5", "0", "△5", "0"],
+                          ["連結", "125", "12百万円", "145", "15百万円"]]))
+        result = _parse(body)
+        self.assertEqual(len(result["segments"]), 1, result["problems"])
+        rows = {r["label_ja"]: r for r in result["segments"][0]["rows"]}
+        self.assertEqual(rows["減価償却費"]["values"][0][-1], 15_000_000)
+
+    def test_unit_inheritance_stops_at_section(self):
+        # S1: 前の節の単位を次の節へ継承しない
+        body = ("<p>1．注記</p><p>（単位：千円）</p>"
+                + _table([["", "金額"], ["現金", "10"]])
+                + "<p>2．セグメント情報</p><p>当連結会計年度</p>"
+                + _table(SEG_TABLE))
+        result = _parse(body)
+        self.assertEqual(result["segments"], [])
+        self.assertIn("SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_unknown",
+                      result["problems"])
+
+    def test_anchor_ambiguous_candidates_withhold(self):
+        # S2: 同名本体行の値が食い違う場合は any-match で通さない
+        body = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
+                "<p>（単位：百万円）</p>" + _table(SEG_TABLE))
+        anchors = [
+            {"label_ja": "売上高", "period_idx": 0,
+             "value": 155_000_000},
+            {"label_ja": "売上高", "period_idx": 0,
+             "value": 999_000_000},
+        ]
+        result = _parse(body, anchors=anchors)
+        self.assertEqual(result["segments"], [])
+        self.assertIn("SEGMENT_TEXTBLOCK_VERIFY_FAILED:anchor",
+                      result["problems"])
+
+    def test_period_sentence_does_not_set_period(self):
+        # S3: 比較の文で後続表を前期にしない
+        body = ("<p>1．セグメント情報</p>"
+                "<p>前連結会計年度と比較しております。</p>"
+                "<p>（単位：百万円）</p>" + _table(SEG_TABLE))
+        result = _parse(body)
+        self.assertEqual(result["segments"], [])
+        self.assertIn("SEGMENT_TEXTBLOCK_VERIFY_FAILED:period_unknown",
+                      result["problems"])
+
+    def test_single_term_token_period_unknown(self):
+        # S3: 第N期が1件だけの表は当期と推測しない
+        body = ("<p>1．セグメント情報</p><p>第50期</p>"
+                "<p>（単位：百万円）</p>" + _table(SEG_TABLE))
+        result = _parse(body)
+        self.assertEqual(result["segments"], [])
+        self.assertIn("SEGMENT_TEXTBLOCK_VERIFY_FAILED:period_unknown",
+                      result["problems"])
+
+    def test_region_columns_not_segment_without_context(self):
+        # S4: 文脈が無くても地域別列はセグメント表にしない
+        body = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
+                "<p>（単位：百万円）</p>"
+                + _table([["", "日本", "海外", "計", "調整額", "連結"],
+                          ["売上高", "60", "40", "100", "0", "100"]]))
+        result = _parse(body)
+        self.assertEqual(result["segments"], [])
+        self.assertEqual(len(self._tables(result)), 1)
+
+    def test_heading_and_table_in_same_div(self):
+        # S5: 見出しと表が同じ div にあっても節切りする
+        inner = ("<div><p>1．セグメント情報</p>"
+                 "<p>当連結会計年度</p><p>（単位：百万円）</p>"
+                 + _table(SEG_TABLE) + "</div>")
+        result = _parse(inner)
+        self.assertEqual(len(result["segments"]), 1, result["problems"])
+
+    def test_decimal_with_unit_cell(self):
+        # S9: 小数＋円・小数＋百万円を読める
+        self.assertEqual(notesblock._cell_value("165.53円"),
+                         ("decimal", 165.53))
+        kind, value = notesblock._cell_value("1.5百万円")
+        self.assertEqual(kind, "amount_unit")
+        self.assertEqual(value[0] * value[1], 1_500_000)
+
+    def test_mixed_percent_in_amount_row_withholds(self):
+        # M6: 金額行に％セルが混ざる表は不合格にする
+        bad = [row[:] for row in SEG_TABLE]
+        bad[1][1] = "10％"
+        body = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
+                "<p>（単位：百万円）</p>" + _table(bad))
+        result = _parse(body)
+        self.assertEqual(result["segments"], [])
+        self.assertIn("SEGMENT_TEXTBLOCK_VERIFY_FAILED:strict_grammar",
+                      result["problems"])
+
 
 if __name__ == "__main__":
     unittest.main()

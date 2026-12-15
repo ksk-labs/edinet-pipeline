@@ -2167,10 +2167,23 @@ def _se_column_roles(parsed, trunc=False):
     # 一致する場合だけグループ小計として扱う
     grouped_members = set()
     for g in group_totals:
-        grouped_members |= set(comps[g].get("members") or [])
+        members = comps[g].get("members")
+        if not members:
+            # members が未確定でも、同じグループ見出しを持つ leaf 列は
+            # そのグループ小計の構成列として扱う
+            members = [j for j in leaves if j != g
+                       and comps[g].get("group_key")
+                       and comps[j].get("group_key")
+                       == comps[g]["group_key"]]
+        grouped_members |= set(members)
     for j in list(leaves):
-        if j == equity_candidate or j in grouped_members:
-            # 既存グループ小計の構成列は、それ自体が小計列ではない
+        if j == equity_candidate or (
+                j in grouped_members
+                and not comps[j]["key"].endswith(
+                    ("合計", "小計", "累計額", "計"))):
+            # 既存グループ小計の構成列は、それ自体が小計列ではない。
+            # ただし小計らしい名前の列（累計額等）は正当な入れ子
+            # 小計の可能性があるため、推定対象から外さない
             continue
         base = comps[j]["key"][:-1] if comps[j]["key"].endswith("計") \
             else comps[j]["key"]

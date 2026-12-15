@@ -144,7 +144,7 @@ class GeneratorTest(unittest.TestCase):
             zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
         caches = {
             "tree-D1.json": {
-                "instance": "main.xbrl", "extractor_version": 2,
+                "instance": "main.xbrl", "extractor_version": 3,
                 "linkroles": [], "trees": {}, "se_trees": {},
                 "notes_trees": {}, "notes_roles_all": [],
                 "segment_trees": {}, "segment_roles_all": [],
@@ -190,7 +190,7 @@ class GeneratorTest(unittest.TestCase):
             self.assertTrue(cmd[1].endswith("pre_tree.py"))
             with open(cmd[4], "w", encoding="utf-8") as fh:
                 json.dump({"instance": "main.xbrl",
-                           "extractor_version": 2, "trees": {}}, fh)
+                           "extractor_version": 3, "trees": {}}, fh)
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         with mock.patch.object(generator.subprocess, "run",
@@ -212,13 +212,13 @@ class GeneratorTest(unittest.TestCase):
             zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
         out = os.path.join(workspace, "work", "tree-D1.json")
         with open(out, "w", encoding="utf-8") as fh:
-            json.dump({"instance": "main.xbrl", "extractor_version": 2,
+            json.dump({"instance": "main.xbrl", "extractor_version": 3,
                        "error": "load failed", "trees": {}}, fh)
 
         def fake_run(cmd, **_kwargs):
             with open(cmd[4], "w", encoding="utf-8") as fh:
                 json.dump({"instance": "main.xbrl",
-                           "extractor_version": 2,
+                           "extractor_version": 3,
                            "error": "load failed", "trees": {}}, fh)
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
@@ -517,16 +517,17 @@ class GeneratorFixTest(unittest.TestCase):
         return {"depth": depth, "local": local, "ns": ns,
                 "label_ja": label, "abstract": abstract}
 
-    def _build(self, trees, notes_trees, segment_trees, silver):
+    def _build(self, trees, notes_trees, segment_trees, silver,
+               textblocks=None):
         caches = {
             "tree-D1.json": {
-                "instance": "main.xbrl", "extractor_version": 2,
+                "instance": "main.xbrl", "extractor_version": 3,
                 "linkroles": [], "trees": trees, "se_trees": {},
                 "notes_trees": notes_trees,
                 "notes_roles_all": list(notes_trees),
                 "segment_trees": segment_trees,
                 "segment_roles_all": list(segment_trees),
-                "facts": [], "textblocks": []},
+                "facts": [], "textblocks": textblocks or []},
         }
         for name, value in caches.items():
             with open(os.path.join(self.workspace, "work", name), "w",
@@ -618,6 +619,83 @@ class GeneratorFixTest(unittest.TestCase):
         bs = next(s for s in doc["statements"] if s["kind"] == "BS")
         self.assertEqual(bs["rows"][0]["values"], [100.0])
 
+
+    def test_empty_period_form_note_reason_coded(self):
+        # 空注記・期間様式注記は空の注記として出さず理由コードで残す
+        jpigp = "http://x/taxonomy/jpigp_cor"
+        uri = ("http://x/role/jpigp/rol_NotesIntangibleAssets"
+               "CondensedQuarterlyConsolidatedFinancialStatementsIFRS")
+        notes_trees = {uri: {
+            "kind": None, "basis": "consolidated",
+            "topic": "IntangibleAssets",
+            "heading_element": "jpigp_cor:IntangibleAssetsHeading",
+            "heading_label_ja": "無形資産", "definition": None,
+            "rows": [self._row("IntangibleAssetsLineItems", jpigp, "",
+                               depth=0, abstract=True),
+                     self._row("IntangibleAssets", jpigp, "無形資産")]}}
+        doc, _stats, _status, reasons = self._build(
+            {}, notes_trees, {}, [])
+        self.assertEqual(doc["notes"], [])
+        self.assertTrue(any(r.startswith("NOTES_ROLE_UNSUPPORTED:")
+                            for r in reasons), reasons)
+
+    def test_notesblock_zip_missing_reason_coded(self):
+        # 注記ブロック要素があるのに zip が無い場合は無音にしない
+        os.remove(os.path.join(self.workspace, "zips", "D1.zip"))
+        doc, _stats, _status, reasons = self._build(
+            {}, {}, {}, [],
+            textblocks=["NotesToConsolidatedFinancialStatements"
+                        "IFRSTextBlock"])
+        self.assertIn("NOTES_TEXTBLOCK_ZIP_MISSING", reasons)
+
+    def test_notesblock_suppression_reason_coded(self):
+        # タグ付け注記がある場合の抑制は理由コードで残し、抑制した
+        # 側の失敗理由は持ち込まない
+        jppfs = "http://disclosure.edinet-fsa.go.jp/taxonomy/jppfs/2025-11-01/jppfs_cor"
+        jpigp = "http://disclosure.edinet-fsa.go.jp/taxonomy/jpigp/2025-11-01/jpigp_cor"
+        trees = {
+            "BS:http://x/role/jppfs/rol_ConsolidatedBalanceSheet": {
+                "rows": [self._row("Assets", jppfs, "資産合計")]},
+            "PL:http://x/role/jppfs/rol_ConsolidatedStatementOfIncome": {
+                "rows": [self._row("OperatingIncome", jppfs, "営業利益")]},
+        }
+        notes_uri = ("http://x/role/jpigp/rol_NotesIntangibleAssets"
+                     "ConsolidatedFinancialStatementsIFRS")
+        notes_trees = {notes_uri: {
+            "kind": None, "basis": "consolidated",
+            "topic": "IntangibleAssets",
+            "heading_element": "jpigp_cor:IntangibleAssetsHeading",
+            "heading_label_ja": "注記事項－無形資産",
+            "definition": None,
+            "rows": [self._row("IntangibleAssetsLineItems", jpigp, "",
+                               depth=0, abstract=True),
+                     self._row("IntangibleAssets", jpigp, "無形資産")]}}
+        silver = [
+            self._fact("jppfs_cor:Assets", "2026-03-31", "2026-03-31",
+                       100.0),
+            self._fact("jppfs_cor:OperatingIncome", "2025-04-01",
+                       "2026-03-31", 50.0),
+            self._fact("jpigp_cor:IntangibleAssets", "2025-04-01",
+                       "2026-03-31", 30.0),
+        ]
+        nb = {"notes": [{"basis": "consolidated", "sections": [
+                  {"tables": [{"columns": [], "rows": []}]}]}],
+              "segments": [], "single_segment": False,
+              "problems": ["NOTES_TEXTBLOCK_TABLE_FAILED:1/1:stack_check"],
+              "segment_filled": {}, "notes_filled": 3,
+              "verification": {}}
+        with mock.patch.object(generator.notesblock_parse,
+                               "parse_notes_zip", return_value=nb):
+            doc, _stats, _status, reasons = self._build(
+                trees, notes_trees, {}, silver,
+                textblocks=["NotesToConsolidatedFinancialStatements"
+                            "IFRSTextBlock"])
+        self.assertIn("NOTES_TEXTBLOCK_SUPPRESSED:tagged_notes_exist",
+                      reasons)
+        self.assertFalse(any("TABLE_FAILED" in r for r in reasons),
+                         reasons)
+        self.assertEqual(len(doc["notes"]), 1)
+
     def test_recon_table_header_unit_and_anchor_all_rows(self):
         # 見出しセル内の括弧単位で表が読める
         raw = [["利益", "前連結会計年度（百万円）", "当連結会計年度（百万円）"],
@@ -649,8 +727,11 @@ class GeneratorFixTest(unittest.TestCase):
         with zipfile.ZipFile(zip_path, "w") as zf:
             zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
             zf.writestr("XBRL/PublicDoc/doc_ixbrl.htm", html)
-        trees = {"PL:http://x/role/jppfs/rol_ConsolidatedStatementOfIncome": {
-            "rows": [self._row("OperatingIncome", jppfs, "営業利益")]}}
+        trees = {
+            "BS:http://x/role/jppfs/rol_ConsolidatedBalanceSheet": {
+                "rows": [self._row("Assets", jppfs, "資産合計")]},
+            "PL:http://x/role/jppfs/rol_ConsolidatedStatementOfIncome": {
+                "rows": [self._row("OperatingIncome", jppfs, "営業利益")]}}
         seg_uri = ("http://x/role/jpcrp/rol_NotesSegmentInformationEtc"
                    "ConsolidatedFinancialStatements-02")
         segment_trees = {seg_uri: {
@@ -776,8 +857,11 @@ class GeneratorFixTest(unittest.TestCase):
         with zipfile.ZipFile(zip_path, "w") as zf:
             zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
             zf.writestr("XBRL/PublicDoc/doc_ixbrl.htm", html)
-        trees = {"PL:http://x/role/jppfs/rol_ConsolidatedStatementOfIncome": {
-            "rows": [self._row("OperatingIncome", jppfs, "営業利益")]}}
+        trees = {
+            "BS:http://x/role/jppfs/rol_ConsolidatedBalanceSheet": {
+                "rows": [self._row("Assets", jppfs, "資産合計")]},
+            "PL:http://x/role/jppfs/rol_ConsolidatedStatementOfIncome": {
+                "rows": [self._row("OperatingIncome", jppfs, "営業利益")]}}
         seg_uri = ("http://x/role/jpcrp/rol_NotesSegmentInformationEtc"
                    "ConsolidatedFinancialStatements-02")
         segment_trees = {seg_uri: {
@@ -828,8 +912,11 @@ class GeneratorFixTest(unittest.TestCase):
                          "jppfs_cor:NonConsolidatedMember")
         self.assertFalse(hasattr(generator, "NONCONS_BY_FAMILY"))
         jppfs = "http://disclosure.edinet-fsa.go.jp/taxonomy/jppfs/2025-11-01/jppfs_cor"
-        trees = {"PL:http://x/role/jppfs/rol_ConsolidatedStatementOfIncome": {
-            "rows": [self._row("OperatingIncome", jppfs, "営業利益")]}}
+        trees = {
+            "BS:http://x/role/jppfs/rol_ConsolidatedBalanceSheet": {
+                "rows": [self._row("Assets", jppfs, "資産合計")]},
+            "PL:http://x/role/jppfs/rol_ConsolidatedStatementOfIncome": {
+                "rows": [self._row("OperatingIncome", jppfs, "営業利益")]}}
         silver = [
             self._fact("jppfs_cor:OperatingIncome", "2025-04-01",
                        "2026-03-31", 50.0,
@@ -973,8 +1060,11 @@ class GeneratorFixTest(unittest.TestCase):
         with zipfile.ZipFile(zip_path, "w") as zf:
             zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
             zf.writestr("XBRL/PublicDoc/doc_ixbrl.htm", html)
-        trees = {"PL:http://x/role/jppfs/rol_ConsolidatedStatementOfIncome": {
-            "rows": [self._row("OperatingIncome", jppfs, "営業利益")]}}
+        trees = {
+            "BS:http://x/role/jppfs/rol_ConsolidatedBalanceSheet": {
+                "rows": [self._row("Assets", jppfs, "資産合計")]},
+            "PL:http://x/role/jppfs/rol_ConsolidatedStatementOfIncome": {
+                "rows": [self._row("OperatingIncome", jppfs, "営業利益")]}}
         seg_uri = ("http://x/role/jpcrp/rol_NotesSegmentInformationEtc"
                    "ConsolidatedFinancialStatements-02")
         segment_trees = {seg_uri: {
@@ -1225,7 +1315,7 @@ class RemainderFixTest(unittest.TestCase):
             zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
         caches = {
             "tree-D1.json": {
-                "instance": "main.xbrl", "extractor_version": 2,
+                "instance": "main.xbrl", "extractor_version": 3,
                 "linkroles": [{"uri": "http://x/role/jppfs/"
                                "rol_ConsolidatedBalanceSheet"}],
                 "trees": {}, "se_trees": {}, "notes_trees": {},
@@ -2517,7 +2607,7 @@ class Stage2PartialGeneratorTest(unittest.TestCase):
     def _build(self, trees, silver, linkroles=None, se_trees=None,
                segment_trees=None):
         cache = {
-            "instance": "main.xbrl", "extractor_version": 2,
+            "instance": "main.xbrl", "extractor_version": 3,
             "linkroles": linkroles or [], "trees": trees,
             "se_trees": se_trees or {}, "notes_trees": {},
             "notes_roles_all": [],
@@ -2727,7 +2817,7 @@ class BsPlSegmentFixTest(unittest.TestCase):
     def _build(self, trees, silver, linkroles=None, se_trees=None,
                segment_trees=None):
         cache = {
-            "instance": "main.xbrl", "extractor_version": 2,
+            "instance": "main.xbrl", "extractor_version": 3,
             "linkroles": linkroles or [], "trees": trees,
             "se_trees": se_trees or {}, "notes_trees": {},
             "notes_roles_all": [],
@@ -3070,8 +3160,11 @@ class BsPlSegmentFixTest(unittest.TestCase):
         with zipfile.ZipFile(zip_path, "w") as zf:
             zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
             zf.writestr("XBRL/PublicDoc/doc_ixbrl.htm", html)
-        trees = {"PL:http://x/role/jppfs/rol_ConsolidatedStatementOfIncome": {
-            "rows": [self._row("OperatingIncome", jppfs, "営業利益")]}}
+        trees = {
+            "BS:http://x/role/jppfs/rol_ConsolidatedBalanceSheet": {
+                "rows": [self._row("Assets", jppfs, "資産合計")]},
+            "PL:http://x/role/jppfs/rol_ConsolidatedStatementOfIncome": {
+                "rows": [self._row("OperatingIncome", jppfs, "営業利益")]}}
         seg_uri = ("http://x/role/jpcrp/rol_NotesSegmentInformationEtc"
                    "ConsolidatedFinancialStatements-02")
         segment_trees = {seg_uri: {
