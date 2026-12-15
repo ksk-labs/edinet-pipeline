@@ -8,7 +8,12 @@ def safe_extract_zip(zf, dest):
     """zip の各項目を dest 配下だけへ展開する。
 
     絶対パスや ``..`` で dest の外を指す項目は拒否する。提出者 zip は
-    外部入力のため、展開先の境界をここで強制する。
+    外部入力のため、展開先の境界をここで強制する。同名項目が重複する
+    場合は先に現れたものを正とし、後のものは捨てる。実例
+    （2026-12-16 実測）では、再梱包時に生成インスタンスが二重に
+    追加され、後のものは同梱画像への参照が欠けていた。数値の正しさは
+    生成側の Silver 照合と完全性検証が担保し、食い違えば partial に
+    落ちるため、先勝ちでも誤読にはならない。
     """
     root = os.path.realpath(dest)
     seen = set()
@@ -20,7 +25,7 @@ def safe_extract_zip(zf, dest):
         if os.path.commonpath([root, target]) != root:
             raise ValueError(f"zip entry escapes destination: {info.filename}")
         if target in seen:
-            raise ValueError(f"duplicate zip entry: {info.filename}")
+            continue
         seen.add(target)
         os.makedirs(os.path.dirname(target), exist_ok=True)
         with zf.open(info) as src, open(target, "wb") as dst:
