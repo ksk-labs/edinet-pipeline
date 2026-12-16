@@ -15,9 +15,10 @@
   許容幅を超えればその表の数値は出さない。fail-closed）
 - 結合（前・当期、列分割、行結合）は単位・列役割・行種別が一致
   する場合だけ行う。不一致は数値を出さず unit_mismatch で残す。
-  セグメント表の列・行ラベルの単位が混在するか表単位と違う場合も
-  全表形式で unit_mismatch とし、注記一般表の金額列に割合・件数・
-  円換算できない小数が混ざる表は厳格文法不合格とする
+  セグメント表の列・行・指標見出し段落のラベル単位が混在するか
+  表単位と違う場合も全表形式で unit_mismatch とし、注記一般表の
+  金額・残高見出しの列は割合・件数・小数が過半でも再分類せず、
+  割合・件数・円換算できない小数が混ざる表は厳格文法不合格とする
 - 単位宣言の継承は同じ節の中だけ（節をまたがない）
 - 単位が特定できない金額表は不合格（円換算を推測しない）
 
@@ -776,14 +777,16 @@ def _table_unit_any(header, rows, inherited):
 
 
 # 列・行ラベルに明示された円単位（事業A（円）・売上高（千円）・
-# 金額：百万円・事業A 百万円等）。セグメント表は単一単位で読む
-# ため、ラベル単位が混在するか表単位と違う場合は unit_mismatch
-# で止める（円の列を百万円換算する等の取り違えを防ぐ）
+# 金額：百万円・事業A 百万円等。「円単位」「千円単位」のように
+# 単位名へ「単位」が付く形と、隅付き括弧で囲む形も同じ）。
+# セグメント表は単一単位で読むため、ラベル単位が混在するか
+# 表単位と違う場合は unit_mismatch で止める（円の列を百万円
+# 換算する等の取り違えを防ぐ）
 _LABEL_YEN_UNIT_RE = re.compile(
-    r"[（(［\[](?:単位\s*[:：]?\s*)?"
-    r"(百万円|千円|億円|十億円|円)[）)］\]]"
-    r"|(?:金額|単位)\s*[:：]\s*(百万円|千円|億円|十億円|円)"
-    r"|(?:\s|[／/])(百万円|千円|億円|十億円|円)$")
+    r"[（(［\[\u3010](?:単位\s*[:：]?\s*)?"
+    r"(百万円|千円|億円|十億円|円)(?:単位)?[）)］\]\u3011]"
+    r"|(?:金額|単位)\s*[:：]\s*(百万円|千円|億円|十億円|円)(?:単位)?"
+    r"|(?:\s|[／/])(百万円|千円|億円|十億円|円)(?:単位)?$")
 
 
 def _label_yen_units(texts):
@@ -794,13 +797,17 @@ def _label_yen_units(texts):
     return units
 
 
-def _segment_unit(label_texts, header, rows, inherited):
+def _segment_unit(label_texts, header, rows, inherited, context=None):
     """セグメント表の単位とラベル単位の不一致か。
 
     戻り値: (unit または None, unit_mismatch か)。単位宣言が無く
     ラベル単位が単一ならそれを表単位にする。転置型の各変換関数は
     形が確定した後の不一致を文字列 "unit_mismatch" で返す。
+    指標見出し段落（context。売上高（円）等）の単位もラベル単位
+    として検査する（短い見出しらしい段落だけ）。
     """
+    if context and len(context) <= 40 and "。" not in context:
+        label_texts = [context, *label_texts]
     units = _label_yen_units(label_texts)
     # 表単位は単位宣言・継承単位で決める。見出しへ融合した群ラベル
     # 等のラベル単位（事業A（円）：）を表単位と誤認すると、宣言・
@@ -972,7 +979,10 @@ def _parse_grid_rows(rows, inherited_unit):
                                "decimal", "bad", "count"))
         header_text = " ".join(r[j] for r in header if j < len(r))
         leaf = labels[j]
-        amount_leaf = bool(re.search(r"金額|残高", leaf))
+        # 金額・残高見出しの列は金額列。ただし金額構成比（％）の
+        # ように割合を宣言する見出しは割合列として扱う
+        amount_leaf = bool(re.search(r"金額|残高", leaf)) and not \
+            re.search(r"割合|比率|構成比|百分比|％|%", leaf)
         count_col = not amount_leaf and bool(re.search(
             r"年度|年次|満期|期限|期日|件数|人数|社数|個数|名数|"
             r"店舗数|従業員数|株数|株式数|千株|オプション数|子会社数|"
@@ -1000,7 +1010,8 @@ def _parse_grid_rows(rows, inherited_unit):
             col_kind.append("percent" if any(k == "percent" for k in kinds)
                             or "％" in leaf or "%" in leaf
                             else "decimal")
-        elif kinds.count("percent") * 2 >= numeric and \
+        elif not amount_leaf and \
+                kinds.count("percent") * 2 >= numeric and \
                 not any(k == "amount_unit" for k in kinds):
             col_kind.append("percent")
         elif non_yen and not any(k == "amount_unit" for k in kinds):
@@ -1012,15 +1023,17 @@ def _parse_grid_rows(rows, inherited_unit):
                 and not any(u and u[0] == "yen" for u in row_units):
             col_kind.append(unit_any[0] if unit_any[0] in
                             ("percent", "count") else "decimal")
-        elif kinds.count("count") * 2 >= numeric and \
+        elif not amount_leaf and \
+                kinds.count("count") * 2 >= numeric and \
                 not any(k == "amount_unit" for k in kinds):
             col_kind.append("count")
-        elif row_units and sum(
+        elif not amount_leaf and row_units and sum(
                 1 for u in row_units if u and u[0] == "count") * 2 >= \
                 len([r for r in data if r[j]]) and \
                 not any(k == "amount_unit" for k in kinds):
             col_kind.append("count")
-        elif any(k == "decimal" for k in kinds) and not any(
+        elif not amount_leaf and any(
+                k == "decimal" for k in kinds) and not any(
                 k in ("amount", "amount_unit") for k in kinds):
             col_kind.append("decimal")
         else:
@@ -1630,7 +1643,7 @@ def _parse_segment_table(rows, inherited_unit, context):
         if not kinds <= {"percent", "decimal", "count"}:
             label_texts.append(r[0])
     unit, mismatch = _segment_unit(
-        label_texts, header, rows, inherited_unit)
+        label_texts, header, rows, inherited_unit, context)
     if mismatch:
         return None, "unit_mismatch"
     if unit is None:
@@ -2003,7 +2016,7 @@ def _transposed_segment(rows, inherited_unit, context):
     period_cols, extra_period = pc
     unit, unit_mismatch = _segment_unit(
         [c for r in header for c in r] + [r[0] for r in data],
-        header, rows, inherited_unit)
+        header, rows, inherited_unit, context)
     if unit is None and not unit_mismatch:
         return None
     # 見出し行群に指標名が置かれる形（「減価償却費 | 前… | 当…」）
@@ -2298,7 +2311,7 @@ def _transposed_group_metric(rows, inherited_unit, context):
     period_cols, extra_period = pc
     unit, unit_mismatch = _segment_unit(
         [c for r in header for c in r] + [r[0] for r in data],
-        header, rows, inherited_unit)
+        header, rows, inherited_unit, context)
     if unit is None and not unit_mismatch:
         return None
     # 先頭群の見出しが表頭ラベルに融合する形
@@ -2423,7 +2436,7 @@ def _transposed_two_label(rows, inherited_unit, context):
     unit, unit_mismatch = _segment_unit(
         [c for r in header for c in r]
         + [c for r in data for c in r[:2]],
-        header, rows, inherited_unit)
+        header, rows, inherited_unit, context)
     if unit is None and not unit_mismatch:
         return None
     groups = []
@@ -2562,7 +2575,7 @@ def _transposed_period_metric(rows, inherited_unit, context):
             metrics.append(m)
     unit, unit_mismatch = _segment_unit(
         [c for r in header for c in r] + [r[0] for r in data],
-        header, rows, inherited_unit)
+        header, rows, inherited_unit, context)
     if unit is None and not unit_mismatch:
         return None
     # データ行を列へ: 合計行より前はセグメント／その他、後は調整、

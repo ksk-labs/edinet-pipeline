@@ -597,6 +597,34 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                       ["計", "130000000", "12", "150000000", "15"],
                       ["調整額", "△5000000", "0", "△5000000", "0"],
                       ["連結", "125000000", "12", "145000000", "15"]]),
+            # 通常型・列ラベル「円単位」変形
+            "<p>1．セグメント情報</p><p>当連結会計年度</p>"
+            "<p>（単位：百万円）</p>"
+            + _table([["", "事業A（円単位）", "事業B（百万円）",
+                       "計", "連結"],
+                      ["売上高", "100", "50", "150", "150"]]),
+            # 通常型・列ラベル隅付き括弧変形
+            "<p>1．セグメント情報</p><p>当連結会計年度</p>"
+            "<p>（単位：百万円）</p>"
+            + _table([["", "事業A\u3010円\u3011",
+                       "事業B（百万円）", "計", "連結"],
+                      ["売上高", "100", "50", "150", "150"]]),
+            # 通常型・行ラベル「千円単位」変形
+            "<p>1．セグメント情報</p><p>当連結会計年度</p>"
+            "<p>（単位：百万円）</p>"
+            + _table([["", "事業A", "事業B", "計", "連結"],
+                      ["売上高（千円単位）", "100", "50", "150",
+                       "150"],
+                      ["営業利益（百万円）", "20", "10", "30",
+                       "30"]]),
+            # 転置型・指標見出し段落の単位
+            "<p>1．セグメント情報</p><p>売上高（円）</p>"
+            "<p>（単位：百万円）</p>"
+            + _table([["", "前連結会計年度", "当連結会計年度"],
+                      ["事業A", "90", "100"],
+                      ["事業B", "40", "50"],
+                      ["小計", "130", "150"],
+                      ["連結", "130", "150"]]),
         ]
         for body in bodies:
             result = _parse(body)
@@ -869,6 +897,38 @@ class NotesBlockRemainderTest(unittest.TestCase):
         self.assertEqual(len(tables), 1, result["problems"])
         self.assertEqual(tables[0]["rows"][0]["cells"][2],
                          -5_000_000)
+
+    def test_notes_amount_column_majority_not_reclassified(self):
+        # 金額見出し列は割合・件数セルが過半でも percent/count 列へ
+        # 再分類しない。金額列への混入として表ごと不合格にする
+        for rows in (
+                [["", "金額"], ["現金", "100"],
+                 ["増加率", "12.5％"], ["減少率", "3.0％"],
+                 ["構成比", "40.0％"]],
+                [["", "金額"], ["現金", "100"],
+                 ["件数", "5件"], ["店舗数", "3件"],
+                 ["社数", "2社"]]):
+            body = ("<p>1．注記</p><p>（単位：百万円）</p>"
+                    + _table(rows)
+                    + "<p>2．セグメント情報</p>"
+                    "<p>当社は単一セグメントであります。</p>")
+            result = _parse(body)
+            self.assertEqual(self._tables(result), [], rows)
+            self.assertTrue(any(
+                p.endswith(":strict_grammar")
+                for p in result["problems"]), result["problems"])
+        # 金額構成比（％）列は割合列として従来どおり取る
+        body = ("<p>1．注記</p><p>（単位：百万円）</p>"
+                + _table([["", "金額", "金額構成比（％）"],
+                          ["現金", "100", "66.7"],
+                          ["預金", "50", "33.3"],
+                          ["合計", "150", "100.0"]])
+                + "<p>2．セグメント情報</p>"
+                "<p>当社は単一セグメントであります。</p>")
+        result = _parse(body)
+        tables = self._tables(result)
+        self.assertEqual(len(tables), 1, result["problems"])
+        self.assertEqual(tables[0]["columns"][2]["kind"], "percent")
 
     def test_notes_row_unit_column(self):
         body = ("<p>1．注記</p>"
