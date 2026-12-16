@@ -508,5 +508,244 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                       result["problems"])
 
 
+class NotesBlockRemainderTest(unittest.TestCase):
+    """残件の型（見出し様式・転置・入れ子・注記表の形）の故障ケース。"""
+
+    def _tables(self, result):
+        return [t for n in result["notes"] for s in n["sections"]
+                for t in s["tables"]]
+
+    def test_heading_styles_and_year_heading_not_section(self):
+        for heading in ("Ｒ セグメント情報", "⑱ セグメント情報",
+                        "（注24）セグメント情報"):
+            body = ("<p>1．作成の基礎</p><p>" + heading + "</p>"
+                    "<p>2014年度及び2015年3月31日現在</p>"
+                    "<p>（単位：百万円）</p>" + _table(SEG_TABLE)
+                    + "<p>2015年度及び2016年3月31日現在</p>"
+                    + _table(SEG_TABLE))
+            result = _parse(body)
+            self.assertEqual(len(result["segments"]), 1,
+                             (heading, result["problems"]))
+
+    def test_single_segment_business_phrases(self):
+        for phrase in (
+                "当社は単一の事業セグメントとなっております。",
+                "複数の事業セグメントを有しておりません。",
+                "単一の事業セグメントから発生しているため"
+                "記載を省略しております。"):
+            body = "<p>1．セグメント情報</p><p>" + phrase + "</p>"
+            self.assertTrue(_parse(body)["single_segment"], phrase)
+        body = ("<p>1．セグメント情報</p>"
+                "<p>複数の事業セグメントを有しております。</p>")
+        self.assertFalse(_parse(body)["single_segment"])
+
+    def test_region_columns_with_internal_row_are_segment(self):
+        rows = [["", "日本", "欧州", "計", "消去又は全社", "連結"],
+                ["外部顧客に対する売上高", "60", "40", "100", "0",
+                 "100"],
+                ["セグメント間の内部売上高", "10", "5", "15", "△15",
+                 "0"],
+                ["計", "70", "45", "115", "△15", "100"]]
+        body = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
+                "<p>（単位：百万円）</p>" + _table(rows))
+        result = _parse(body)
+        self.assertEqual(len(result["segments"]), 1, result["problems"])
+
+    def test_transposed_fiscal_and_era_period_columns(self):
+        for cols in (["2014年度", "2015年度"],
+                     ["平成27年3月期", "平成28年3月期"],
+                     ["平成26年度", "平成27年度"]):
+            body = ("<p>1．セグメント情報</p><p>売上高</p>"
+                    "<p>（単位：百万円）</p>"
+                    + _table([["", cols[0], cols[1]],
+                              ["事業A", "90", "100"],
+                              ["事業B", "40", "50"],
+                              ["小計", "130", "150"],
+                              ["調整額", "△5", "△5"],
+                              ["連結", "125", "145"]]))
+            result = _parse(body)
+            self.assertEqual(len(result["segments"]), 1,
+                             (cols, result["problems"]))
+            self.assertEqual(
+                result["segments"][0]["rows"][0]["values"][0][-1],
+                145_000_000)
+
+    def test_transposed_group_submetric(self):
+        rows = [["項目", "2014年度", "2015年度"],
+                ["事業A：", "", ""],
+                ["外部顧客に対するもの", "80", "90"],
+                ["セグメント間取引", "10", "10"],
+                ["計", "90", "100"],
+                ["事業B：", "", ""],
+                ["外部顧客に対するもの", "40", "50"],
+                ["セグメント間取引", "0", "0"],
+                ["計", "40", "50"],
+                ["全社及び消去", "△5", "△5"],
+                ["連結合計", "125", "145"]]
+        body = ("<p>1．セグメント情報</p><p>（単位：百万円）</p>"
+                + _table(rows))
+        result = _parse(body)
+        self.assertEqual(len(result["segments"]), 1, result["problems"])
+        labels = [r["label_ja"]
+                  for r in result["segments"][0]["rows"]]
+        self.assertIn("計", labels)
+
+    def test_transposed_two_label_with_percent_and_join(self):
+        head = ["", "項目", "前連結会計年度 金額（百万円）",
+                "百分比（％）", "当連結会計年度 金額（百万円）",
+                "百分比（％）"]
+        left = [head,
+                ["事業A", "外部顧客に対する売上高", "80", "64.0",
+                 "90", "62.1"],
+                ["", "セグメント間の内部売上高", "10", "8.0",
+                 "10", "6.9"],
+                ["", "計", "90", "72.0", "100", "69.0"],
+                ["事業B", "外部顧客に対する売上高", "40", "32.0",
+                 "50", "34.5"],
+                ["", "セグメント間の内部売上高", "0", "0.0",
+                 "0", "0.0"],
+                ["", "計", "40", "32.0", "50", "34.5"],
+                ["消去", "外部顧客に対する売上高", "0", "0.0",
+                 "0", "0.0"],
+                ["", "セグメント間の内部売上高", "△10", "△8.0",
+                 "△10", "△6.9"],
+                ["", "計", "△10", "△8.0", "△10", "△6.9"]]
+        right = [head,
+                 ["連結", "外部顧客に対する売上高", "120", "96.0",
+                  "140", "96.6"],
+                 ["", "セグメント間の内部売上高", "0", "0.0",
+                  "0", "0.0"],
+                 ["", "計", "120", "96.0", "140", "96.6"]]
+        body = ("<p>1．セグメント情報</p>" + _table(left)
+                + _table(right))
+        result = _parse(body)
+        self.assertEqual(len(result["segments"]), 1, result["problems"])
+        kinds = [r["kind"] for r in result["segments"][0]["rows"]]
+        self.assertIn("percent", kinds)
+
+    def test_layout_table_flattened(self):
+        inner = _table(SEG_TABLE)
+        body = ("<div><table>"
+                "<tr><td>摘要</td></tr>"
+                "<tr><td><p>1．セグメント情報</p>"
+                "<p>当連結会計年度</p><p>（単位：百万円）</p>"
+                + inner + "</td></tr></table></div>")
+        result = _parse(body)
+        self.assertEqual(len(result["segments"]), 1, result["problems"])
+
+    def test_multiline_cell_expansion(self):
+        body = ("<p>1．注記</p><p>（単位：百万円）</p>"
+                "<div><table>"
+                "<tr><td></td><td>金額</td></tr>"
+                "<tr><td><p>事業A</p><p>事業B</p></td>"
+                "<td><p>100</p><p>50</p></td></tr>"
+                "<tr><td>合計</td><td>150</td></tr>"
+                "</table></div>"
+                "<p>2．セグメント情報</p>"
+                "<p>当社は単一セグメントであります。</p>")
+        result = _parse(body)
+        tables = self._tables(result)
+        self.assertEqual(len(tables), 1, result["problems"])
+        self.assertEqual([r["label_ja"] for r in tables[0]["rows"]],
+                         ["事業A", "事業B", "合計"])
+
+    def test_notes_legitimate_notations(self):
+        self.assertEqual(notesblock._cell_value("(8.0％)")[0], "text")
+        self.assertEqual(notesblock._cell_value("20％-50％")[0], "text")
+        self.assertEqual(notesblock._cell_value("(1）")[0], "text")
+        self.assertEqual(notesblock._cell_value("40,000 (40,000)"),
+                         ("amount", 40000))
+        kind, value = notesblock._cell_value("資本金 70百万円")
+        self.assertEqual((kind, value[0] * value[1]),
+                         ("amount_unit", 70_000_000))
+        self.assertEqual(notesblock._cell_value("112円07銭"),
+                         ("decimal", 112.07))
+        self.assertEqual(notesblock._cell_value("23,099-")[0], "bad")
+        self.assertEqual(notesblock._cell_value("100 50")[0], "bad")
+
+    def test_notes_row_units_and_count_declaration(self):
+        body = ("<p>1．注記</p>"
+                + _table([["", "前年度", "当年度"],
+                          ["当期利益（百万円）", "100", "120"],
+                          ["加重平均株式数（千株）", "10", "12"],
+                          ["1株当たり当期利益（円）", "10", "10"]])
+                + "<p>（単位：千株）</p>"
+                + _table([["", "株式数"],
+                          ["発行済株式数", "1,000"],
+                          ["自己株式数", "100"],
+                          ["合計", "1,100"]])
+                + "<p>2．セグメント情報</p>"
+                "<p>当社は単一セグメントであります。</p>")
+        result = _parse(body)
+        tables = self._tables(result)
+        self.assertEqual(len(tables), 2, result["problems"])
+        self.assertEqual(tables[0]["rows"][0]["cells"][1],
+                         100_000_000)
+        self.assertEqual(tables[0]["rows"][1]["cells"][1], 10_000)
+        self.assertEqual(tables[1]["columns"][1]["kind"], "count")
+
+    def test_notes_net_subtotal_and_rollforward(self):
+        body = ("<p>1．注記</p><p>（単位：百万円）</p>"
+                + _table([["", "金額"],
+                          ["債権", "100"],
+                          ["控除：貸倒引当金", "△10"],
+                          ["債権－純額", "90"],
+                          ["その他債権", "50"],
+                          ["控除：貸倒引当金", "△5"],
+                          ["その他債権－純額", "45"],
+                          ["債権－純額合計", "135"]])
+                + _table([["", "金額"],
+                          ["期首残高", "100"],
+                          ["増加額", "20"],
+                          ["減少額", "△5"],
+                          ["期末残高", "115"]])
+                + "<p>2．セグメント情報</p>"
+                "<p>当社は単一セグメントであります。</p>")
+        result = _parse(body)
+        self.assertEqual(len(self._tables(result)), 2,
+                         result["problems"])
+
+    def test_notes_source_arithmetic_mismatch_withheld(self):
+        body = ("<p>1．注記</p><p>（単位：百万円）</p>"
+                + _table([["", "金額"],
+                          ["現金", "100"],
+                          ["預金", "50"],
+                          ["合計", "999"]])
+                + "<p>2．セグメント情報</p>"
+                "<p>当社は単一セグメントであります。</p>")
+        result = _parse(body)
+        self.assertEqual(self._tables(result), [])
+        self.assertTrue(any(p.endswith(":stack_check")
+                            for p in result["problems"]))
+
+    def test_notes_parenthesized_negative_and_unit_label(self):
+        body = ("<p>1．注記</p>"
+                + _table([["", "金額：百万円 取得原価",
+                           "金額：百万円 評価損", "金額：百万円 公正価値"],
+                          ["債券", "100", "(5)", "95"],
+                          ["株式", "50", "(1)", "49"],
+                          ["合計", "150", "(6)", "144"]])
+                + "<p>2．セグメント情報</p>"
+                "<p>当社は単一セグメントであります。</p>")
+        result = _parse(body)
+        tables = self._tables(result)
+        self.assertEqual(len(tables), 1, result["problems"])
+        self.assertEqual(tables[0]["rows"][0]["cells"][2],
+                         -5_000_000)
+
+    def test_notes_row_unit_column(self):
+        body = ("<p>1．注記</p>"
+                + _table([["項目", "単位", "前年度", "当年度"],
+                          ["当期利益", "（百万円）", "100", "120"],
+                          ["平均株式数", "（千株）", "10", "12"],
+                          ["1株当たり利益", "（円）", "10", "10"]])
+                + "<p>2．セグメント情報</p>"
+                "<p>当社は単一セグメントであります。</p>")
+        result = _parse(body)
+        tables = self._tables(result)
+        self.assertEqual(len(tables), 1, result["problems"])
+        self.assertEqual(tables[0]["rows"][1]["cells"][1], 10_000)
+
+
 if __name__ == "__main__":
     unittest.main()
