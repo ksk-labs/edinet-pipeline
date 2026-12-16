@@ -18,10 +18,11 @@
   セグメント表の列・行・指標見出し段落（文形の指標見出しを
   含む）のラベル単位が混在するか表単位と違う場合も全表形式で
   unit_mismatch とし、注記一般表の金額列（単位つき金額見出し・
-  円単位宣言のある見出し・円単位宣言のある表で金額セルを持つ
-  金額名詞語尾の見出し列）は割合・件数が過半でも再分類せず、
-  割合・件数・円換算できない小数が混ざる表は厳格文法不合格と
-  する
+  円単位宣言のある見出し・円単位宣言のある表で金額セルを持ち
+  見出しが他次元を宣言していない列）は割合・件数が少数でも
+  過半でも再分類せず、割合・件数・円換算できない小数が混ざる
+  表は厳格文法不合格とする。単一セグメントの言及は現在形の
+  肯定述語の場合だけ立て、対比・過去・仮定の述語では立てない
 - 単位宣言の継承は同じ節の中だけ（節をまたがない）
 - 単位が特定できない金額表は不合格（円換算を推測しない）
 
@@ -59,10 +60,19 @@ _SINGLE_RE = re.compile(
     r"(?:報告)?セグメントが[1１一]つであるため|"
     r"(?:報告)?セグメントは[^、。]{0,24}単一|"
     r"区分すべき[^、。]{0,12}セグメントが存在しない")
-# 複数セグメントであることの肯定文。単一の言及と同文にあれば立てない
+# 複数セグメントであることの肯定文。単一の言及と同文にあれば立てない。
+# 「複数のセグメントとなっております」のような現在・結果の述語も
+# 複数の肯定として見る（過去形の複数言及は現在の単一を否定しない
+# ため、述語は現在・結果形に限る）
 _SINGLE_MULTIPLE_RE = re.compile(
     r"セグメント[はが][^。]{0,12}複数"
-    r"|複数の(?:事業)?セグメントを有して(?:おります|います|いる|おり(?!ません))")
+    r"|複数の(?:事業|報告)?セグメントを有して"
+    r"(?:おります|います|いる|おり(?!ません))"
+    r"|複数の(?:事業|報告)?セグメント(?:と|に)"
+    r"(?:なっております|なっています|なっている|となっております|"
+    r"なります|となります|なりました|となりました)"
+    r"|複数の(?:事業|報告)?セグメント(?:であります|である|です)"
+    r"(?![が、])")
 # 言及の直後の述語の否定形。「有しておりません」「存在しない」の
 # ように否定自体が単一の言及である形は言及パターン側に含まれる
 # ため、否定判定は言及の終わりより後だけを見る（「有していない
@@ -88,6 +98,29 @@ _SINGLE_OPEN_CLAUSE_RE = re.compile(
 _SINGLE_AFFIRMATIVE_PREDICATE_RE = re.compile(
     r"であります|である|であり|です|となります|となっており|"
     r"に違い|該当します|当たります")
+# 言及直後の述語が現在の肯定でない一般形。言い回しの列挙でなく
+# 文法形式で見る: (1) 対比の「とは」（とは別・とは程遠い・とは
+# 違います等。「とはいえ」の譲歩は単一を前提とするため除く）、
+# (2) 状態の過去形（であった・でありました・でした・だった・
+# なっていた等。「単一となった／なりました」は現在の状態への
+# 変化であり肯定として立てるため除く）、(3) 仮定・条件形
+# （である場合には・であれば・であるときは等。一般論の記載方針
+# であって当社の現在の状態の肯定ではない）。肯定形（現在形の
+# 単一言及）は従来どおり立てる
+_SINGLE_NON_AFFIRMATIVE_RE = re.compile(
+    r"^とは(?![い言]え)"
+    r"|^(?:であった|でありました|でありましたが|でした|だった|"
+    r"となっていた|となっておりました|なっていた|"
+    r"としておりました|としておりましたが)"
+    r"|^(?:である|であります|です|だ|となる|なっている|の)?"
+    r"(?:場合|とき|時|際|なら|限り)(?:には|は|も|ば|、|$)"
+    r"|^(?:であれば|ならば|とすれば|とすると|となれば|なれば)")
+# 言及の直前の節にある仮定の標識・過去期間の主語。現在の肯定
+# ではない（当期・現在の標識が同文にあれば現在の言及として見る）
+_SINGLE_HYPOTHETICAL_PREFIX_RE = re.compile(r"仮に|もし")
+_SINGLE_PAST_PERIOD_PREFIX_RE = re.compile(
+    r"(?:従来|以前|過去|前期|前年度|前連結会計年度|前事業年度)"
+    r"(?:は|においては|には)")
 
 
 def _single_segment_mentioned(text):
@@ -97,6 +130,16 @@ def _single_segment_mentioned(text):
             continue
         for match in _SINGLE_RE.finditer(sentence):
             if match.start() and sentence[match.start() - 1] == "非":
+                continue
+            prefix = sentence[:match.start()].rsplit("、", 1)[-1]
+            if _SINGLE_HYPOTHETICAL_PREFIX_RE.search(prefix):
+                continue
+            if _SINGLE_PAST_PERIOD_PREFIX_RE.search(prefix) and not \
+                    re.search(r"当期|当年度|現在|当連結会計年度",
+                              sentence):
+                continue
+            if _SINGLE_NON_AFFIRMATIVE_RE.search(
+                    sentence[match.end():]):
                 continue
             clauses = sentence[match.end():].split("、")
             tail = clauses[0]
@@ -779,42 +822,64 @@ def _table_unit_any(header, rows, inherited):
     return inherited if isinstance(inherited, tuple) else None
 
 
-# 列・行ラベルに明示された円単位。単位名（百万円等の日本語名、
-# JPY 等の通貨コード、円記号）が単位宣言の位置にある形を一般形で
-# 見る: 括弧類で囲む形（事業A（円）・事業A「円」・事業A（円建て）
-# ・事業A（円で表示）・事業A（JPY）等）、コロンの後の形
-# （事業A:円・金額：百万円）、区切り文字の後の末尾形
-# （事業A／円・事業A 百万円）、「円建て」「円で表示」で終わる形。
-# 単位名の後に「単位」「建て」「で表示」等の宣言語が付く形も同じ。
-# 「円安」「円形」のように単位名が語の一部である形は宣言ではない
-# ため、単位名の直後は宣言語・括弧・区切り・文末でなければなら
-# ない。セグメント表は単一単位で読むため、ラベル単位が混在する
-# か表単位と違う場合は unit_mismatch で止める（円の列を百万円
-# 換算する等の取り違えを防ぐ）
-_YEN_UNIT_TOKEN = r"(?:百万円|千円|億円|十億円|円|(?:千|百万|億)?JPY|¥|￥)"
-_YEN_UNIT_SUFFIX = r"(?:単位|建て|建|で表示|で表記|表示|表記)*"
+# 列・行ラベルに明示された円単位。単位表現の構造（倍率接頭辞＋
+# 通貨名＋任意の分母）が単位宣言の位置にある形を一般形で見る:
+# 括弧類で囲む形（事業A（円）・事業A「円」・事業A（円貨）・
+# 事業A（日本円）・事業A（円／株）・事業A（百万JPY）等）、
+# コロンの後の形（事業A:円・金額：百万円）、区切り文字の後の
+# 末尾形（事業A／円・事業A,円・事業A 百万円）、「円建て」
+# 「円で表示」で終わる形。通貨名は円・円貨・日本円・JPY・円記号
+# の同義形を構造として受け、倍率（千・万・百万・億・十億）は
+# 通貨名によらず同じ係数にする（百万JPY＝百万円）。分母つき
+# （円／株等）は1株当たり等の別次元であり、金額総額の表単位とは
+# 一致しない。単位名の後に「単位」「建て」「で表示」等の宣言語が
+# 付く形も同じ。「円安」「円形」のように単位名が語の一部である
+# 形は宣言ではないため、単位表現の直後は宣言語・括弧・区切り・
+# 文末でなければならない。セグメント表は単一単位で読むため、
+# ラベル単位が混在するか表単位と違う場合は unit_mismatch で
+# 止める（円の列を百万円換算する等の取り違えを防ぐ）
+_YEN_UNIT_TOKEN = (
+    r"(?:(?:十億|百万|億|万|千)?"
+    r"(?:日本円貨|日本円|円貨|円|JPY|¥|￥)"
+    r"(?:[／/](?:株|口|人|名|個|件|社|単位))?)")
+_YEN_UNIT_SUFFIX = r"(?:単位|通貨|建て|建|で表示|で表記|表示|表記)*"
 _LABEL_YEN_UNIT_RE = re.compile(
-    r"[（(［\[「『〈《〔｛{\u3010]\s*(?:(?:表示)?単位\s*(?:[:：]|は)?\s*)?("
+    r"[（(［\[「『〈《〔｛{\u3010]\s*"
+    r"(?:(?:表示単位|単位|通貨|金額)\s*(?:[:：]|は)?\s*)?("
     + _YEN_UNIT_TOKEN + r")" + _YEN_UNIT_SUFFIX
     + r"\s*[）)］\]」』〉》〕｝}\u3011]"
-    r"|(?:金額|単位)\s*(?:[:：=＝]|は)\s*(" + _YEN_UNIT_TOKEN + r")"
-    + _YEN_UNIT_SUFFIX
+    r"|(?:金額|単位|通貨)\s*(?:[:：=＝]|は)\s*("
+    + _YEN_UNIT_TOKEN + r")" + _YEN_UNIT_SUFFIX
     + r"|[:：=＝]\s*(" + _YEN_UNIT_TOKEN + r")" + _YEN_UNIT_SUFFIX
     + r"(?=$|[\s、,，;；:：）)］\]」』〉》〕｝}\u3011。])"
-    r"|(?:\s|[／/・\-－—])(" + _YEN_UNIT_TOKEN + r")"
+    r"|(?:\s|[／/・\-－—,，、;；|｜])(" + _YEN_UNIT_TOKEN + r")"
     + _YEN_UNIT_SUFFIX + r"\s*$"
     r"|(" + _YEN_UNIT_TOKEN + r")(?:建て|で表示|で表記)"
     r"(?:しております|しています|です|であります|である)?\s*(?:。|$)")
 
 
 def _yen_unit_value(token):
+    # 分母つき（円／株等）は別次元として文字列で返し、金額総額の
+    # 表単位（整数の円換算係数）と一致させない
+    denom = None
+    for sep in ("／", "/"):
+        if sep in token:
+            token, denom = token.split(sep, 1)
+            break
     if token in tb.UNITS:
-        return tb.UNITS[token]
-    if token in ("¥", "￥"):
-        return 1
-    # JPY は円の通貨コード。千・百万・億の倍率接頭辞も同じ倍率
-    return {"JPY": 1, "千JPY": 1_000, "百万JPY": 1_000_000,
-            "億JPY": 100_000_000}[token]
+        value = tb.UNITS[token]
+    else:
+        # 倍率接頭辞＋通貨名（円・円貨・日本円・JPY・円記号は
+        # いずれも1円）。百万JPY は百万円と等価
+        value = 1
+        for prefix, factor in (("十億", 1_000_000_000),
+                               ("百万", 1_000_000),
+                               ("億", 100_000_000),
+                               ("万", 10_000), ("千", 1_000)):
+            if token.startswith(prefix):
+                value = factor
+                break
+    return f"{value}/{denom}" if denom else value
 
 
 def _label_yen_units(texts):
@@ -865,8 +930,12 @@ def _segment_unit(label_texts, header, rows, inherited, context=None):
     if unit is None:
         unit = _table_unit(header, rows, inherited)
     if unit is None and len(units) == 1:
-        unit = units.pop()
-        return unit, False
+        only = units.pop()
+        if isinstance(only, int):
+            return only, False
+        # 分母つき単位（円／株等）だけの表は金額総額の表単位を
+        # 持たないため、不一致として止める
+        return None, True
     return unit, len(units) > 1 or bool(units) and unit not in units
 
 
@@ -1025,8 +1094,9 @@ def _parse_grid_rows(rows, inherited_unit):
         # 宣言セルは列の宣言ではないため除く。小数列への再分類
         # 防止は金額・残高見出しに限る（EPS（円）等の円単位
         # 見出しの小数列は1株当たり金額等の正当な小数表示）
-        ratio_leaf = bool(
-            re.search(r"割合|比率|構成比|百分比|％|%", leaf))
+        ratio_leaf = bool(re.search(
+            r"割合|比率|構成比|百分比|％|%|(?:率|比)$",
+            leaf.rstrip("：:")))
         strong_amount = bool(
             re.search(r"金額|残高", header_text)) and not ratio_leaf
         yen_head = bool(_label_yen_units([
@@ -1042,7 +1112,7 @@ def _parse_grid_rows(rows, inherited_unit):
             r"の数$|株$|耐用年数|償却年数|残存年数", leaf))
         ratio_col = bool(re.search(
             r"割合|比率|構成比|利率|利回り|倍率|百分比|（％）|\(%\)|"
-            r"％$|%$", leaf))
+            r"％$|%$|(?:率|比)$", leaf.rstrip("：:")))
         foreign_col = bool(re.search(
             r"ドル|ユーロ|ポンド|人民元|バーツ|ウォン|通貨単位",
             header_text))
@@ -1056,24 +1126,25 @@ def _parse_grid_rows(rows, inherited_unit):
             "注記番号" in header_text or bool(re.search(
                 r"年月日|発行日|償還期限|返済期限|基準日|効力発生日|"
                 r"付与日|期日$", leaf))
-        # 金額様見出し（帳簿価額・売上高・取得原価・評価額等）は
-        # 語彙の列挙でなく、金額名詞の語尾（額・高・原価・費・
-        # 益・損）という一般形と構造で守る: 語尾が金額名詞で、
+        # 金額様見出し列は見出し語彙の列挙でなく構造で守る:
         # 表に円単位の宣言があり、金額セルが存在し、見出しが
-        # 割合・件数・外貨等の非金額を宣言していない列は金額列
-        # として扱い、割合・件数セルが過半でも percent/count 列
-        # へ再分類しない（金額セルを割合・件数として読む誤読を
-        # 防ぐ。混入は金額列の厳格文法で表ごと不合格になる）。
-        # 期間見出しの「年度」は件数の宣言ではない
+        # 割合・件数・外貨・注記等の他次元を宣言していない列は
+        # 金額列として扱い、割合・件数セルが少数でも過半でも
+        # percent/count 列へ再分類しない（減損損失・現金及び
+        # 預金・有形固定資産・借入金のような金額名詞の語尾に
+        # よらず、金額セルを割合・件数として読む誤読を防ぐ。
+        # 混入は金額列の厳格文法で表ごと不合格になる）。
+        # 期間見出しの「年度」は件数の宣言ではないため、期間
+        # 見出しであることだけを理由とする非円判定は他次元の
+        # 宣言として数えない。割合・件数のみの列（金額セルが
+        # 無い列）は従来どおり percent/count 列として取る
         period_leaf = period_heading(leaf) is not None or \
             _period_token(leaf) is not None or bool(
                 re.fullmatch(r"第\d+期|前年度|当年度", leaf))
-        amount_suffix = bool(re.search(
-            r"(?:額|高|原価|費|益|損)$", leaf.rstrip("：:"))) and \
-            not ratio_col and not note_col and \
-            not (non_yen and not period_leaf)
-        mixed_amount = amount_suffix and unit is not None and \
-            any(k in ("amount", "amount_unit") for k in kinds)
+        dimension_declared = ratio_col or note_col or foreign_col \
+            or (non_yen and not period_leaf)
+        mixed_amount = unit is not None and not dimension_declared \
+            and any(k in ("amount", "amount_unit") for k in kinds)
         amount_guard.append(amount_leaf or mixed_amount)
         decimal_guard.append(strong_amount)
         # 金額列の守りは割合・件数セルが混ざる列の再分類に対して
