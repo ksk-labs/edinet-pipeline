@@ -52,18 +52,37 @@ _SINGLE_RE = re.compile(
     r"(?:報告)?セグメントが[1１一]つであるため|"
     r"(?:報告)?セグメントは[^、。]{0,24}単一|"
     r"区分すべき[^、。]{0,12}セグメントが存在しない")
-_SINGLE_NEGATION_RE = re.compile(
-    r"単一[^。]{0,8}(?:ではなく|ではない|でない|とはいえない|とは言えない)"
-    r"|セグメント[はが][^。]{0,12}複数"
+# 複数セグメントであることの肯定文。単一の言及と同文にあれば立てない
+_SINGLE_MULTIPLE_RE = re.compile(
+    r"セグメント[はが][^。]{0,12}複数"
     r"|複数の(?:事業)?セグメントを有して(?:おります|います|いる|おり(?!ません))")
+# 言及の直後、同じ節（読点まで）の述語の否定形。「有しておりません」
+# 「存在しない」のように否定自体が単一の言及である形は言及パターン
+# 側に含まれるため、否定判定は言及の終わりより後だけを見る
+# （「有していないわけではありません」の二重否定は後側で落ちる）。
+# 肯定の慣用形（違いない・変わりない等）は否定として数えない
+_SINGLE_NEGATION_RE = re.compile(
+    r"ない|なかっ|なけれ|ません|じゃない|なく|"
+    r"おらず|いえず|言えず|限らず|あらず|非ず|ならず|"
+    r"あらぬ|ならぬ|いえぬ|言えぬ|"
+    r"とは異な|非該当|言い難|いい難|言いがた|いいがた")
+_SINGLE_AFFIRMATIVE_IDIOM_RE = re.compile(
+    r"(?:間違い|違い|疑い|変わり|相違|もれ)"
+    r"(?:ない|ありません|ございません|なく)|少なく")
 
 
 def _single_segment_mentioned(text):
-    """単一セグメントの言及か。否定文（単一ではなく複数等）は除く。"""
+    """単一セグメントの肯定の言及か。否定文では立てない。"""
     for sentence in re.split(r"。", text or ""):
-        if _SINGLE_RE.search(sentence) and \
-                not _SINGLE_NEGATION_RE.search(sentence):
-            return True
+        if _SINGLE_MULTIPLE_RE.search(sentence):
+            continue
+        for match in _SINGLE_RE.finditer(sentence):
+            if match.start() and sentence[match.start() - 1] == "非":
+                continue
+            tail = sentence[match.end():].split("、", 1)[0]
+            tail = _SINGLE_AFFIRMATIVE_IDIOM_RE.sub("", tail)
+            if not _SINGLE_NEGATION_RE.search(tail):
+                return True
     return False
 
 
