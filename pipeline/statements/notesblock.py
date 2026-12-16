@@ -23,10 +23,16 @@
   は割合・件数が少数でも過半でも再分類せず、割合・件数・円換算
   できない小数が混ざる表は厳格文法不合格とする。単一セグメント
   の言及は現在形の肯定述語の場合だけ立て、対比・過去・仮定・
-  条件・未来・推量・見かけの述語、読点前の過去・未来・仮定
-  標識、他者を主語とする文、複数事業の肯定がある文では立て
-  ない。ラベル単位は接頭辞つき外貨名・換算・相当接尾・括弧類
-  全般の一般形で判定する
+  条件・未来・推量・見かけ・近似の述語、読点前の過去・未来・
+  仮定・近似標識、他者を主語とする文、複数事業・区分記載・
+  多角化の肯定がある文では立てない。ラベル単位は万進の倍率
+  接頭辞全般・SI接頭辞・英語の単位表現・接頭辞つき外貨名・
+  換算・相当接尾・括弧類全般・括弧内の区切り修飾の一般形で
+  判定し、割合・件数・物量等の非貨幣次元の単位が金額列・
+  セグメント列のラベルに付く場合も不一致として止める（列自体
+  がその次元を宣言するラベルは除く）。注記一般表の列ラベルは、
+  単位が円換算係数として保持される場合だけ落とし、外貨等の
+  保持されない単位の見出しはラベルとして残す
 - 単位宣言の継承は同じ節の中だけ（節をまたがない）
 - 単位が特定できない金額表は不合格（円換算を推測しない）
 
@@ -85,6 +91,16 @@ _SINGLE_MULTIPLE_RE = re.compile(
     r"なります|となります|なりました|となりました)"
     r"|複数の(?:事業|報告)?(?:セグメント|事業)"
     r"(?:であります|である|です)(?![が、])"
+    # 複数への区分・区分しての記載・多角化の肯定も現在の複数
+    # であることの肯定である（複数のセグメントに区分しており
+    # ます・区分して記載しております・事業が多角化しており
+    # ます等。否定形は述語の形で除く）
+    r"|複数の(?:事業|報告)?(?:セグメント|事業)(?:に|へ)"
+    r"(?:区分|分類|分け)"
+    r"|区分して(?:記載|表示|開示)"
+    r"(?:しております|しています|している|いたしております)"
+    r"|多角(?:化|経営)"
+    r"(?:しております|しています|している|を進めて|であります|である)"
     r"|実際(?:は|には|のところ)[^。]{0,20}複数")
 # 言及の直後の述語の否定形。「有しておりません」「存在しない」の
 # ように否定自体が単一の言及である形は言及パターン側に含まれる
@@ -126,6 +142,16 @@ _SINGLE_AFFIRMATIVE_PREDICATE_RE = re.compile(
 _SINGLE_NON_AFFIRMATIVE_RE = re.compile(
     r"^とは(?![い言]え)"
     r"|^(?:に|と)(?:比べて|比べ|比較して|比較し|対して|対し)"
+    # 近似の述語（単一に近い事業構成等）は単一そのものの肯定
+    # ではない
+    r"|^に(?:近い|近似|類似)"
+    # 他者への連体修飾と比較（単一である企業と比較して等）は
+    # 当社の言及ではない
+    r"|^である[^、。]{0,16}?(?:と|に)(?:比較|比べ|対し)"
+    r"|^である(?:企業|会社|事業者|他社|同業|競合)"
+    r"(?:は|が|の|と|に|、)"
+    # 前提とした参考・仮定の提示は現在の状態の肯定ではない
+    r"|^を前提と(?:した|する|して)(?:場合|とき|参考|仮定|想定)"
     r"|^(?:である|であります|です|だ)?(?:と|ものと)?"
     r"(?:仮定|想定)(?:すれば|すると|した場合|して|のもと)"
     r"|^(?:である|であります|です|だ)?(?:との)?前提"
@@ -134,13 +160,14 @@ _SINGLE_NON_AFFIRMATIVE_RE = re.compile(
     r"となっていた|となっておりました|なっていた|"
     r"としておりました|としておりましたが)"
     r"|^(?:である|であります|です|だ|となる|なっている|の)?"
-    r"(?:場合|とき|時|際|なら|限り)(?:には|は|も|ば|、|$)"
+    r"(?:場合|とき|時|際|なら|限り)(?:には|は|も|ば|の|に|、|$)"
     r"|^(?:であれば|ならば|とすれば|とすると|となれば|なれば)"
     # 動詞句を挟む条件形: 言及の直後から最初の読点までの節が
     # 条件の形式で閉じる（とみなした場合に限り・であるものと
-    # して扱う場合には・として運営する場合・とみなせば等）
+    # して扱う場合には・として運営する場合・前提とした場合の
+    # 参考情報・とみなせば等）
     r"|^[^、]{0,24}?(?:場合|とき|時|際)"
-    r"(?:には|は|も|に限り|限り|、|$)"
+    r"(?:には|は|も|に限り|限り|の|に|、|$)"
     r"|^[^、]{0,24}?(?:に限り|限り)(?:、|$)"
     r"|^[^、]{0,24}?(?:仮定|想定|前提)"
     r"(?:すれば|すると|した場合|して|のもと|では|で|、|$)"
@@ -225,6 +252,11 @@ def _single_segment_mentioned(text):
                 continue
             prefix = sentence[:match.start()]
             if _SINGLE_HYPOTHETICAL_PREFIX_RE.search(prefix):
+                continue
+            # 近似の副詞が言及の直前にある形（ほぼ単一・おおむね
+            # 単一等）は単一そのものの肯定ではない
+            if re.search(r"(?:ほぼ|おおむね|概ね|大方|ほとんど)$",
+                         prefix.rstrip()):
                 continue
             # 現在でない期間の主題・副詞句が言及より前にあり、
             # その後に現在の標識が無い場合は現在の肯定ではない
@@ -886,7 +918,13 @@ def _column_labels(header, width):
             t = r[j] if j < len(r) else ""
             if not t or t in parts:
                 continue
-            if tb._amount_header_unit(t) is not None:
+            # 金額見出し（金額（百万円）等）は、単位が円換算係数
+            # として保持される場合だけ列ラベルから落とす。外貨等
+            # の保持されない単位（金額（千USD）等）を落とすと、
+            # 数値の単位が空文字ラベルに消えてしまうため残す
+            amt_unit = tb._amount_header_unit(t)
+            if amt_unit is not None and (amt_unit in tb.UNITS or any(
+                    isinstance(u, int) for u in _label_units([t]))):
                 continue
             if unit_declaration_any(t) is not None:
                 continue
@@ -933,6 +971,10 @@ def _table_unit(header, rows, inherited):
                           c)
             if m:
                 units.add(tb.UNITS[m.group(1) or m.group(2)])
+            # 見出しラベルの円単位全般（千万円・k円・in yen等）も
+            # 表単位の候補にする。複数単位が混ざる場合は特定しない
+            units |= {u for u in _label_units([c])
+                      if isinstance(u, int)}
     if len(units) == 1:
         return units.pop()
     return _inherited_yen(inherited)
@@ -962,9 +1004,12 @@ def _table_unit_any(header, rows, inherited):
 # 事業A（百万JPY）・事業A（千ドル）・事業A（千USD）等）、
 # コロンの後の形（事業A:円・金額：百万円）、区切り文字の後の
 # 末尾形（事業A／円・事業A,円・事業A 百万円）、「円建て」
-# 「ドル建て」「円で表示」で終わる形。円の同義形（円・円貨・
-# 日本円・JPY・円記号）は倍率（千・万・百万・億・十億）によらず
-# 同じ係数にし（百万JPY＝百万円）、外貨（通貨名・3文字通貨
+# 「ドル建て」「円で表示」で終わる形。倍率は万進の複合全般
+# （千万円・百円・十円・千億円等）・数字倍率（100万円等）・
+# SI接頭辞（k円・M円等）・英語表現（in yen・JPY million等）を
+# 同じ文法で受ける。円の同義形（円・円貨・日本円・JPY・円記号）
+# は倍率によらず同じ係数にし（百万JPY＝M円＝百万円）、
+# 外貨（通貨名・3文字通貨
 # コード・通貨記号）は円換算を推測せず別単位として返す。外貨名は
 # 地域・国名の接頭辞つきの一般形（接頭辞＋通貨名の基部）で見る
 # （英ポンド・スイスフラン・香港ドル・ニュージーランドドル・
@@ -975,7 +1020,12 @@ def _table_unit_any(header, rows, inherited):
 # 相当の接尾（円換算・ドル換算・円相当額・千円相当・百万円相当
 # 等）が付く形も同じ単位として判定する（換算・相当は単位その
 # ものを変えないため、百万円相当は百万円と一致し、千円相当は
-# 百万円と一致しない）。括弧は開き・閉じの括弧類全般を受ける。
+# 百万円と一致しない）。括弧内の区切り修飾（円・税込等）も
+# 単位部分で判定する。割合・ポイント・物量等の非貨幣次元の
+# 単位（％・ポイント・千台・トン等）がセグメント表の金額列・
+# セグメント列に付く場合も不一致として止める（構成比（％）等、
+# 列自体がその次元を宣言するラベルは除く）。括弧は開き・閉じの
+# 括弧類全般を受ける。
 # 「円安」「円形」のように単位名が語の一部である形は宣言
 # ではないため、単位表現の直後は宣言語・括弧・区切り・文末で
 # なければならない。セグメント表は単一単位で読むため、ラベル
@@ -984,9 +1034,28 @@ def _table_unit_any(header, rows, inherited):
 _UNIT_DENOMINATOR = (
     r"(?:[／/][^）)］\]」』〉》〕｝}\u3011\u3017\u3019\u301b\u301e\u301f＞»›"
     r"\s、,，;；。:：]+)?")
+# 倍率接頭辞の一般形。万進の複合（千万円・百円・十円・千億円等）と
+# 数字倍率（100万円・10億円等）を同じ文法で受ける
+_SCALE_PREFIX = r"(?:[十百千](?:億|万)|億|万|[十百千]|\d+(?:億|万|千)?)?"
+# SI接頭辞（k円＝千円、M円＝百万円等）。小文字mはミリ／百万の
+# どちらか決められないため、単位として判定したうえで不一致にする
+_SI_PREFIX = r"[kKmMGT]"
+_ENGLISH_SCALE = r"(?:thousands?|millions?|billions?|trillions?)"
+_ENGLISH_CURRENCY = (
+    r"(?:yen|jpy|dollars?|usd|euros?|eur|pounds?|gbp|yuan|cny|"
+    r"won|krw|rupees?|inr|francs?|chf|pesos?|mxn|reais|brl|"
+    r"rubles?|rub|baht|thb|ringgit|myr|rupiah|idr|dong|vnd)")
+# 英語の単位表現の一般形（in yen・in millions of yen・
+# million yen・JPY million等。倍率と通貨の順序によらない）
+_ENGLISH_UNIT_TOKEN = (
+    r"(?:(?:in\s+)?(?:" + _ENGLISH_SCALE + r"\s+(?:of\s+)?)?"
+    + _ENGLISH_CURRENCY
+    + r"|" + _ENGLISH_CURRENCY + r"\s+" + _ENGLISH_SCALE + r")")
 _YEN_UNIT_TOKEN = (
-    r"(?:(?:十億|百万|億|万|千)?"
-    r"(?:日本円貨|日本円|円貨|円|JPY|¥|￥)" + _UNIT_DENOMINATOR + r")")
+    r"(?:(?:" + _SCALE_PREFIX
+    + r"(?:日本円貨|日本円|円貨|円|JPY|¥|￥)"
+    + r"|" + _SI_PREFIX + r"(?:円|JPY|yen))"
+    + _UNIT_DENOMINATOR + r")")
 # 外貨名の基部。地域・国名の接頭辞（漢字・片仮名の連なり）は
 # 基部の前に任意に付く一般形とし、接頭辞自体は列挙しない
 _FOREIGN_CURRENCY_BASE = (
@@ -997,26 +1066,50 @@ _FOREIGN_CURRENCY_BASE = (
     r"テンゲ|ソム|マナト|ドラム|レフ|クーナ|デナール|レク|"
     r"元|通貨単位|\$|€|£)")
 _FOREIGN_UNIT_TOKEN = (
-    r"(?:(?:(?:十億|百万|億|万|千)?"
-    r"(?:[一-龥ァ-ヶ][一-龥ァ-ヶー・]{0,11})?"
+    r"(?:(?:" + _SCALE_PREFIX
+    + r"(?:[一-龥ァ-ヶ][一-龥ァ-ヶー・]{0,11})?"
     + _FOREIGN_CURRENCY_BASE
-    + r"|(?:十億|百万|億|万|千)[A-Z]{3})" + _UNIT_DENOMINATOR + r")")
+    + r"|(?:[十百千](?:億|万)|億|万|[十百千]|\d+(?:億|万|千)?"
+    r")[A-Z]{3})" + _UNIT_DENOMINATOR + r")")
+# SI接頭辞つき通貨コード（kUSD・MUSD等）は強い単位宣言位置
+# でのみ見る。末尾形では会社名（GmbH等）と区別できない
+_SI_CODE_TOKEN = r"(?:[kKmMGT][A-Z]{3}" + _UNIT_DENOMINATOR + r")"
 # 裸の3文字通貨コード（USD等）は括弧・コロン・建て等の強い単位
 # 宣言位置でのみ単位として見る。区切り文字の後の末尾形では
 # 固有名（ORIX USA等）と区別できないため単位としない
 _FOREIGN_CODE_TOKEN = r"(?:[A-Z]{3}" + _UNIT_DENOMINATOR + r")"
-_UNIT_TOKEN = r"(?:" + _YEN_UNIT_TOKEN + r"|" + _FOREIGN_UNIT_TOKEN + r")"
+_UNIT_TOKEN = (r"(?:" + _YEN_UNIT_TOKEN + r"|" + _FOREIGN_UNIT_TOKEN
+               + r"|" + _ENGLISH_UNIT_TOKEN + r")")
 _UNIT_TOKEN_STRONG = (
     r"(?:" + _YEN_UNIT_TOKEN + r"|" + _FOREIGN_UNIT_TOKEN
-    + r"|" + _FOREIGN_CODE_TOKEN + r")")
+    + r"|" + _FOREIGN_CODE_TOKEN + r"|" + _SI_CODE_TOKEN
+    + r"|" + _ENGLISH_UNIT_TOKEN + r")")
+# 非貨幣次元の単位（割合・ポイント・件数・物量等）。倍率接頭辞＋
+# 次元名の構造で見る（千台・百万ポイント等）。セグメント表の
+# 金額列・セグメント列に付く場合は表単位と一致しないため止める。
+# 列・行自体がその次元を宣言するラベル（構成比（％）・
+# 販売台数（千台）等）は正当な次元列・行であり除く
+_DIMENSION_BASE = (
+    r"(?:％|%|ポイント|pt|台|トン|kg|g|km|m2|㎡|リットル|"
+    r"人|名|件|社|個|株|店舗|世帯|戸|本|枚|頭|羽|匹|回|倍|"
+    r"口|席|室|棟|筆)")
+_DIMENSION_UNIT_TOKEN = (
+    r"(?:" + _SCALE_PREFIX + _DIMENSION_BASE
+    + _UNIT_DENOMINATOR + r")")
 # 換算・相当の接尾は単位そのものを変えない（円換算＝円、
-# 百万円相当＝百万円）。額・後・値が付く形も同じ
+# 百万円相当＝百万円）。額・後・値が付く形も同じ。税込・税別・
+# 税抜も単位を変えない修飾である
 _UNIT_SUFFIX = (r"(?:単位|通貨|建て|建|で表示|で表記|表示|表記|"
+                r"税込|税別|税抜|"
                 r"(?:換算|相当)(?:額|後|値)?)*")
 _LABEL_UNIT_RE = re.compile(
     _BRACKET_OPEN + r"\s*"
     r"(?:(?:表示単位|単位|通貨|金額)\s*(?:[:：]|は)?\s*)?("
     + _UNIT_TOKEN_STRONG + r")" + _UNIT_SUFFIX
+    # 括弧内の区切り修飾（円・税込、百万円・税込等）は単位
+    # そのものを変えないため、単位部分で判定する
+    + r"(?:[・、,，;；][^）)］\]」』〉》〕｝}\u3011\u3017\u3019"
+    r"\u301b\u301e\u301f＞»›]{0,16})?"
     + r"\s*" + _BRACKET_CLOSE
     + r"|(?:金額|単位|通貨)\s*(?:[:：=＝]|は)\s*("
     + _UNIT_TOKEN_STRONG + r")" + _UNIT_SUFFIX
@@ -1026,43 +1119,147 @@ _LABEL_UNIT_RE = re.compile(
     + _UNIT_SUFFIX + r"\s*$"
     r"|(" + _UNIT_TOKEN_STRONG + r")"
     r"(?:(?:換算|相当)(?:額|後|値)?)?(?:建て|で表示|で表記)"
-    r"(?:しております|しています|です|であります|である)?\s*(?:。|$)")
+    r"(?:しております|しています|です|であります|である)?\s*(?:。|$)",
+    re.IGNORECASE)
+_BRACKET_GROUP_RE = re.compile(
+    _BRACKET_OPEN + r"([^（）()［\[\]］「」『』〈〉《》〔〕｛｝{}"
+    r"\u3010\u3011\u3016\u3017\u3018\u3019\u301a\u301b]{1,48})"
+    + _BRACKET_CLOSE)
+_UNIT_TOKEN_FULL_RE = re.compile(
+    r"(?:" + _UNIT_TOKEN_STRONG + r")" + _UNIT_SUFFIX, re.IGNORECASE)
+_DIMENSION_TOKEN_FULL_RE = re.compile(
+    r"(" + _SCALE_PREFIX + r")(" + _DIMENSION_BASE + r")"
+    + _UNIT_DENOMINATOR + _UNIT_SUFFIX, re.IGNORECASE)
+_DIMENSION_COLON_RE = re.compile(
+    r"[:：=＝]\s*(" + _DIMENSION_UNIT_TOKEN + r")" + _UNIT_SUFFIX
+    + r"(?=$|[\s、,，;；:：。]|" + _BRACKET_CLOSE + r")",
+    re.IGNORECASE)
+
+
+def _scale_value(prefix):
+    """倍率接頭辞（万進複合・数字倍率）の係数を返す。"""
+    if not prefix:
+        return 1
+    m = re.fullmatch(r"(\d+)(億|万|千)?", prefix)
+    if m:
+        return int(m.group(1)) * {"億": 100_000_000, "万": 10_000,
+                                   "千": 1_000, None: 1}[m.group(2)]
+    return {"千億": 100_000_000_000, "百億": 10_000_000_000,
+            "十億": 1_000_000_000, "億": 100_000_000,
+            "千万": 10_000_000, "百万": 1_000_000, "十万": 100_000,
+            "万": 10_000, "千": 1_000, "百": 100, "十": 10}[prefix]
 
 
 def _unit_token_value(token):
     # 分母つき（円／台等）と外貨（千ドル・USD等）は別次元・別単位
     # として文字列で返し、金額総額の表単位（整数の円換算係数）と
     # 一致させない
+    token = (token or "").strip()
     denom = None
     for sep in ("／", "/"):
         if sep in token:
             token, denom = token.split(sep, 1)
             break
+    low = token.lower()
+    # 英語の単位表現（in yen・millions of yen・JPY million等）
+    m = re.fullmatch(
+        r"(?:in\s+)?(?:(thousands?|millions?|billions?|trillions?)"
+        r"\s+(?:of\s+)?)?([a-z]+)"
+        r"|([a-z]+)\s+(thousands?|millions?|billions?|trillions?)",
+        low)
+    if m and (m.group(2) or m.group(3)) and \
+            re.fullmatch(_ENGLISH_CURRENCY, m.group(2) or m.group(3)):
+        scale_word = m.group(1) or m.group(4) or ""
+        factor = {"thousand": 1_000, "million": 1_000_000,
+                  "billion": 1_000_000_000,
+                  "trillion": 1_000_000_000_000}.get(
+                      scale_word.rstrip("s"), 1)
+        currency = m.group(2) or m.group(3)
+        value = factor if currency in ("yen", "jpy") else \
+            "foreign:" + currency + ":" + str(factor)
+        return f"{value}/{denom}" if denom else value
+    # SI接頭辞つき円（k円・M円等）。小文字mは係数を決められない
+    m = re.fullmatch(r"([kKmMGT])(?:円|JPY|yen)", token,
+                     re.IGNORECASE)
+    if m:
+        factor = {"k": 1_000, "K": 1_000, "M": 1_000_000,
+                  "G": 1_000_000_000, "T": 1_000_000_000_000}.get(
+                      m.group(1))
+        value = factor if factor is not None else "unit:" + token
+        return f"{value}/{denom}" if denom else value
     if token in tb.UNITS:
         value = tb.UNITS[token]
-    elif re.fullmatch(
-            r"(?:十億|百万|億|万|千)?"
-            r"(?:日本円貨|日本円|円貨|円|JPY|¥|￥)", token):
-        # 倍率接頭辞＋円の同義形（いずれも1円）。百万JPYは百万円と等価
-        value = 1
-        for prefix, factor in (("十億", 1_000_000_000),
-                               ("百万", 1_000_000),
-                               ("億", 100_000_000),
-                               ("万", 10_000), ("千", 1_000)):
-            if token.startswith(prefix):
-                value = factor
-                break
     else:
-        value = "foreign:" + token
+        m = re.fullmatch(
+            r"([十百千](?:億|万)|億|万|[十百千]|\d+(?:億|万|千)?)?"
+            r"(?:日本円貨|日本円|円貨|円|JPY|¥|￥)", token,
+            re.IGNORECASE)
+        if m:
+            # 倍率接頭辞＋円の同義形（いずれも1円）。百万JPYは
+            # 百万円、千万円はその10倍、百円は100円と等価
+            value = _scale_value(m.group(1))
+        else:
+            value = "foreign:" + token
     return f"{value}/{denom}" if denom else value
 
 
-def _label_units(texts):
+def _dimension_declared(base_label, dimension_base):
+    """ラベル自体がその次元を宣言しているか（構成比（％）等）。"""
+    base = base_label or ""
+    if dimension_base in ("％", "%"):
+        return bool(re.search(r"割合|比率|構成比|百分比|率|比", base))
+    if dimension_base in ("ポイント", "pt"):
+        return bool(re.search(r"ポイント|点数", base))
+    return dimension_base in base or bool(re.search(
+        r"数量|件数|個数|台数|人数|名数|社数|株数|重量|容量|"
+        r"面積|距離|長さ|体積|数$", base))
+
+
+def _label_units(texts, include_dimension=False):
+    """ラベルに明示された単位の集合を返す。
+
+    include_dimension の場合は割合・件数・物量等の非貨幣次元の
+    単位も含める（セグメント表の金額列・セグメント列に付く
+    次元単位を表単位との不一致として止めるため。注記一般表の
+    金額列判定では貨幣単位だけを見る）。
+    """
+    import unicodedata
     units = set()
-    for t in texts:
-        for m in _LABEL_UNIT_RE.finditer(t or ""):
+    for raw in texts:
+        # 全角英字・全角％等を正規化して同じ文法で見る
+        # （ＪＰＹ・％・ｋ円等）
+        t = unicodedata.normalize("NFKC", raw or "")
+        for m in _LABEL_UNIT_RE.finditer(t):
             units.add(_unit_token_value(
                 next(g for g in m.groups() if g)))
+        # 括弧内の区切りで並ぶ修飾・単位（税込・円、国内・千円、
+        # 百万円・％等）は、区切られた各部分を単位として見る
+        for group in _BRACKET_GROUP_RE.finditer(t):
+            for part in re.split(r"[・、,，;；]", group.group(1)):
+                part = re.sub(
+                    r"^(?:表示単位|単位|通貨|金額)\s*(?:[:：]|は)?\s*",
+                    "", part.strip())
+                if _UNIT_TOKEN_FULL_RE.fullmatch(part):
+                    units.add(_unit_token_value(
+                        re.sub(_UNIT_SUFFIX + r"$", "", part)))
+                elif include_dimension:
+                    dm = _DIMENSION_TOKEN_FULL_RE.fullmatch(part)
+                    # 裸の次元単位セル（（％）だけの見出し行等）は
+                    # その列の単位宣言であり、セグメント列・金額列
+                    # のラベルに次元が付いた形ではない（百分比例の
+                    # 単位行は見出しの別行に分かれる形がある）
+                    if dm and t[:group.start()].strip() and \
+                            not _dimension_declared(
+                                t[:group.start()], dm.group(2)):
+                        units.add("dimension:" + part)
+        if include_dimension:
+            for m in _DIMENSION_COLON_RE.finditer(t):
+                dm = _DIMENSION_TOKEN_FULL_RE.fullmatch(m.group(1))
+                if dm and t[:m.start()].strip() not in (
+                        "", "単位", "表示単位") and \
+                        not _dimension_declared(
+                            t[:m.start()], dm.group(2)):
+                    units.add("dimension:" + m.group(1))
     return units
 
 
@@ -1082,9 +1279,9 @@ def _segment_unit(label_texts, header, rows, inherited, context=None):
     と表単位が食い違う場合は、どちらで読むか推測せず止める。
     """
     if context and ((len(context) <= 40 and "。" not in context)
-                    or _label_units([context])):
+                    or _label_units([context], include_dimension=True)):
         label_texts = [context, *label_texts]
-    units = _label_units(label_texts)
+    units = _label_units(label_texts, include_dimension=True)
     # 表単位は単位宣言・継承単位で決める。見出しへ融合した群ラベル
     # 等のラベル単位（事業A（円）：）を表単位と誤認すると、宣言・
     # 継承単位（百万円）との不一致を見落とすため、ラベル単位は
@@ -1406,6 +1603,14 @@ def _parse_grid_rows(rows, inherited_unit):
                           labels[j])
         if m:
             u = tb.UNITS[m.group(1)]
+        # 見出しラベルの円単位全般（千万円・百円・k円・M円・
+        # in yen等）が単一なら列単位にする。表単位（百万円等）で
+        # 読むと換算を取り違えるため、見出しの単位を優先する
+        header_units = {x for r in header if j < len(r)
+                        for x in _label_units([r[j]])
+                        if isinstance(x, int)}
+        if len(header_units) == 1:
+            u = header_units.pop()
         if u is None and re.search(r"行使価額|行使価格|株価|単価",
                                    labels[j]):
             u = 1
@@ -3166,7 +3371,8 @@ def parse_notes_block(el, full_name, trunc=False, periods=None,
                 # 製品カテゴリー別等の長文の表説明も文脈にする
                 context = payload
             elif len(payload) <= 300 and "とおり" in payload and \
-                    _label_units([payload]):
+                    _label_units([payload],
+                                 include_dimension=True):
                 # 文形の指標見出し（長文でも）は表の文脈にし、
                 # その単位宣言を表単位と照合する
                 context = payload

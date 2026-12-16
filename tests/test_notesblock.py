@@ -152,6 +152,19 @@ class NotesBlockSegmentTest(unittest.TestCase):
                   for t in s["tables"]]
         self.assertEqual(tables[0]["columns"][1]["kind"], "count")
         self.assertEqual(tables[0]["rows"][0]["cells"][1], 1000)
+        # 外貨単位の金額見出しは列ラベルに残す（空文字にしない）。
+        # 円単位の見出しは円換算係数として保持されるため落としてよい
+        body = ("<p>1．注記</p><p>（単位：百万円）</p>"
+                + _table([["", "金額（千USD）"],
+                          ["現金", "100"], ["預金", "50"],
+                          ["合計", "150"]])
+                + "<p>2．セグメント情報</p>"
+                "<p>当社は単一セグメントであります。</p>")
+        result = _parse(body)
+        tables = [t for n in result["notes"] for s in n["sections"]
+                  for t in s["tables"]]
+        self.assertEqual(tables[0]["columns"][1]["label_ja"],
+                         "金額（千USD）")
 
 
 class RoleRegexTest(unittest.TestCase):
@@ -401,7 +414,19 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                        "当社は複数の事業を営んでおります。",
                        "当社は単一の報告セグメントであるかの"
                        "ように見えますが、実際は複数の事業を"
-                       "営んでおります。"):
+                       "営んでおります。",
+                       # 前提・近似・他者との比較・区分記載・多角化
+                       "単一の報告セグメントを前提とした場合の"
+                       "参考情報を記載しております。",
+                       "当社は単一の報告セグメントに近い事業構成で"
+                       "ありますが、複数のセグメントに区分して"
+                       "おります。",
+                       "当社はほぼ単一の報告セグメントでありますが、"
+                       "重要性の観点から区分して記載しております。",
+                       "単一の報告セグメントである企業と比較して、"
+                       "当社は事業が多角化しております。",
+                       "おおむね単一の報告セグメントでありますが、"
+                       "区分して表示しております。"):
             body = ("<p>1．セグメント情報</p><p>" + phrase + "</p>")
             result = _parse(body)
             self.assertFalse(result["single_segment"], phrase)
@@ -723,7 +748,13 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                       "事業A（台湾ドル）",
                       "事業A（円換算）", "事業A（ドル換算）",
                       "事業A（円相当額）", "事業A（千円相当）",
-                      "事業A\u301a円\u301b"):
+                      "事業A\u301a円\u301b",
+                      # 万進複合・SI・英語・区切り修飾・非貨幣次元
+                      "事業A（千万円）", "事業A（百円）",
+                      "事業A（十円）", "事業A（in yen）",
+                      "事業A（円・税込）", "事業A（％）",
+                      "事業A（ポイント）", "事業A（千台）",
+                      "事業A（トン）", "事業A（k円）"):
             bodies.append(
                 "<p>1．セグメント情報</p><p>当連結会計年度</p>"
                 "<p>（単位：百万円）</p>"
@@ -778,7 +809,10 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                          result["problems"])
         # 換算・相当接尾は単位を変えないため、百万円相当・
         # 百万円換算は百万円と一致し表が出る
-        for label in ("事業A（百万円相当）", "事業A（百万円換算）"):
+        for label in ("事業A（百万円相当）", "事業A（百万円換算）",
+                      # M円・百万円・税込・JPY million も百万円と等価
+                      "事業A（M円）", "事業A（百万円・税込）",
+                      "事業A（JPY million）"):
             body = ("<p>1．セグメント情報</p>"
                     "<p>当連結会計年度</p>"
                     "<p>（単位：百万円）</p>"
