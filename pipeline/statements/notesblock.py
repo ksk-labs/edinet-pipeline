@@ -14,7 +14,10 @@
 - 注記一般表: スタック検算の全ての合計行（方法を問わず、1件でも
   許容幅を超えればその表の数値は出さない。fail-closed）
 - 結合（前・当期、列分割、行結合）は単位・列役割・行種別が一致
-  する場合だけ行う。不一致は数値を出さず unit_mismatch で残す
+  する場合だけ行う。不一致は数値を出さず unit_mismatch で残す。
+  セグメント表の列・行ラベルの単位が混在するか表単位と違う場合も
+  全表形式で unit_mismatch とし、注記一般表の金額列に割合・件数・
+  円換算できない小数が混ざる表は厳格文法不合格とする
 - 単位宣言の継承は同じ節の中だけ（節をまたがない）
 - 単位が特定できない金額表は不合格（円換算を推測しない）
 
@@ -44,10 +47,10 @@ _HEADING_RE = re.compile(
 _SINGLE_RE = re.compile(
     r"単一[のな]?(?:事業|報告)?セグメント|セグメント[はが]単一|"
     r"[1１一]つの(?:事業|報告)?セグメント|単一の事業(?!年度|期間)(?:のみ|だけ|であります|である|として)|"
-    r"報告セグメントは[1１一]つ|"
+    r"(?:報告)?セグメントは[1１一]つ(?=[でとにの、。]|だけ|のみ|$)|"
     r"複数の(?:事業)?セグメントを有しておりません|"
     r"複数の(?:事業)?セグメントを有していない|"
-    r"(?:報告)?セグメントは「[^」]+」のみ|"
+    r"(?:報告)?セグメントは[「『][^」』]+[」』]のみ|"
     r"(?:報告)?セグメントは[^、。]{0,20}のみとなるため|"
     r"(?:報告)?セグメントが[1１一]つであるため|"
     r"(?:報告)?セグメントは[^、。]{0,24}単一|"
@@ -56,19 +59,31 @@ _SINGLE_RE = re.compile(
 _SINGLE_MULTIPLE_RE = re.compile(
     r"セグメント[はが][^。]{0,12}複数"
     r"|複数の(?:事業)?セグメントを有して(?:おります|います|いる|おり(?!ません))")
-# 言及の直後、同じ節（読点まで）の述語の否定形。「有しておりません」
-# 「存在しない」のように否定自体が単一の言及である形は言及パターン
-# 側に含まれるため、否定判定は言及の終わりより後だけを見る
-# （「有していないわけではありません」の二重否定は後側で落ちる）。
-# 肯定の慣用形（違いない・変わりない等）は否定として数えない
+# 言及の直後の述語の否定形。「有しておりません」「存在しない」の
+# ように否定自体が単一の言及である形は言及パターン側に含まれる
+# ため、否定判定は言及の終わりより後だけを見る（「有していない
+# わけではありません」の二重否定は後側で落ちる）。否定形は言い回し
+# の列挙でなく一般形で見る: ない・ません・なく系、「ず」形
+# （言い切れず・当たらず・認められず等）、「ぬ」形、「とは違／異な」
+# 系。肯定の慣用形（違いない・変わりない等）は否定として数えない
 _SINGLE_NEGATION_RE = re.compile(
     r"ない|なかっ|なけれ|ません|じゃない|なく|"
-    r"おらず|いえず|言えず|限らず|あらず|非ず|ならず|"
-    r"あらぬ|ならぬ|いえぬ|言えぬ|"
-    r"とは異な|非該当|言い難|いい難|言いがた|いいがた")
+    r"[ぁ-ん]ず(?=[、。にで一-龥]|$)|非ず|"
+    r"[ぁ-ん]ぬ(?=[、。一-龥]|$)|まい(?=[、。]|$)|"
+    r"とは違|とは異な|非該当|言い難|いい難|言いがた|いいがた")
 _SINGLE_AFFIRMATIVE_IDIOM_RE = re.compile(
     r"(?:間違い|違い|疑い|変わり|相違|もれ)"
-    r"(?:ない|ありません|ございません|なく)|少なく")
+    r"(?:ない|ありません|ございません|なく)|少なく|"
+    r"かならず|とりあえず|まず")
+# 読点で切れた述語: 前の節が助詞等で終わり述語が未完なら次の節
+# まで見る（「とは、いえません」）。肯定述語で閉じた節の後続節の
+# 否定（「であるため、記載をしておりません」）は見ない
+_SINGLE_OPEN_CLAUSE_RE = re.compile(
+    r"(?:とは|には|では|だけでは|のみでは|として|から|より|"
+    r"に|へ|を|が|は|も|で|と|だけ|のみ)$")
+_SINGLE_AFFIRMATIVE_PREDICATE_RE = re.compile(
+    r"であります|である|であり|です|となります|となっており|"
+    r"に違い|該当します|当たります")
 
 
 def _single_segment_mentioned(text):
@@ -79,7 +94,15 @@ def _single_segment_mentioned(text):
         for match in _SINGLE_RE.finditer(sentence):
             if match.start() and sentence[match.start() - 1] == "非":
                 continue
-            tail = sentence[match.end():].split("、", 1)[0]
+            clauses = sentence[match.end():].split("、")
+            tail = clauses[0]
+            i = 0
+            while i + 1 < len(clauses) and \
+                    _SINGLE_OPEN_CLAUSE_RE.search(clauses[i]) and \
+                    not _SINGLE_AFFIRMATIVE_PREDICATE_RE.search(
+                        clauses[i]):
+                i += 1
+                tail += "、" + clauses[i]
             tail = _SINGLE_AFFIRMATIVE_IDIOM_RE.sub("", tail)
             if not _SINGLE_NEGATION_RE.search(tail):
                 return True
@@ -752,6 +775,61 @@ def _table_unit_any(header, rows, inherited):
     return inherited if isinstance(inherited, tuple) else None
 
 
+# 列・行ラベルに明示された円単位（事業A（円）・売上高（千円）・
+# 金額：百万円・事業A 百万円等）。セグメント表は単一単位で読む
+# ため、ラベル単位が混在するか表単位と違う場合は unit_mismatch
+# で止める（円の列を百万円換算する等の取り違えを防ぐ）
+_LABEL_YEN_UNIT_RE = re.compile(
+    r"[（(［\[](?:単位\s*[:：]?\s*)?"
+    r"(百万円|千円|億円|十億円|円)[）)］\]]"
+    r"|(?:金額|単位)\s*[:：]\s*(百万円|千円|億円|十億円|円)"
+    r"|(?:\s|[／/])(百万円|千円|億円|十億円|円)$")
+
+
+def _label_yen_units(texts):
+    units = set()
+    for t in texts:
+        for m in _LABEL_YEN_UNIT_RE.finditer(t or ""):
+            units.add(tb.UNITS[next(g for g in m.groups() if g)])
+    return units
+
+
+def _segment_unit(label_texts, header, rows, inherited):
+    """セグメント表の単位とラベル単位の不一致か。
+
+    戻り値: (unit または None, unit_mismatch か)。単位宣言が無く
+    ラベル単位が単一ならそれを表単位にする。転置型の各変換関数は
+    形が確定した後の不一致を文字列 "unit_mismatch" で返す。
+    """
+    units = _label_yen_units(label_texts)
+    # 表単位は単位宣言・継承単位で決める。見出しへ融合した群ラベル
+    # 等のラベル単位（事業A（円）：）を表単位と誤認すると、宣言・
+    # 継承単位（百万円）との不一致を見落とすため、ラベル単位は
+    # 宣言も継承も無い場合にだけ表単位の候補にする
+    unit = None
+    for r in header + rows[:2]:
+        for c in r:
+            unit = unit_declaration(c)
+            if not unit:
+                m = re.search(
+                    r"(?:金額)?単位\s*[:：]?\s*([^\s）)]+)|"
+                    r"金額\s*[:：]\s*([^\s）)]+)", c)
+                if m and (m.group(1) or m.group(2)) in tb.UNITS:
+                    unit = tb.UNITS[m.group(1) or m.group(2)]
+            if unit:
+                break
+        if unit:
+            break
+    if unit is None:
+        unit = _inherited_yen(inherited)
+    if unit is None:
+        unit = _table_unit(header, rows, inherited)
+    if unit is None and len(units) == 1:
+        unit = units.pop()
+        return unit, False
+    return unit, len(units) > 1 or bool(units) and unit not in units
+
+
 def _row_unit(label):
     """行ラベルが単位を決める形なら (種別, 係数) を返す。"""
     t = label or ""
@@ -776,7 +854,8 @@ def _row_unit(label):
         return ("count", 1)
     if re.search(r"1株当たり|行使価額|行使価格", t):
         return ("yen", 1)
-    if re.search(r"割当比率|持分比率|所有割合", t):
+    if re.search(r"比率|割合|構成比|増加率|減少率|税率|利率|利回り",
+                 t):
         return ("percent", 1)
     return None
 
@@ -1003,6 +1082,10 @@ def _parse_grid_rows(rows, inherited_unit):
                 if kind == "bad":
                     return None, "strict_grammar", None
                 if kind == "amount":
+                    if ru and ru[0] != "yen":
+                        # 割合・件数の行の素の数値を金額列に入れると
+                        # 円換算済み金額と区別できず誤読になる
+                        return None, "strict_grammar", None
                     if ru:
                         cells.append(v * ru[1])
                     elif col_unit[j] is not None:
@@ -1011,8 +1094,16 @@ def _parse_grid_rows(rows, inherited_unit):
                         return None, "unit_unknown", None
                 elif kind == "amount_unit":
                     cells.append(v[0] * v[1])
+                elif kind == "decimal" and (
+                        ru and ru[0] == "yen"
+                        or ru is None and col_unit[j] == 1):
+                    # 円に換算できる小数だけ金額列に入れる
+                    cells.append(v * ru[1] if ru and ru[0] == "yen"
+                                 else v)
                 elif kind in ("percent", "decimal", "count"):
-                    cells.append(v)
+                    # 金額列の割合・件数・換算できない小数は、列の
+                    # 単位表示と食い違い誤読になるため表を不合格にする
+                    return None, "strict_grammar", None
                 elif kind == "empty" or str(v) in tb.UNITS or \
                         re.fullmatch(r"[（(]注[）)]\d*|\[\d+(?:\.\d+)?\]",
                                      str(v)):
@@ -1531,19 +1622,17 @@ def _parse_segment_table(rows, inherited_unit, context):
         header, data = _split_header(rows)
     width = len(rows[0])
     labels = _column_labels(header, width)
-    # 列ごとに違う単位が宣言された表は単一単位で読めない
-    header_units = set()
-    for r in header:
-        for c in r:
-            hu = tb._amount_header_unit(c)
-            if hu in tb.UNITS:
-                header_units.add(tb.UNITS[hu])
-            m = re.search(r"[（(](百万円|千円|億円|十億円)[）)]", c)
-            if m:
-                header_units.add(tb.UNITS[m.group(1)])
-    if len(header_units) > 1:
+    # 列・行ラベルの単位が混在するか表単位と違う表は単一単位で
+    # 読めない（割合・小数・件数だけの行のラベル単位は対象外）
+    label_texts = [c for r in header for c in r]
+    for r in data:
+        kinds = {_cell_value(c)[0] for c in r[1:]} - {"empty"}
+        if not kinds <= {"percent", "decimal", "count"}:
+            label_texts.append(r[0])
+    unit, mismatch = _segment_unit(
+        label_texts, header, rows, inherited_unit)
+    if mismatch:
         return None, "unit_mismatch"
-    unit = _table_unit(header, rows, inherited_unit)
     if unit is None:
         return None, "unit_unknown"
     columns = [{"label_ja": labels[j], "role": _column_role(labels[j])}
@@ -1912,8 +2001,10 @@ def _transposed_segment(rows, inherited_unit, context):
     if pc is None:
         return None
     period_cols, extra_period = pc
-    unit = _table_unit(header, rows, inherited_unit)
-    if unit is None:
+    unit, unit_mismatch = _segment_unit(
+        [c for r in header for c in r] + [r[0] for r in data],
+        header, rows, inherited_unit)
+    if unit is None and not unit_mismatch:
         return None
     # 見出し行群に指標名が置かれる形（「減価償却費 | 前… | 当…」）
     metric = None
@@ -2113,6 +2204,8 @@ def _transposed_segment(rows, inherited_unit, context):
     if not any(g["total"] is not None or g["consolidated"] is not None
                for g in groups):
         return None
+    if unit_mismatch:
+        return "unit_mismatch"
     # 列: 構成列（出現順、合計列は最初の閉じ位置）＋計上額列
     columns = []
     seen = set()
@@ -2203,8 +2296,10 @@ def _transposed_group_metric(rows, inherited_unit, context):
     if pc is None:
         return None
     period_cols, extra_period = pc
-    unit = _table_unit(header, rows, inherited_unit)
-    if unit is None:
+    unit, unit_mismatch = _segment_unit(
+        [c for r in header for c in r] + [r[0] for r in data],
+        header, rows, inherited_unit)
+    if unit is None and not unit_mismatch:
         return None
     # 先頭群の見出しが表頭ラベルに融合する形
     head0 = " ".join(r[0] for r in header if r[0])
@@ -2259,6 +2354,8 @@ def _transposed_group_metric(rows, inherited_unit, context):
         if len(set(labs) & set(seq)) < 2 or \
                 any(lab not in seq for lab in labs):
             return None
+    if unit_mismatch:
+        return "unit_mismatch"
     columns = [{"label_ja": g["label"],
                 "role": _column_role(g["label"])}
                for g in groups]
@@ -2323,8 +2420,11 @@ def _transposed_two_label(rows, inherited_unit, context):
             amount_cols[pi] = j
     if set(amount_cols) != {0, 1}:
         return None
-    unit = _table_unit(header, rows, inherited_unit)
-    if unit is None:
+    unit, unit_mismatch = _segment_unit(
+        [c for r in header for c in r]
+        + [c for r in data for c in r[:2]],
+        header, rows, inherited_unit)
+    if unit is None and not unit_mismatch:
         return None
     groups = []
     cur = None
@@ -2382,6 +2482,8 @@ def _transposed_two_label(rows, inherited_unit, context):
         if sum(1 for m in canonical if m in by_label) < 2:
             return None
         aligned.append(row)
+    if unit_mismatch:
+        return "unit_mismatch"
     columns = [{"label_ja": g["label"],
                 "role": _column_role(g["label"])}
                for g in groups]
@@ -2458,8 +2560,10 @@ def _transposed_period_metric(rows, inherited_unit, context):
     for _pi, m in period_cols:
         if m not in metrics:
             metrics.append(m)
-    unit = _table_unit(header, rows, inherited_unit)
-    if unit is None:
+    unit, unit_mismatch = _segment_unit(
+        [c for r in header for c in r] + [r[0] for r in data],
+        header, rows, inherited_unit)
+    if unit is None and not unit_mismatch:
         return None
     # データ行を列へ: 合計行より前はセグメント／その他、後は調整、
     # 連結で始まる行は計上額
@@ -2494,7 +2598,7 @@ def _transposed_period_metric(rows, inherited_unit, context):
                 # 場合は円換算が表単位で割り切れる場合だけ読む
                 if v[1] == unit:
                     converted.append(v[0])
-                elif (v[0] * v[1]) % unit == 0:
+                elif unit and (v[0] * v[1]) % unit == 0:
                     converted.append(v[0] * v[1] // unit)
                 else:
                     return None
@@ -2506,6 +2610,8 @@ def _transposed_period_metric(rows, inherited_unit, context):
     if not any(c["role"] == "total" for c in columns) or \
             sum(1 for c in columns if c["role"] == "segment") < 2:
         return None
+    if unit_mismatch:
+        return "unit_mismatch"
     out = []
     for pi in (0, 1):
         out_rows = []
@@ -2752,6 +2858,10 @@ def parse_notes_block(el, full_name, trunc=False, periods=None,
                       pm = _transposed_period_metric(
                           stacked_rows, stacked_unit,
                           context_at.get(id(payload)))
+                      if isinstance(pm, str):
+                          seg_failures.append(pm)
+                          handled = True
+                          continue
                       if pm and all(_verify_segment(tp, trunc)[0]
                                     for _pi, tp in pm):
                           for pi, tp in pm:
@@ -2774,6 +2884,10 @@ def parse_notes_block(el, full_name, trunc=False, periods=None,
                                   sub_rows, stacked_unit, ctx) or \
                               _transposed_period_metric(
                                   sub_rows, stacked_unit, ctx)
+                          if isinstance(trans, str):
+                              seg_failures.append(trans)
+                              handled = True
+                              continue
                           if trans:
                               for pi, tp in trans:
                                   if tp.get("extra_period"):
