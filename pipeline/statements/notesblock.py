@@ -28,8 +28,12 @@
   ない、という列挙方式は言い換えで破れるため採らない。単一は
   現在肯定の正規形に厳密一致する場合だけ立て、ラベル単位は
   表単位と等価と厳密解釈できる場合だけ素通しし、それ以外の
-  単位様の宣言は unit_mismatch で止める。注記一般表の次元宣言
-  列（比率・人数・件数等）は異次元セルを全て厳格文法で止める。
+  単位様の宣言は unit_mismatch で止める。事業名接頭辞の所有格が
+  他者の組織である形と、前節の主題が他者・非現在である形では
+  言及の節の接頭辞によらず立てない。注記一般表の次元宣言列は
+  単位文法で共通に判定し（面積・距離・重量・容量・長さ・時間・
+  濃度・温度等の物理次元を含む）、異次元セルを全て厳格文法で
+  止める。分割で次元見出しが落ちる混在次元表も表ごと止める。
   注記一般表の列ラベルは、単位が円換算係数として保持される
   場合だけ落とし、外貨等の保持されない単位の見出しは残す
 - 単位宣言の継承は同じ節の中だけ（節をまたがない）
@@ -130,9 +134,10 @@ _SINGLE_CLAUSE_PREFIX_RE = re.compile(
     r"(?:(?:当期|当年度|当連結会計年度|当事業年度|当会計期間|"
     r"本年度|今年度|今期|現在)(?:は|も|においては|では)?)?"
     r"(?:当(?:社グループ|社|グループ|行|金庫|組合|法人|財団|機構)"
-    r"(?:は|が|も)|当(?:社グループ|社|グループ)の(?:報告|事業)?|"
+    r"(?:は|が|も|については|に関しては|におきましては)|"
+    r"当(?:社グループ|社|グループ)の(?:報告|事業)?|"
     r"当(?:期|年度|連結会計年度|事業年度|会計期間)"
-    r"(?:は|も|においては|では))|"
+    r"(?:は|も|においては|では|については|に関しては))|"
     # 対比・比較の後に自社／現在が来る形
     r"[^、。]{1,24}と異なり当(?:社グループ|社)(?:は|が)|"
     r"[^、。]{1,24}(?:と比較し|と比較して|と同様に|に引き続き)"
@@ -161,13 +166,34 @@ _SINGLE_PRIOR_NONCURRENT_RE = re.compile(
     r"今後の[^、。]{0,12}|次の[^、。]{0,12}|来る[^、。]{0,12}|"
     r"従来|以前|旧来|昔|かつて|(?:創業|設立)?当初|初期|将来|今後|数[年月期]後|"
     r"(?:数|\d+|[一二三四五六七八九十]+)[年月期](?:前|後))"
-    r"(?:は|においては|には|では|も|から|以降|より|に|末は|"
+    r"(?:の[^、。]{0,16})?"
+    r"(?:については|に関しては|につきましては|におきましては|"
+    r"は|においては|には|では|も|から|以降|より|に|末は|"
     r"末には|末時点では|時点では|の頃は|の体制では)?$")
-# 言及より前の節が他者の主題だけである形（親会社は、単一…等）。
-# 自社の主題を含む節は除く
+# 言及より前の節が他者の主題だけである形（親会社については、
+# 単一…等）。言及の節に自社／事業名の接頭辞があっても、前節の
+# 主題が他者・非現在なら現在の肯定ではないため、接頭辞の有無に
+# よらず止める。自社／現在／セグメント開示そのものの主題は除く
 _SINGLE_PRIOR_OTHER_RE = re.compile(
-    r"^[^、。]{1,24}(?:は|においては|では|において)$")
-_SINGLE_SELF_MARK_RE = re.compile(r"当社|当グループ|当期|当年度|現在|報告セグメント|事業セグメント")
+    r"^[^、。]{1,40}(?:については|に関しては|につきましては|"
+    r"におきましては|においては|では|において|は)$")
+_SINGLE_SELF_MARK_RE = re.compile(
+    r"当(?:社グループ|社|グループ|行|金庫|組合|法人|財団|機構)|"
+    r"当期|当年度|現在")
+_SINGLE_PRIOR_ALLOWED_RE = re.compile(
+    r"^(?:(?:報告|事業)?セグメント(?:情報|に関する情報|の開示|"
+    r"開示|情報の記載|の記載)?|セグメント情報(?:の記載)?)"
+    r"(?:については|に関しては|につきましては|は)$")
+# 事業名接頭辞の中の組織の所有格（他社の飲食事業の等）。所有者が
+# 自社の正規形そのものでない組織名詞＋「の」は、事業名の一部では
+# なく他者の主題である（これらの付帯事業の・物流機器の製造事業の
+# ような事業名内部の「の」とは所有者の形で区別する）
+_SINGLE_ORG_POSSESSIVE_RE = re.compile(
+    r"([^、。はがをにへとで]{1,16}?"
+    r"(?:会社|社|グループ|法人|組合|金庫|財団|機構|団体|企業|"
+    r"業界|取引先|競合|相手方|顧客))の")
+_SINGLE_SELF_POSSESSOR_RE = re.compile(
+    r"^当(?:社グループ|社|グループ|行|金庫|組合|法人|財団|機構)$")
 # 言及直後の現在形肯定述語。述語の直後は文末か、限定された
 # 後続節（_SINGLE_CONTINUATION_RE）でなければならない。
 # 「であることを前提」「であるか否か」「である旨」「であると
@@ -258,6 +284,31 @@ def _single_segment_mentioned(text):
                 continue
             current_clause = bool(re.search(
                 r"当期|当年度|現在|当社|当グループ", clause_prefix))
+            # 事業名接頭辞（○○事業の単一…）は、所有格が他者の
+            # 組織である形と、事業名内部に「の」を含みながら自社の
+            # 主題が文中に確立していない形では立てない。素の事業名
+            # （飲食事業の）と、自社主題の節に続く事業名内部の「の」
+            # （当社グループは、これらの付帯事業の単一…）は正規形
+            if clause_prefix.endswith("事業の"):
+                org = _SINGLE_ORG_POSSESSIVE_RE.search(clause_prefix)
+                head_possessor = re.match(
+                    r"^([^、。はがをにへとでの]{1,16})の",
+                    clause_prefix)
+                if head_possessor and re.search(
+                        r"(?:会社|社|グループ|法人|組合|金庫|財団|"
+                        r"機構|団体|企業|業界|取引先|競合|相手方|"
+                        r"顧客)$", head_possessor.group(1)) and not \
+                        _SINGLE_SELF_POSSESSOR_RE.match(
+                            head_possessor.group(1)):
+                    continue
+                if org and not _SINGLE_SELF_POSSESSOR_RE.match(
+                        org.group(1)):
+                    continue
+                inner = clause_prefix[:-len("事業の")]
+                if "の" in inner and not _SINGLE_SELF_MARK_RE.search(
+                        clause_prefix) and not any(
+                        _SINGLE_SELF_MARK_RE.search(c) for c in prior):
+                    continue
             blocked = False
             for c in prior:
                 if c in ("なお", "また", "加えて"):
@@ -273,9 +324,11 @@ def _single_segment_mentioned(text):
                         current_clause and
                         c.endswith(("が", "ものの", "けれども"))):
                     blocked = True
-                elif _SINGLE_PRIOR_OTHER_RE.match(c) and not \
-                        _SINGLE_SELF_MARK_RE.search(c) and \
-                        not clause_prefix:
+                elif _SINGLE_PRIOR_OTHER_RE.match(c) and (
+                        re.search(r"親会社|子会社|関連会社|他社|競合|"
+                                  r"取引先|業界|相手方|顧客", c)
+                        or not _SINGLE_SELF_MARK_RE.search(c)) and not \
+                        _SINGLE_PRIOR_ALLOWED_RE.match(c):
                     blocked = True
             if blocked:
                 continue
@@ -1036,9 +1089,16 @@ _UNIT_MULTIPLIER = (
     r"兆|億|万|千|百|十)?|"
     r"[一二三四五六七八九十百千]+(?:兆|億|万)?"
     r"(?:[一二三四五六七八九十百千]+)?|兆|億|万)")
+# 次元単位の文法はここを唯一の正本とし、ラベル単位・注記一般表の
+# 次元宣言列・セル次元の判定は全てこの文法を共通に使う。列挙外の
+# 物理次元（面積・距離・重量・容量・長さ・時間・濃度・温度等）が
+# 金額列として読まれる形を、列側の別列挙では塞げないためである
 _UNIT_DIMENSION = (r"(?:%|ポイント|[Pp][Tt]|件|株|名|人|社|個|口|倍|"
                    r"トン|台|店舗|世帯|戸|本|枚|頭|羽|匹|回|席|室|"
-                   r"棟|筆|kg|g|km|m2|㎡|リットル)")
+                   r"棟|筆|㎡|m2|m²|km2|km²|㎥|m3|m³|ha|坪|"
+                   r"km|cm|mm|m|kg|mg|g|t|リットル|ml|mL|L|l|"
+                   r"時間|日数|日|年|月|週|分|秒|℃|°C|ppm|ppb|"
+                   r"kWh|Wh|kW|W|Hz|kcal|cal)")
 # 外貨名の基部。地域・国名の接頭辞は基部の前に任意に付く
 _UNIT_FOREIGN_BASE = (
     r"(?:人民元|ドル|ユーロ|ポンド|ウォン|バーツ|ルピー|フラン|"
@@ -1171,9 +1231,42 @@ def _parse_unit_expr(expr):
         if currency in ("yen", "jpy"):
             return factor
         return f"unknown:{t}"
+    # 次元単位（㎡・km・kg・リットル・m・時間・日・ppm・℃等）は
+    # 金額総額と別次元として unknown で返す。数字＋年・月・日は
+    # 期間表示（2016年・3月等）であり次元宣言ではない
+    if _dimension_unit(t) is not None:
+        return f"unknown:{t}"
     if _UNIT_MARKER_RE.search(t):
         return f"unknown:{t}"
     return None
+
+
+def _dimension_unit(expr):
+    """単位表現が次元単位なら正規化した次元名を、でなければ None。
+
+    倍率（千株・千㎡等）と接尾（表示・単位等）は落として次元その
+    ものを返す。注記一般表の次元宣言列とセル次元の照合は、列側の
+    別列挙ではなくこの文法で判定する。
+    """
+    t = _norm_unit_text(expr).rstrip("。")
+    if re.fullmatch(r"\d+(?:年|月|日)", t):
+        return None
+    m = re.fullmatch(r"(?:" + _UNIT_MULTIPLIER + r")?("
+                     + _UNIT_DIMENSION + r")" + _UNIT_SUFFIX, t)
+    if not m:
+        return None
+    return "%" if m.group(1) in ("％", "%") else m.group(1)
+
+
+# 次元そのものを名乗る見出し名詞（面積・重量・時間等）。単位記号
+# の括弧書きが無くても、見出し末尾がこの名詞なら次元宣言列である
+_DIMENSION_NOUN_RE = re.compile(
+    r"(?:面積|距離|重量|容量|長さ|濃度|温度|時間|日数|年数|月数|"
+    r"体積|速度|"
+    r"圧力|電力量|電力|周波数|件数|人数|社数|個数|名数|株数|"
+    r"株式数|台数|店舗数|世帯数|戸数|頭数|回数|口数|席数|室数|"
+    r"棟数|筆数|本数|枚数|ポイント数|従業員数|オプション数|"
+    r"子会社数|単位数)$")
 
 
 _BRACKET_RE = re.compile(
@@ -1204,7 +1297,8 @@ _UNIT_TAIL_RE = re.compile(
     r"((?:(?:"
     + _UNIT_MULTIPLIER + r")?(?:"
     + _UNIT_CURRENCY + r"|"
-    + _UNIT_FOREIGN + r"|%)"
+    + _UNIT_FOREIGN + r"|%|㎡|㎥|km|kg|mg|cm|mm|ppm|ppb|℃|"
+    r"リットル|kWh)"
     r"|[kKMGT](?:円|[Jj][Pp][Yy])"
     r"|(?:in)?(?:thousands?|millions?|billions?|trillions?)?"
     r"(?:of)?(?:yen|jpy|dollars?|usd|euros?|eur)"
@@ -1355,11 +1449,10 @@ def _segment_unit(label_texts, header, rows, inherited, context=None):
                     r"百分比|百分率|構成比|割合|比率|率|比", label or ""):
                 continue
             if isinstance(u, str) and u.startswith("unknown:") and \
-                    re.search(r"台数|人数|件数|社数|個数|名数|株数|"
-                              r"株式数|店舗数|重量|容量|面積|距離|"
-                              r"ポイント数|世帯数|戸数|頭数|回数|"
-                              r"口数|席数|室数|棟数|筆数|本数|枚数",
-                              label or ""):
+                    _dimension_unit(u[len("unknown:"):]) and \
+                    _DIMENSION_NOUN_RE.search(re.sub(
+                        r"[（(][^）)]*[）)]\s*$", "",
+                        _norm_unit_text(label or ""))):
                 continue
             if isinstance(u, str) and u.startswith("unknown:") and \
                     _norm_unit_text(label).strip(
@@ -1557,6 +1650,20 @@ def _parse_grid_rows(rows, inherited_unit):
         label_units = _label_units([
             c for c in header_cells
             if not (unit_declaration_any(c) and "単位" in c)])
+        # 次元宣言は単位文法（_dimension_unit）で共通に判定する。
+        # 面積（㎡）・距離（km）・重量（kg）・容量（リットル）・
+        # 長さ（m）・時間（時間）・日数（日）・濃度（ppm）・
+        # 温度（℃）等の列挙外次元も、件数（件）等と同じく金額列
+        # ではなく次元列として扱い、表の百万円単位で読まない
+        dim_units = {_dimension_unit(u[len("unknown:"):])
+                     for u in label_units
+                     if isinstance(u, str)
+                     and u.startswith("unknown:")} - {None}
+        dimension_noun = bool(_DIMENSION_NOUN_RE.search(re.sub(
+            r"(?:㎡|m2|㎥|m3|km|kg|mg|cm|mm|ppm|ppb|℃|°C|"
+            r"リットル|kWh)$", "", re.sub(
+                r"[（(][^）)]*[）)]\s*$", "",
+                _norm_unit_text(leaf)))))
         yen_head = bool(any(isinstance(u, int) for u in label_units)
                         or any(c in tb.UNITS for c in header_cells)) \
             and not ratio_leaf
@@ -1574,7 +1681,8 @@ def _parse_grid_rows(rows, inherited_unit):
             r"台数|世帯数|戸数|頭数|回数|口数|席数|室数|棟数|単位数|"
             r"筆数|本数|枚数|"
             r"発行済.*数|未行使.*数|権利数|ポイント数|子会社の数|"
-            r"の数$|株$|耐用年数|償却年数|残存年数", leaf))
+            r"の数$|株$|耐用年数|償却年数|残存年数", leaf)) \
+            or dimension_noun
         compound_count = bool(re.search(
             r"(?:株主数|株式数|件数|人数|社数|個数|名数|台数|"
             r"店舗数|世帯数|戸数).*(?:割合|比率|構成比)", leaf))
@@ -1589,13 +1697,8 @@ def _parse_grid_rows(rows, inherited_unit):
                     r"ドル|ユーロ|ポンド|ウォン|バーツ|ルピー|"
                     r"フラン|usd|eur", u)
                 for u in label_units)
-        non_yen = foreign_col or bool(re.search(
-            r"千株|株数|（株）|\(株\)|社数|（人）|\(人\)|千通貨単位|"
-            r"通貨単位|（個）|\(個\)|（名）|\(名\)|（件）|\(件\)|"
-            r"（社）|\(社\)|（年）|\(年\)|（倍）|\(倍\)|"
-            r"（トン）|（台）|（店舗）|（世帯）|（戸）|（頭）|（回）|"
-            r"（口）|（席）|（室）|（棟）|（筆）|（本）|（枚）|"
-            r"（ポイント）|株$",
+        non_yen = foreign_col or bool(dim_units) or bool(re.search(
+            r"千株|株数|社数|千通貨単位|通貨単位|株$",
             header_text)) or count_col
         note_col = leaf in ("注記", "注記番号", "注") or \
             "注記番号" in header_text or bool(re.search(
@@ -1644,20 +1747,12 @@ def _parse_grid_rows(rows, inherited_unit):
         # 再分類しない。割合・件数・外貨の宣言がある列だけ、
         # 金額単位つきセルが混ざってもその次元の列として扱い、
         # 混入を厳格文法で止める
-        explicit_dim = ratio_col or foreign_col or bool(re.search(
-            r"件数|人数|社数|個数|名数|店舗数|従業員数|株数|株式数|"
-            r"台数|世帯数|戸数|頭数|回数|口数|席数|室数|棟数|"
-            r"筆数|本数|枚数|重量|容量|単位数|"
-            r"千株|オプション数|子会社数|発行済.*数|未行使.*数|"
-            r"権利数|ポイント数|子会社の数|の数$|株$|"
-            r"[（(](?:株|人|個|名|件|社|倍|トン|年|台|店舗|世帯|戸|"
-            r"頭|回|口|席|室|棟|筆|本|枚|ポイント)[）)]",
-            header_text))
+        explicit_dim = ratio_col or foreign_col or bool(dim_units) \
+            or dimension_noun or bool(re.search(
+                r"千株|オプション数|子会社数|発行済.*数|未行使.*数|"
+                r"権利数|子会社の数|の数$|株$",
+                header_text))
         decimal_guard.append(strong_amount)
-        dim_m = re.search(
-            r"[（(](％|%|ポイント|件|株|名|人|社|個|口|倍|トン|台|"
-            r"店舗|世帯|戸|頭|回|席|室|棟|筆|本|枚|年)[）)]",
-            header_text)
         if compound_count:
             col_dim.append(
                 "名" if "株主数" in leaf else
@@ -1670,9 +1765,8 @@ def _parse_grid_rows(rows, inherited_unit):
                 "台" if "台数" in leaf else
                 "店舗" if "店舗数" in leaf else
                 "世帯" if "世帯数" in leaf else "戸")
-        elif dim_m:
-            col_dim.append("%" if dim_m.group(1) in ("％", "%")
-                           else dim_m.group(1))
+        elif len(dim_units) == 1:
+            col_dim.append(next(iter(dim_units)))
         elif ratio_col:
             col_dim.append("%")
         else:
@@ -1835,15 +1929,12 @@ def _parse_grid_rows(rows, inherited_unit):
                 if col_dim[j]:
                     cell_dim_m = re.fullmatch(
                         r"[（(]?[△▲-]?[\d,]+(?:\.\d+)?\s*"
-                        r"(％|%|ポイント|千株|件|株|名|人|社|個|口|倍|"
-                        r"トン|台|店舗|世帯|戸|頭|回|席|室|棟|筆|本|"
-                        r"枚|年|百万円|千円|億円|十億円|円)[）)]?",
-                        str(r[j] or ""))
+                        r"((?:千|百|万)?" + _UNIT_DIMENSION
+                        + r"|百万円|千円|億円|十億円|円)[）)]?",
+                        _norm_unit_text(str(r[j] or "")))
                     if cell_dim_m:
-                        cell_dim = "%" if cell_dim_m.group(1) in (
-                            "％", "%") else cell_dim_m.group(1)
-                        if cell_dim == "千株":
-                            cell_dim = "株"
+                        cell_dim = _dimension_unit(
+                            cell_dim_m.group(1)) or cell_dim_m.group(1)
                         if cell_dim != col_dim[j]:
                             return None, "strict_grammar", None
                 # 次元宣言のある列（割合・件数・金額・円小数等）では
@@ -3274,6 +3365,45 @@ def _split_stacked(rows):
     return [p for p in parts if len(p) > 1] or [rows]
 
 
+def _header_dimensions(rows):
+    """見出しが列ごとに宣言する次元の集合（円係数・次元名・外貨）。"""
+    header, _data = _split_header(rows)
+    dims = set()
+    if not rows:
+        return dims
+    for j in range(1, len(rows[0])):
+        cells = [r[j] for r in header if j < len(r)
+                 and not (unit_declaration_any(r[j])
+                          and "単位" in r[j])]
+        for u in _label_units(cells):
+            if isinstance(u, int):
+                dims.add(("yen", u))
+            elif isinstance(u, str) and u.startswith("unknown:"):
+                dim = _dimension_unit(u[len("unknown:"):])
+                dims.add(("dim", dim) if dim else ("other", u))
+            elif isinstance(u, str):
+                dims.add(("other", u))
+    return dims
+
+
+def _split_drops_dimensions(rows, parts):
+    """分割で次元見出しが落ちる混在次元表か。
+
+    株式数（株）／権利行使価格（円）／本源的価値総額（百万円）の
+    ように列ごとに次元が違う表を積み重ね分割すると、後続部分は
+    次元見出しを失い、株数や円価格が表単位の百万円金額として
+    読まれる。後続部分の見出しが元の次元宣言を全て再宣言して
+    いない場合は、部分を出さず表ごと止める（fail-closed）。
+    """
+    if len(parts) < 2:
+        return False
+    dims = _header_dimensions(rows)
+    if len(dims) < 2:
+        return False
+    return any(not dims <= _header_dimensions(part)
+               for part in parts[1:])
+
+
 def _transposed_period_metric(rows, inherited_unit, context):
     """期間×指標の列を持つ転置型（行＝セグメント）を変換する。
 
@@ -3715,6 +3845,13 @@ def parse_notes_block(el, full_name, trunc=False, periods=None,
                     for part in stacked_parts):
                 # 同じ見出しの繰り返しは1表の続きであり割らない
                 stacked_parts = [rows]
+            if _split_drops_dimensions(rows, stacked_parts):
+                # 分割で次元見出しが落ちる混在次元表は、後続部分を
+                # 表単位の金額として誤読しないよう表ごと止める
+                problems.append(
+                    f"NOTES_TEXTBLOCK_TABLE_FAILED:{si}/"
+                    f"{table_idx}.0:strict_grammar")
+                continue
             for sub_i, sub_rows in enumerate(stacked_parts):
                 table, failure, _u = _parse_grid_rows(
                     sub_rows, whole_unit or

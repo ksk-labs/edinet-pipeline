@@ -1017,6 +1017,100 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                 p.endswith(":strict_grammar")
                 for p in result["problems"]), result["problems"])
 
+    def test_single_other_subject_prefix_and_prior_topic(self):
+        # 他者主語が事業名接頭辞に隠れる形と、前節が他者・非現在
+        # 主題の形は、言及の節の接頭辞によらず単一と立てない
+        for phrase in (
+                "他社の飲食事業の単一セグメントであります。",
+                "親会社の飲食事業の単一セグメントであります。",
+                "子会社の事業の単一セグメントであります。",
+                "取引先の飲食事業の単一セグメントであります。",
+                "親会社については、単一の報告セグメントであります。",
+                "親会社については、飲食事業の単一セグメントで"
+                "あります。",
+                "親会社については、当社は単一の報告セグメントで"
+                "あります。",
+                "前期については、飲食事業の単一セグメントであります。",
+                "来期については、当社は単一の報告セグメントで"
+                "あります。"):
+            body = "<p>1．セグメント情報</p><p>" + phrase + "</p>"
+            self.assertFalse(_parse(body)["single_segment"], phrase)
+        for phrase in (
+                "飲食事業の単一セグメントとなっております。",
+                "当社の飲食事業の単一セグメントであります。",
+                "当社については、単一の報告セグメントであります。",
+                "当社グループは、これらの付帯事業の単一セグメント"
+                "であるため、記載を省略しております。"):
+            body = "<p>1．セグメント情報</p><p>" + phrase + "</p>"
+            self.assertTrue(_parse(body)["single_segment"], phrase)
+
+    def test_notes_physical_dimension_columns(self):
+        # 列挙外の物理次元宣言列は単位文法で次元列として扱い、
+        # 表の百万円単位で金額として読まない。異次元セルは止める
+        for head in ("面積（㎡）", "距離（km）", "重量（kg）",
+                     "重量（g）", "容量（リットル）", "長さ（m）",
+                     "時間（時間）", "日数（日）", "濃度（ppm）",
+                     "温度（℃）"):
+            body = ("<p>1．注記</p><p>（単位：百万円）</p>"
+                    + _table([["", head], ["甲", "100"],
+                              ["乙", "50"], ["丙", "30"],
+                              ["合計", "180"]])
+                    + "<p>2．セグメント情報</p>"
+                    "<p>当社は単一セグメントであります。</p>")
+            result = _parse(body)
+            tables = self._tables(result)
+            self.assertEqual(len(tables), 1, (head, result["problems"]))
+            self.assertIn(tables[0]["columns"][1]["kind"],
+                          ("count", "decimal"), head)
+            self.assertIsNone(tables[0]["columns"][1]["unit_yen"],
+                              head)
+            self.assertEqual(tables[0]["rows"][0]["cells"][1], 100,
+                             head)
+        for head, cell in (("面積（㎡）", "12.5％"),
+                           ("重量（kg）", "100円"),
+                           ("温度（℃）", "5件")):
+            body = ("<p>1．注記</p><p>（単位：百万円）</p>"
+                    + _table([["", head], ["甲", "100"],
+                              ["乙", "50"], ["丙", cell],
+                              ["合計", "150"]])
+                    + "<p>2．セグメント情報</p>"
+                    "<p>当社は単一セグメントであります。</p>")
+            result = _parse(body)
+            self.assertEqual(self._tables(result), [], head)
+            self.assertTrue(any(
+                p.endswith(":strict_grammar")
+                for p in result["problems"]), result["problems"])
+
+    def test_notes_mixed_dimension_split_table_withheld(self):
+        # 分割で次元見出しが落ちる混在次元表（株式数（株）／権利
+        # 行使価格（円）／本源的価値総額（百万円））は、株数や
+        # 円価格を百万円金額として読まず表ごと止める
+        body = ("<p>1．株式に基づく報酬</p><p>（単位：百万円）</p>"
+                + _table([
+                    ["", "株式数", "加重平均", "加重平均",
+                     "本源的価値総額"],
+                    ["", "(株）", "権利行使価格", "残存年数",
+                     "（百万円）"],
+                    ["", "", "（円）", "（年）", ""],
+                    ["期首現在未行使残高", "―", "―", "", ""],
+                    ["付与", "208,800", "1", "", ""],
+                    ["権利行使", "―", "―", "", ""],
+                    ["資格喪失・期限切れ", "―", "―", "", ""],
+                    ["期末現在未行使残高", "208,800", "1", "29.05",
+                     "329"],
+                    ["付与", "172,900", "1", "", ""],
+                    ["権利行使", "△2,400", "1", "", ""],
+                    ["資格喪失・期限切れ", "―", "―", "", ""],
+                    ["期末現在未行使残高", "379,300", "1", "28.08",
+                     "392"]])
+                + "<p>2．セグメント情報</p>"
+                "<p>当社は単一セグメントであります。</p>")
+        result = _parse(body)
+        self.assertEqual(self._tables(result), [], result["problems"])
+        self.assertTrue(any(
+            p.endswith(":strict_grammar")
+            for p in result["problems"]), result["problems"])
+
 
 class NotesBlockRemainderTest(unittest.TestCase):
     """残件の型（見出し様式・転置・入れ子・注記表の形）の故障ケース。"""
