@@ -606,7 +606,8 @@ def _dates_in(text):
 def load_statement_blocks(zip_path):
     """zip 内の PublicDoc iXBRL から連結テキストブロック要素を集める。
 
-    戻り値: {kind: (full_element_name, element)}（kind は BS/PL/CF/SE）
+    戻り値: {kind: (full_element_name, element)}（kind は BS/PL/CF/SE、
+    連結注記全体の要素は NOTES）
     """
     z = zipfile.ZipFile(zip_path)
     blocks = {}
@@ -620,6 +621,13 @@ def load_statement_blocks(zip_path):
         for el in tree.iter():
             full = el.get("name") or ""
             local = full.split(":")[-1]
+            if local in ("NotesToConsolidatedFinancialStatements"
+                         "USGAAPTextBlock",
+                         "NotesToConsolidatedFinancialStatements"
+                         "IFRSTextBlock"):
+                # 連結注記全体のブロック（notesblock.py が解析する）
+                blocks.setdefault("NOTES", (full, el))
+                continue
             if not local.startswith("Consolidated") \
                     or not local.endswith("TextBlock"):
                 continue
@@ -2157,8 +2165,25 @@ def _se_column_roles(parsed, trunc=False):
     # 「合計」で終わらないグループ小計列（その他の包括利益累計額等）:
     # 列名が他の leaf 列のグループ見出しと一致し、全行で構成列の和と
     # 一致する場合だけグループ小計として扱う
+    grouped_members = set()
+    for g in group_totals:
+        members = comps[g].get("members")
+        if not members:
+            # members が未確定でも、同じグループ見出しを持つ leaf 列は
+            # そのグループ小計の構成列として扱う
+            members = [j for j in leaves if j != g
+                       and comps[g].get("group_key")
+                       and comps[j].get("group_key")
+                       == comps[g]["group_key"]]
+        grouped_members |= set(members)
     for j in list(leaves):
-        if j == equity_candidate:
+        if j == equity_candidate or (
+                j in grouped_members
+                and not comps[j]["key"].endswith(
+                    ("合計", "小計", "累計額", "計"))):
+            # 既存グループ小計の構成列は、それ自体が小計列ではない。
+            # ただし小計らしい名前の列（累計額等）は正当な入れ子
+            # 小計の可能性があるため、推定対象から外さない
             continue
         base = comps[j]["key"][:-1] if comps[j]["key"].endswith("計") \
             else comps[j]["key"]

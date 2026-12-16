@@ -45,7 +45,9 @@ try:
 except ImportError:  # スクリプトとして直接実行された場合
     from common import main_instance_path, safe_extract_zip, silver_element
 
-EXTRACTOR_VERSION = 2
+# 版3: セグメント／注記ロールの期間様式判定を変更したため、
+# 旧キャッシュ（版2以下）を再利用しない
+EXTRACTOR_VERSION = 3
 TARGET_PATTERNS = [
     ("BS", ("BalanceSheet", "FinancialPosition", "貸借対照表", "財政状態計算書")),
     ("PL", ("StatementOfIncome", "ProfitOrLoss", "損益計算書")),
@@ -59,11 +61,22 @@ KIND_OF = {"BalanceSheet": "BS", "StatementOfIncome": "PL",
            "StatementOfCashFlows": "CF", "StatementOfChangesInEquity": "SE",
            "StatementOfComprehensiveIncome": "CI"}
 JPIGP_NOTE_ROLE_RE = re.compile(
-    r"/role/jpigp/rol_Notes(.+?)(Consolidated)?FinancialStatementsIFRS$")
+    r"/role/jpigp/rol_Notes(.+?)"
+    r"(?:CondensedQuarterly|CondensedSemiAnnual)?"
+    r"(Consolidated)?FinancialStatementsIFRS$")
+# jpcrp 本体表対応注記の期間様式つきロール（四半期・半期）。生成対象の
+# 年次形ではないため抽出はせず、notes_roles_all に入れて生成器が
+# NOTES_ROLE_UNSUPPORTED として表面化させる（無音欠け防止）。
+JPCRP_NOTE_PERIOD_ROLE_RE = re.compile(
+    r"/role/jpcrp/rol_Notes(?:Quarterly|SemiAnnual|Type1SemiAnnual)"
+    r"(?:Consolidated)?(?:BalanceSheet|StatementOfIncome|"
+    r"StatementOfCashFlows|StatementOfChangesInEquity|"
+    r"StatementOfComprehensiveIncome)$")
 SEG_ROLE_RE = re.compile(
     r"/role/(?:jpcrp/rol_NotesSegmentInformationEtc"
     r"|jpigp/rol_NotesSegmentInformation)"
-    r"(?:Type1SemiAnnual)?(Consolidated)?FinancialStatements"
+    r"(?:Type1SemiAnnual|SemiAnnual|Quarterly|CondensedQuarterly|"
+    r"CondensedSemiAnnual)?(Consolidated)?FinancialStatements"
     r"(?:IFRS)?-(\d+)$")
 
 
@@ -144,7 +157,8 @@ def main():
         result["linkroles"] = [
             {"uri": u, "definition": d} for u, d in sorted(roles.items())]
         result["notes_roles_all"] = [
-            u for u in sorted(roles) if "/role/jpigp/rol_Notes" in u]
+            u for u in sorted(roles) if "/role/jpigp/rol_Notes" in u
+            or JPCRP_NOTE_PERIOD_ROLE_RE.search(u)]
         result["segment_roles_all"] = sorted(
             uri for uri in roles if "SegmentInformation" in uri)
 

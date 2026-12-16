@@ -109,6 +109,15 @@ pipeline.statements.campaign が担い、本モジュールは書類 zip と Sil
   の理由コードで partial として記録し、不合格の数値は出さない。
   テキストブロック要素自体が特定できない場合は従来どおり
   textblock_parse_pending:<種別>/consolidated で記録する。
+- 米国基準・旧様式 IFRS の連結注記全体が1要素
+  (NotesToConsolidatedFinancialStatements{USGAAP|IFRS}TextBlock) に
+  入る書類は、notesblock.py で番号付き節へ切り、注記一般表を
+  notes へ、セグメント表を segments へ構造化する。検算（厳格文法・
+  恒等式・同名行アンカー・単位特定）を通らない表は数値を出さず
+  SEGMENT_TEXTBLOCK_* / NOTES_TEXTBLOCK_* の理由コードで記録する。
+  単一セグメント言及は single_segment へ、地域別・製品別表は注記
+  一般表へ回す。タグ付けセグメント表・連結注記が既にある場合は
+  重複させない。
 - 書類単位の例外は隔離し、その書類を status=failed + 理由コードで
   台帳に残して残りの書類の生成を続ける。
 - ファンド書類（府令030）: 諸表ロール・要素は企業分と同じ jppfs
@@ -160,15 +169,17 @@ import zipfile
 from datetime import date, datetime, timedelta, timezone
 
 try:
+    from . import notesblock as notesblock_parse
     from . import textblock as textblock_parse
     from .extractors.common import silver_element as _silver_element
     from .extractors.common import silver_member
 except ImportError:  # スクリプトとして直接実行された場合
+    import notesblock as notesblock_parse
     import textblock as textblock_parse
     from extractors.common import silver_element as _silver_element
     from extractors.common import silver_member
 
-GENERATOR_VERSION = "statements-generator-11"
+GENERATOR_VERSION = "statements-generator-25"
 HF_DATASET = "Yoshi-Dai/financial-lakehouse-v2"
 _PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 EXTRACTOR_DIR = os.path.join(_PACKAGE_DIR, "extractors")
@@ -422,7 +433,7 @@ def extract_tree(doc_id, instance=None):
         # 取得の一時失敗で空ツリーが固定されると、諸表のある書類が
         # NO_STATEMENTS の partial として残る（2021-04 の94件）。
         if not cached.get("error") \
-                and cached.get("extractor_version", 0) >= 2 and (
+                and cached.get("extractor_version", 0) >= 3 and (
                 cached.get("instance") == instance["filename"]
                 if instance is not None
                 else _tree_cache_ok(out, doc_id)):
@@ -1507,6 +1518,19 @@ def build(doc_id, catalog, silver_rows):
                     "scaffold": is_scaffold(r["local"]), "values": values,
                 })
             sec["rows"] = rows
+        # 値が1件も結合できなかった注記は、空の注記として出さず
+        # 理由コードで残す（四半期・半期様式ロールが年次書類に
+        # 混ざる形を含む。無音欠け防止）
+        if not any(v is not None for sec in sections
+                   for r in sec["rows"] for v in r["values"]):
+            if any(form in uri for form in (
+                    "Quarterly", "SemiAnnual")):
+                code = f"NOTES_ROLE_UNSUPPORTED:{uri.rsplit('/', 1)[-1]}"
+            else:
+                code = f"NOTES_EMPTY:{uri.rsplit('/', 1)[-1]}"
+            if code not in problems:
+                problems.append(code)
+            continue
         notes.append({"kind": kind, "topic": tdata.get("topic"),
                       "basis": basis, "role": uri,
                       "definition": tdata.get("definition"),
@@ -1643,6 +1667,13 @@ def build(doc_id, catalog, silver_rows):
             })
         # filled 0 の表は源泉に数値が無い表（のれん残高ゼロ等）であり
         # 生成の欠けではない。表は残し、filled は台帳に記録する。
+        # ただし四半期・半期様式ロールで値が空の表は、年次書類に
+        # 混ざった期間様式として理由コードで残す
+        if filled == 0 and any(form in uri for form in (
+                "Quarterly", "SemiAnnual")):
+            code = f"SEGMENT_ROLE_UNSUPPORTED:{uri.rsplit('/', 1)[-1]}"
+            if code not in problems:
+                problems.append(code)
         segment_tables.append({
             "kind": "SEGMENT", "basis": basis, "role": uri, "section": section,
             "definition": tdata.get("definition"),
@@ -2220,6 +2251,98 @@ def build(doc_id, catalog, silver_rows):
                         problems.append(
                             f"TEXTBLOCK_VERIFY_FAILED:{kind}/consolidated:"
                             f"{rep.get('failure')}")
+    # 連結注記テキストブロック（米国基準・旧様式 IFRS）の解析。
+    # 本体諸表の成否によらず、注記ブロック要素があれば実行する
+    # （partial 書類でもセグメント・注記を取る）。タグ付けの
+    # セグメント表・連結注記が既にある場合は重複させない。
+    notesblock_report = None
+    if any(tb in notesblock_parse.NOTES_BLOCK_LOCALS
+           for tb in tree.get("textblocks", [])):
+        nb_zip = os.path.join(BASE, "zips", f"{doc_id}.zip")
+        if not os.path.exists(nb_zip):
+            # 注記ブロック要素があるのに zip が無い場合は無音にせず
+            # 理由コードで残す
+            problems.append("NOTES_TEXTBLOCK_ZIP_MISSING")
+        else:
+            cons = [st for st in statements
+                    if st["basis"] == "consolidated"
+                    and st["kind"] in ("BS", "PL", "CI")]
+            nb_periods = []
+            for kind in ("PL", "CI", "BS"):
+                st = next((x for x in cons if x["kind"] == kind), None)
+                if st and st["periods"]:
+                    nb_periods = st["periods"]
+                    break
+            anchors = []
+            for st in cons:
+                for r in st["rows"]:
+                    if r.get("abstract") or not r.get("label_ja"):
+                        continue
+                    for pi, v in enumerate(r["values"][:2]):
+                        if isinstance(v, (int, float)):
+                            anchors.append({
+                                "label_ja": r["label_ja"],
+                                "period_idx": pi, "value": v,
+                                "source": st.get("source")})
+            nb = notesblock_parse.parse_notes_zip(
+                nb_zip,
+                trunc=textblock_parse._truncation_stated(nb_zip),
+                periods=nb_periods, anchors=anchors)
+            if nb is None:
+                problems.append("NOTES_TEXTBLOCK_NOT_FOUND")
+            else:
+                notesblock_report = dict(nb["verification"])
+                # 抑制は、値のあるタグ付け連結注記・セグメント表が
+                # ある場合だけ行う（個別のみ・値が空の表では
+                # 注記ブロック側を捨てない）。抑制した場合は理由
+                # コードで残し、抑制した側の失敗理由は持ち込まない
+                tagged_notes_filled = any(
+                    v is not None for n in notes
+                    if n["basis"] == "consolidated"
+                    for sec in n["sections"] for r in sec["rows"]
+                    for v in r["values"])
+                tagged_seg_filled = any(
+                    v is not None for tbl in segment_tables
+                    if tbl["basis"] == "consolidated"
+                    for r in tbl["rows"] for per in r["values"]
+                    for v in per)
+                nb_notes_tables = sum(
+                    len(sec["tables"]) for n in nb["notes"]
+                    for sec in n["sections"])
+                suppress_notes = tagged_notes_filled and nb_notes_tables
+                suppress_segments = tagged_seg_filled and (
+                    nb["segments"] or nb["single_segment"])
+                for code in nb["problems"]:
+                    if suppress_notes and code.startswith(
+                            ("NOTES_TEXTBLOCK_TABLE_FAILED",
+                             "NOTES_TEXTBLOCK_NOT_FOUND")):
+                        continue
+                    if suppress_segments and code.startswith(
+                            "SEGMENT_TEXTBLOCK"):
+                        continue
+                    if code not in problems:
+                        problems.append(code)
+                if suppress_notes:
+                    problems.append(
+                        "NOTES_TEXTBLOCK_SUPPRESSED:tagged_notes_exist")
+                    notesblock_report["suppressed_notes_tables"] = \
+                        nb_notes_tables
+                else:
+                    notes.extend(nb["notes"])
+                    if nb["notes_filled"]:
+                        notes_filled["textblock/consolidated"] = \
+                            nb["notes_filled"]
+                if suppress_segments:
+                    problems.append(
+                        "SEGMENT_TEXTBLOCK_SUPPRESSED:"
+                        "tagged_segments_exist")
+                    notesblock_report["suppressed_segment_tables"] = \
+                        len(nb["segments"])
+                else:
+                    segment_tables.extend(nb["segments"])
+                    segment_filled.update(nb["segment_filled"])
+                    if nb["single_segment"]:
+                        single_segment = True
     # 諸表ロールも諸表事実も無い書類（表紙・役員等の訂正のみの
     # 訂正書類等）は、源泉に諸表が無い形として partial と区別する。
     # 諸表事実があるのにロールが取れていない形は欠けとして残す。
@@ -2304,6 +2427,8 @@ def build(doc_id, catalog, silver_rows):
         doc["silver_conflict_norm_used_keys"] = len(used_norm_conflicts)
     if tb_report:
         doc["textblock_verification"] = tb_report
+    if notesblock_report:
+        doc["notesblock_verification"] = notesblock_report
     if no_statements_in_source:
         doc["no_statements_in_source"] = True
     return doc, stats, status, problems
