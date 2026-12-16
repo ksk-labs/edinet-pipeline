@@ -15,10 +15,13 @@
   許容幅を超えればその表の数値は出さない。fail-closed）
 - 結合（前・当期、列分割、行結合）は単位・列役割・行種別が一致
   する場合だけ行う。不一致は数値を出さず unit_mismatch で残す。
-  セグメント表の列・行・指標見出し段落のラベル単位が混在するか
-  表単位と違う場合も全表形式で unit_mismatch とし、注記一般表の
-  金額・残高見出しの列は割合・件数・小数が過半でも再分類せず、
-  割合・件数・円換算できない小数が混ざる表は厳格文法不合格とする
+  セグメント表の列・行・指標見出し段落（文形の指標見出しを
+  含む）のラベル単位が混在するか表単位と違う場合も全表形式で
+  unit_mismatch とし、注記一般表の金額列（単位つき金額見出し・
+  円単位宣言のある見出し・円単位宣言のある表で金額セルを持つ
+  金額名詞語尾の見出し列）は割合・件数が過半でも再分類せず、
+  割合・件数・円換算できない小数が混ざる表は厳格文法不合格と
+  する
 - 単位宣言の継承は同じ節の中だけ（節をまたがない）
 - 単位が特定できない金額表は不合格（円換算を推測しない）
 
@@ -776,24 +779,50 @@ def _table_unit_any(header, rows, inherited):
     return inherited if isinstance(inherited, tuple) else None
 
 
-# 列・行ラベルに明示された円単位（事業A（円）・売上高（千円）・
-# 金額：百万円・事業A 百万円等。「円単位」「千円単位」のように
-# 単位名へ「単位」が付く形と、隅付き括弧で囲む形も同じ）。
-# セグメント表は単一単位で読むため、ラベル単位が混在するか
-# 表単位と違う場合は unit_mismatch で止める（円の列を百万円
+# 列・行ラベルに明示された円単位。単位名（百万円等の日本語名、
+# JPY 等の通貨コード、円記号）が単位宣言の位置にある形を一般形で
+# 見る: 括弧類で囲む形（事業A（円）・事業A「円」・事業A（円建て）
+# ・事業A（円で表示）・事業A（JPY）等）、コロンの後の形
+# （事業A:円・金額：百万円）、区切り文字の後の末尾形
+# （事業A／円・事業A 百万円）、「円建て」「円で表示」で終わる形。
+# 単位名の後に「単位」「建て」「で表示」等の宣言語が付く形も同じ。
+# 「円安」「円形」のように単位名が語の一部である形は宣言ではない
+# ため、単位名の直後は宣言語・括弧・区切り・文末でなければなら
+# ない。セグメント表は単一単位で読むため、ラベル単位が混在する
+# か表単位と違う場合は unit_mismatch で止める（円の列を百万円
 # 換算する等の取り違えを防ぐ）
+_YEN_UNIT_TOKEN = r"(?:百万円|千円|億円|十億円|円|(?:千|百万|億)?JPY|¥|￥)"
+_YEN_UNIT_SUFFIX = r"(?:単位|建て|建|で表示|で表記|表示|表記)*"
 _LABEL_YEN_UNIT_RE = re.compile(
-    r"[（(［\[\u3010](?:単位\s*[:：]?\s*)?"
-    r"(百万円|千円|億円|十億円|円)(?:単位)?[）)］\]\u3011]"
-    r"|(?:金額|単位)\s*[:：]\s*(百万円|千円|億円|十億円|円)(?:単位)?"
-    r"|(?:\s|[／/])(百万円|千円|億円|十億円|円)(?:単位)?$")
+    r"[（(［\[「『〈《〔｛{\u3010]\s*(?:(?:表示)?単位\s*(?:[:：]|は)?\s*)?("
+    + _YEN_UNIT_TOKEN + r")" + _YEN_UNIT_SUFFIX
+    + r"\s*[）)］\]」』〉》〕｝}\u3011]"
+    r"|(?:金額|単位)\s*(?:[:：=＝]|は)\s*(" + _YEN_UNIT_TOKEN + r")"
+    + _YEN_UNIT_SUFFIX
+    + r"|[:：=＝]\s*(" + _YEN_UNIT_TOKEN + r")" + _YEN_UNIT_SUFFIX
+    + r"(?=$|[\s、,，;；:：）)］\]」』〉》〕｝}\u3011。])"
+    r"|(?:\s|[／/・\-－—])(" + _YEN_UNIT_TOKEN + r")"
+    + _YEN_UNIT_SUFFIX + r"\s*$"
+    r"|(" + _YEN_UNIT_TOKEN + r")(?:建て|で表示|で表記)"
+    r"(?:しております|しています|です|であります|である)?\s*(?:。|$)")
+
+
+def _yen_unit_value(token):
+    if token in tb.UNITS:
+        return tb.UNITS[token]
+    if token in ("¥", "￥"):
+        return 1
+    # JPY は円の通貨コード。千・百万・億の倍率接頭辞も同じ倍率
+    return {"JPY": 1, "千JPY": 1_000, "百万JPY": 1_000_000,
+            "億JPY": 100_000_000}[token]
 
 
 def _label_yen_units(texts):
     units = set()
     for t in texts:
         for m in _LABEL_YEN_UNIT_RE.finditer(t or ""):
-            units.add(tb.UNITS[next(g for g in m.groups() if g)])
+            units.add(_yen_unit_value(
+                next(g for g in m.groups() if g)))
     return units
 
 
@@ -804,9 +833,13 @@ def _segment_unit(label_texts, header, rows, inherited, context=None):
     ラベル単位が単一ならそれを表単位にする。転置型の各変換関数は
     形が確定した後の不一致を文字列 "unit_mismatch" で返す。
     指標見出し段落（context。売上高（円）等）の単位もラベル単位
-    として検査する（短い見出しらしい段落だけ）。
+    として検査する。短い見出しらしい段落だけでなく、文形の指標
+    見出し（「売上高は次のとおりであります（円）。」等）でも、
+    単位宣言の位置にある円単位は検査対象にする。文中の単位言及
+    と表単位が食い違う場合は、どちらで読むか推測せず止める。
     """
-    if context and len(context) <= 40 and "。" not in context:
+    if context and ((len(context) <= 40 and "。" not in context)
+                    or _label_yen_units([context])):
         label_texts = [context, *label_texts]
     units = _label_yen_units(label_texts)
     # 表単位は単位宣言・継承単位で決める。見出しへ融合した群ラベル
@@ -963,6 +996,8 @@ def _parse_grid_rows(rows, inherited_unit):
         unit = yen_row_units[0]
     # 列の種類: データ行の非空セルの過半が数値なら数値列
     col_kind = []
+    amount_guard = []   # 割合・件数過半でも再分類しない金額列か
+    decimal_guard = []  # 小数列へも再分類しない金額・残高見出し列か
     for j in range(width):
         kinds = []
         for r in data:
@@ -977,18 +1012,35 @@ def _parse_grid_rows(rows, inherited_unit):
         numeric = sum(1 for k in kinds
                       if k in ("amount", "amount_unit", "percent",
                                "decimal", "bad", "count"))
-        header_text = " ".join(r[j] for r in header if j < len(r))
+        header_cells = [r[j] for r in header if j < len(r)]
+        header_text = " ".join(header_cells)
         leaf = labels[j]
-        # 金額・残高見出しの列は金額列。ただし金額構成比（％）の
-        # ように割合を宣言する見出しは割合列として扱う
-        amount_leaf = bool(re.search(r"金額|残高", leaf)) and not \
-            re.search(r"割合|比率|構成比|百分比|％|%", leaf)
-        count_col = not amount_leaf and bool(re.search(
+        # 金額列の宣言は列ラベルだけでなく見出し行全体で見る。
+        # 「金額（百万円）」「残高金額（百万円）」のような単位つき
+        # 金額見出しは _column_labels が列ラベルから除くため、
+        # ラベルだけ見ると金額列であることが消える。見出しに
+        # 円単位の宣言（帳簿価額（百万円）等）がある列も金額列。
+        # ただし金額構成比（％）のように割合を宣言する見出しは
+        # 割合列として扱い、「（単位：百万円）」のような表単位の
+        # 宣言セルは列の宣言ではないため除く。小数列への再分類
+        # 防止は金額・残高見出しに限る（EPS（円）等の円単位
+        # 見出しの小数列は1株当たり金額等の正当な小数表示）
+        ratio_leaf = bool(
+            re.search(r"割合|比率|構成比|百分比|％|%", leaf))
+        strong_amount = bool(
+            re.search(r"金額|残高", header_text)) and not ratio_leaf
+        yen_head = bool(_label_yen_units([
+            c for c in header_cells
+            if not (unit_declaration_any(c) and "単位" in c)])
+            or any(c in tb.UNITS for c in header_cells)) \
+            and not ratio_leaf
+        amount_leaf = strong_amount or yen_head
+        count_col = bool(re.search(
             r"年度|年次|満期|期限|期日|件数|人数|社数|個数|名数|"
             r"店舗数|従業員数|株数|株式数|千株|オプション数|子会社数|"
             r"発行済.*数|未行使.*数|権利数|ポイント数|子会社の数|"
             r"の数$|株$|耐用年数|償却年数|残存年数", leaf))
-        ratio_col = not amount_leaf and bool(re.search(
+        ratio_col = bool(re.search(
             r"割合|比率|構成比|利率|利回り|倍率|百分比|（％）|\(%\)|"
             r"％$|%$", leaf))
         foreign_col = bool(re.search(
@@ -1004,35 +1056,64 @@ def _parse_grid_rows(rows, inherited_unit):
             "注記番号" in header_text or bool(re.search(
                 r"年月日|発行日|償還期限|返済期限|基準日|効力発生日|"
                 r"付与日|期日$", leaf))
+        # 金額様見出し（帳簿価額・売上高・取得原価・評価額等）は
+        # 語彙の列挙でなく、金額名詞の語尾（額・高・原価・費・
+        # 益・損）という一般形と構造で守る: 語尾が金額名詞で、
+        # 表に円単位の宣言があり、金額セルが存在し、見出しが
+        # 割合・件数・外貨等の非金額を宣言していない列は金額列
+        # として扱い、割合・件数セルが過半でも percent/count 列
+        # へ再分類しない（金額セルを割合・件数として読む誤読を
+        # 防ぐ。混入は金額列の厳格文法で表ごと不合格になる）。
+        # 期間見出しの「年度」は件数の宣言ではない
+        period_leaf = period_heading(leaf) is not None or \
+            _period_token(leaf) is not None or bool(
+                re.fullmatch(r"第\d+期|前年度|当年度", leaf))
+        amount_suffix = bool(re.search(
+            r"(?:額|高|原価|費|益|損)$", leaf.rstrip("：:"))) and \
+            not ratio_col and not note_col and \
+            not (non_yen and not period_leaf)
+        mixed_amount = amount_suffix and unit is not None and \
+            any(k in ("amount", "amount_unit") for k in kinds)
+        amount_guard.append(amount_leaf or mixed_amount)
+        decimal_guard.append(strong_amount)
+        # 金額列の守りは割合・件数過半の再分類に対してだけ効かせる。
+        # 金額セルが主体の列の従来分類（期間列等）は変えない
+        pct_count_majority = bool(numeric) and (
+            kinds.count("percent") * 2 >= numeric
+            or kinds.count("count") * 2 >= numeric)
         if j == 0 or note_col or not kinds or numeric * 2 < len(kinds):
             col_kind.append("label" if j == 0 else "text")
         elif ratio_col and not any(k == "amount_unit" for k in kinds):
             col_kind.append("percent" if any(k == "percent" for k in kinds)
                             or "％" in leaf or "%" in leaf
                             else "decimal")
-        elif not amount_leaf and \
+        elif not amount_guard[j] and \
                 kinds.count("percent") * 2 >= numeric and \
                 not any(k == "amount_unit" for k in kinds):
             col_kind.append("percent")
-        elif non_yen and not any(k == "amount_unit" for k in kinds):
+        elif non_yen and not (amount_guard[j]
+                              and pct_count_majority) and \
+                not any(k == "amount_unit" for k in kinds):
             col_kind.append("decimal" if foreign_col or
                             any(k == "decimal" for k in kinds)
                             else "count")
-        elif unit_any and unit_any[0] != "yen" and not amount_leaf \
+        elif unit_any and unit_any[0] != "yen" \
+                and not (amount_guard[j] and pct_count_majority) \
                 and not any(k == "amount_unit" for k in kinds) \
                 and not any(u and u[0] == "yen" for u in row_units):
             col_kind.append(unit_any[0] if unit_any[0] in
                             ("percent", "count") else "decimal")
-        elif not amount_leaf and \
+        elif not amount_guard[j] and \
                 kinds.count("count") * 2 >= numeric and \
                 not any(k == "amount_unit" for k in kinds):
             col_kind.append("count")
-        elif not amount_leaf and row_units and sum(
+        elif not (amount_guard[j] and pct_count_majority) \
+                and row_units and sum(
                 1 for u in row_units if u and u[0] == "count") * 2 >= \
                 len([r for r in data if r[j]]) and \
                 not any(k == "amount_unit" for k in kinds):
             col_kind.append("count")
-        elif not amount_leaf and any(
+        elif not decimal_guard[j] and any(
                 k == "decimal" for k in kinds) and not any(
                 k in ("amount", "amount_unit") for k in kinds):
             col_kind.append("decimal")
@@ -2699,19 +2780,37 @@ def parse_notes_block(el, full_name, trunc=False, periods=None,
 
     def scan_declaration(text):
         nonlocal inherited_unit, inherited_period
+
+        def set_unit(u):
+            # 指標見出し・文形見出しに埋め込まれた単位宣言で、
+            # 既にある単位宣言を上書きしない。上書きすると
+            # 「（単位：百万円）」の後の「売上高は次のとおりで
+            # あります（単位：円）。」のような衝突が消え、表を
+            # どちらの単位で読むか推測することになる。衝突は
+            # 文脈単位の検査で unit_mismatch として止める。
+            # 単位宣言だけの段落と長文段落中の宣言は従来どおり
+            # 継承単位を更新する
+            nonlocal inherited_unit
+            new = u[1] if u[0] == "yen" else u
+            if inherited_unit is not None and inherited_unit != new \
+                    and (len(text) <= 60 or "とおり" in text) \
+                    and unit_declaration_any(text) is None:
+                return
+            inherited_unit = new
+
         # 明示的な単位宣言は長文段落の中でも継承対象にする
         m = re.search(r"[（(]\s*単位\s*[:：]?\s*([^\s）)]+)\s*[）)]",
                       text)
         if m:
             u = unit_declaration_any("（単位：" + m.group(1) + "）")
             if u:
-                inherited_unit = u[1] if u[0] == "yen" else u
+                set_unit(u)
         m = re.search(r"[（(](百万円|千円|億円|十億円|円|千株|株)"
                       r"[）)]\s*$", text)
         if m and len(text) <= 60:
             u = unit_declaration_any("（単位：" + m.group(1) + "）")
             if u:
-                inherited_unit = u[1] if u[0] == "yen" else u
+                set_unit(u)
         if len(text) > 60:
             p = period_heading(text)
             if p is not None:
@@ -2720,14 +2819,14 @@ def parse_notes_block(el, full_name, trunc=False, periods=None,
         if not m:
             u = unit_declaration_any(text)
             if u:
-                inherited_unit = u[1] if u[0] == "yen" else u
+                set_unit(u)
             else:
                 m2 = re.search(r"単位\s*[:：]?\s*([^\s）)]+)", text)
                 if m2:
                     u = unit_declaration_any(
                         "（単位：" + m2.group(1) + "）")
                     if u:
-                        inherited_unit = u[1] if u[0] == "yen" else u
+                        set_unit(u)
         p = period_heading(text)
         if p is not None:
             inherited_period = p
@@ -2797,6 +2896,11 @@ def parse_notes_block(el, full_name, trunc=False, periods=None,
                     _NON_SEGMENT_CONTEXT_RE.search(payload) and \
                     ("表" in payload or "内訳" in payload):
                 # 製品カテゴリー別等の長文の表説明も文脈にする
+                context = payload
+            elif len(payload) <= 300 and "とおり" in payload and \
+                    _label_yen_units([payload]):
+                # 文形の指標見出し（長文でも）は表の文脈にし、
+                # その単位宣言を表単位と照合する
                 context = payload
             elif len(payload) <= 60 and \
                     unit_declaration_any(payload) is None \
