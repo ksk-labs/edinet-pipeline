@@ -1076,11 +1076,11 @@ def _parse_grid_rows(rows, inherited_unit):
             any(k in ("amount", "amount_unit") for k in kinds)
         amount_guard.append(amount_leaf or mixed_amount)
         decimal_guard.append(strong_amount)
-        # 金額列の守りは割合・件数過半の再分類に対してだけ効かせる。
-        # 金額セルが主体の列の従来分類（期間列等）は変えない
-        pct_count_majority = bool(numeric) and (
-            kinds.count("percent") * 2 >= numeric
-            or kinds.count("count") * 2 >= numeric)
+        # 金額列の守りは割合・件数セルが混ざる列の再分類に対して
+        # だけ効かせる。割合・件数セルが無い列の従来分類
+        # （期間列等）は変えない
+        pct_count_present = any(
+            k in ("percent", "count") for k in kinds)
         if j == 0 or note_col or not kinds or numeric * 2 < len(kinds):
             col_kind.append("label" if j == 0 else "text")
         elif ratio_col and not any(k == "amount_unit" for k in kinds):
@@ -1092,13 +1092,13 @@ def _parse_grid_rows(rows, inherited_unit):
                 not any(k == "amount_unit" for k in kinds):
             col_kind.append("percent")
         elif non_yen and not (amount_guard[j]
-                              and pct_count_majority) and \
+                              and pct_count_present) and \
                 not any(k == "amount_unit" for k in kinds):
             col_kind.append("decimal" if foreign_col or
                             any(k == "decimal" for k in kinds)
                             else "count")
         elif unit_any and unit_any[0] != "yen" \
-                and not (amount_guard[j] and pct_count_majority) \
+                and not (amount_guard[j] and pct_count_present) \
                 and not any(k == "amount_unit" for k in kinds) \
                 and not any(u and u[0] == "yen" for u in row_units):
             col_kind.append(unit_any[0] if unit_any[0] in
@@ -1107,7 +1107,7 @@ def _parse_grid_rows(rows, inherited_unit):
                 kinds.count("count") * 2 >= numeric and \
                 not any(k == "amount_unit" for k in kinds):
             col_kind.append("count")
-        elif not (amount_guard[j] and pct_count_majority) \
+        elif not (amount_guard[j] and pct_count_present) \
                 and row_units and sum(
                 1 for u in row_units if u and u[0] == "count") * 2 >= \
                 len([r for r in data if r[j]]) and \
