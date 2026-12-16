@@ -842,6 +842,182 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                 for p in result["problems"]), result["problems"])
 
 
+    def test_single_only_present_affirmative(self):
+        # 現在肯定でない文（未来・条件・疑問・対比・引用・過去）は
+        # 言い換えによらず単一と立てない
+        for phrase in (
+                "来期より単一の報告セグメントとなります。",
+                "当社は単一の報告セグメントへの変更を検討しております。",
+                "単一の報告セグメントに該当する場合には、"
+                "記載を省略いたします。",
+                "単一の報告セグメントであることを前提として"
+                "記載しております。",
+                "当社が単一の報告セグメントであるか否かは、"
+                "現在検討中であります。",
+                "当社は単一の報告セグメントというよりは、"
+                "複数の事業を営んでおります。",
+                "前期は「単一の報告セグメントである」と記載して"
+                "おりましたが、当期より事業別に区分しております。",
+                "当社は単一の報告セグメントであり続けてきましたが、"
+                "現在は事業別に管理しております。",
+                # 正規形でない文は言い換えによらず立てない
+                "過年度は単一の報告セグメントであります。",
+                "明年度は単一の報告セグメントとなります。",
+                "仮定の話として単一の報告セグメントであります。",
+                "当社は単一の報告セグメントとなることが見込まれます。",
+                "親会社は単一の報告セグメントであります。",
+                "競合他社の場合、単一の報告セグメントであります。",
+                "当社は単一の報告セグメントでありますが、"
+                "3つの事業を営んでおります。",
+                "当社は単一の報告セグメントである旨を開示しております。",
+                "当社は単一の報告セグメントであると考えております。",
+                "当社の事業は複数にわたりますが、"
+                "単一の報告セグメントであります。"):
+            body = "<p>1．セグメント情報</p><p>" + phrase + "</p>"
+            result = _parse(body)
+            self.assertFalse(result["single_segment"], phrase)
+            self.assertIn("SEGMENT_TEXTBLOCK_NOT_FOUND",
+                          result["problems"], phrase)
+        for phrase in ("当社は単一の報告セグメントであります。",
+                       "当社は単一の報告セグメントであるものの、"
+                       "地域別情報を開示しております。",
+                       "当社の報告セグメントは単一であります。",
+                       # 前期複数→当期単一と実在書類の正規形
+                       "前期は複数の事業を営んでおりましたが、"
+                       "当期は単一の報告セグメントであります。",
+                       "当社は単一の報告セグメントでないわけでは"
+                       "ありません。",
+                       "当社は1つのセグメント、すなわち医薬品開発に"
+                       "おいて事業活動を行っています。",
+                       "報告セグメントは医薬品事業単一となっています。",
+                       "飲食事業の単一セグメントとなっております。"):
+            body = "<p>1．セグメント情報</p><p>" + phrase + "</p>"
+            self.assertTrue(_parse(body)["single_segment"], phrase)
+
+    def test_label_unit_structural_variants(self):
+        # 倍率・通貨表記・宣言語・区切りの変形も単位宣言として
+        # 解釈し、宣言と違うものは unit_mismatch で止める
+        for label in ("事業A（千万円）", "事業A（百円）",
+                      "事業A（十円）", "事業A（10億円）",
+                      "事業A（jpy）", "事業A（ＪＰＹ）",
+                      "事業A（¥百万）", "事業A（金額単位：円）",
+                      "事業A（円：）", "事業A_円", "事業A（円・株）",
+                      # 接頭辞つき外貨・換算相当接尾・括弧変形
+                      "事業A（中国人民元）", "事業A（南アフリカランド）",
+                      "事業A（ドル建て金額）", "事業A（豪ドルベース）",
+                      "事業A（ポンド・スターリング）",
+                      "事業A（ユーロ圏通貨）", "事業A（円に換算）",
+                      "事業A（円へ換算した額）", "事業A（円換算ベース）",
+                      "事業A（円相当の金額）", "事業A＜円＞"):
+            body = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
+                    "<p>（単位：百万円）</p>"
+                    + _table([["", label, "事業B", "計", "連結"],
+                              ["売上高", "100", "50", "150", "150"]]))
+            result = _parse(body)
+            self.assertEqual(result["segments"], [], label)
+            self.assertIn(
+                "SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch",
+                result["problems"], label)
+
+    def test_label_unit_equivalent_suffix_controls(self):
+        # 等価と厳密に確定できる接尾は素通しする
+        for label in ("事業A（百万円換算後）", "事業A（百万円に換算）",
+                      "事業A（百万円ベース）", "事業A（百万円相当額）",
+                      "事業A（百万JPY）"):
+            body = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
+                    "<p>（単位：百万円）</p>"
+                    + _table([["", label, "事業B", "計", "連結"],
+                              ["売上高", "100", "50", "150", "150"]]))
+            result = _parse(body)
+            self.assertEqual(len(result["segments"]), 1,
+                             (label, result["problems"]))
+
+    def test_notes_dimension_column_mix_withholds(self):
+        # 次元宣言列は金額列に限らず、異次元セル混入で止める
+        for head, cell in (("件数（件）", "12.5％"),
+                           ("構成比（％）", "5件"),
+                           ("構成比（％）", "100円"),
+                           ("件数（件）", "100円"),
+                           ("株式数（株）", "12.5％"),
+                           ("割合（％）", "5名")):
+            body = ("<p>1．注記</p><p>（単位：百万円）</p>"
+                    + _table([["", head], ["現金", "100"],
+                              ["預金", "50"], ["その他", cell],
+                              ["合計", "150"]])
+                    + "<p>2．セグメント情報</p>"
+                    "<p>当社は単一セグメントであります。</p>")
+            result = _parse(body)
+            self.assertEqual(self._tables(result), [], head)
+            self.assertTrue(any(
+                p.endswith(":strict_grammar")
+                for p in result["problems"]), result["problems"])
+
+
+
+    def test_fail_closed_structural_variants(self):
+        # 列挙でなく構造で止める: 他者主語・未実現・複数肯定、
+        # 万進複合の誤読、SI・英語・税込・次元単位、次元列混入
+        for phrase in (
+                "子会社においては、単一の報告セグメントであります。",
+                "関連会社は単一の報告セグメントであります。",
+                "業界全体では単一の報告セグメントであります。",
+                "取引先は単一の報告セグメントであります。",
+                "当社は単一の報告セグメントへの集約を検討中です。",
+                "当社は単一の報告セグメント化を目標としております。",
+                "当社は単一の報告セグメントでありますが、"
+                "報告セグメントは3区分であります。",
+                "当社は単一の報告セグメントとみなされる場合があります。"):
+            body = "<p>1．セグメント情報</p><p>" + phrase + "</p>"
+            self.assertFalse(_parse(body)["single_segment"], phrase)
+        body = ("<p>1．セグメント情報</p>"
+                "<p>報告セグメントは医薬品事業のみであります。</p>")
+        self.assertTrue(_parse(body)["single_segment"])
+        for label in ("事業A（十百万円）", "事業A（千百万円）",
+                      "事業A（一万万円）", "事業A（2百万円）",
+                      "事業A（k円）", "事業A（G円）",
+                      "事業A（ポイント）", "事業A（千台）",
+                      "事業A（トン）", "事業A（円・税込）",
+                      "事業A（in yen）",
+                      "事業A（in thousands of yen）",
+                      "事業A（thousands of USD）",
+                      "事業A（％表示）"):
+            body = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
+                    "<p>（単位：百万円）</p>"
+                    + _table([["", label, "事業B", "計", "連結"],
+                              ["売上高", "100", "50", "150", "150"]]))
+            result = _parse(body)
+            self.assertEqual(result["segments"], [], label)
+            self.assertIn(
+                "SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch",
+                result["problems"], label)
+        for label in ("事業A（M円）", "事業A（100万円）",
+                      "事業A（1000千円）", "事業A（百万円・税込）",
+                      "事業A（in millions of yen）",
+                      "事業A（百万JPY）", "事業A（JPY million）"):
+            body = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
+                    "<p>（単位：百万円）</p>"
+                    + _table([["", label, "事業B", "計", "連結"],
+                              ["売上高", "100", "50", "150", "150"]]))
+            result = _parse(body)
+            self.assertEqual(len(result["segments"]), 1,
+                             (label, result["problems"]))
+        for head, cell in (("比率（％）", "5名"),
+                           ("人数（名）", "12.5％"),
+                           ("台数（台）", "100円"),
+                           ("重量（トン）", "5件")):
+            body = ("<p>1．注記</p><p>（単位：百万円）</p>"
+                    + _table([["", head], ["現金", "100"],
+                              ["預金", "50"], ["その他", cell],
+                              ["合計", "150"]])
+                    + "<p>2．セグメント情報</p>"
+                    "<p>当社は単一セグメントであります。</p>")
+            result = _parse(body)
+            self.assertEqual(self._tables(result), [], head)
+            self.assertTrue(any(
+                p.endswith(":strict_grammar")
+                for p in result["problems"]), result["problems"])
+
+
 class NotesBlockRemainderTest(unittest.TestCase):
     """残件の型（見出し様式・転置・入れ子・注記表の形）の故障ケース。"""
 
