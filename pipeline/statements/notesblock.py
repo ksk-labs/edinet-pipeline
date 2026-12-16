@@ -28,11 +28,15 @@
   ない、という列挙方式は言い換えで破れるため採らない。単一は
   現在肯定の正規形に厳密一致する場合だけ立て、ラベル単位は
   表単位と等価と厳密解釈できる場合だけ素通しし、それ以外の
-  単位様の宣言は unit_mismatch で止める。事業名接頭辞の所有格が
+  単位様の宣言は unit_mismatch で止める。単位核に近似・範囲・
+  上限下限・見込み予定・換算前・率等の修飾が付く形（百万円
+  未満・百万円程度・百万円換算前・百万円見込み・百万円毎等）、
+  後置倍率の外貨（ユーロ千・US$千等）、外貨建ても同じ構造で
+  止める。事業名接頭辞の所有格が
   他者の組織である形と、前節の主題が他者・非現在である形では
   言及の節の接頭辞によらず立てない。注記一般表の次元宣言列は
   単位文法で共通に判定し（面積・距離・重量・容量・長さ・時間・
-  濃度・温度等の物理次元を含む）、異次元セルを全て厳格文法で
+  濃度・温度・照度lx・騒音dB等の物理次元を含む）、異次元セルを全て厳格文法で
   止める。分割で次元見出しが落ちる混在次元表も表ごと止める。
   注記一般表の列ラベルは、単位が円換算係数として保持される
   場合だけ落とし、外貨等の保持されない単位の見出しは残す
@@ -1095,10 +1099,30 @@ _UNIT_MULTIPLIER = (
 # 金額列として読まれる形を、列側の別列挙では塞げないためである
 _UNIT_DIMENSION = (r"(?:%|ポイント|[Pp][Tt]|件|株|名|人|社|個|口|倍|"
                    r"トン|台|店舗|世帯|戸|本|枚|頭|羽|匹|回|席|室|"
-                   r"棟|筆|㎡|m2|m²|km2|km²|㎥|m3|m³|ha|坪|"
+                   r"棟|筆|店|校|園|床|機|両|隻|基|組|式|点|票|通|"
+                   r"部|冊|巻|着|足|丁|張|面|筋|束|箱|袋|缶|瓶|"
+                   r"㎡|m2|m²|km2|km²|㎥|m3|m³|ha|坪|畳|町歩|反|歩|"
+                   r"石|斗|升|合|貫|匁|度|回転|周|割|厘|"
                    r"km|cm|mm|m|kg|mg|g|t|リットル|ml|mL|L|l|"
-                   r"時間|日数|日|年|月|週|分|秒|℃|°C|ppm|ppb|"
-                   r"kWh|Wh|kW|W|Hz|kcal|cal)")
+                   r"時間|日数|日|年|月|週|分|秒|℃|℉|°C|°F|ppm|ppb|"
+                   # SI 基本・組立単位とその日本語名、音・光等の
+                   # 物理単位。記号は列識別子と紛れる大文字1文字
+                   # （A・V・J等）を除き、照度lx・騒音dB・光度cd・
+                   # 光束lmのような2文字以上の記号で判定する
+                   r"kWh|Wh|kW|MW|GW|W|kHz|MHz|GHz|Hz|kcal|cal|"
+                   r"kPa|MPa|GPa|Pa|kJ|MJ|kV|mV|mA|kΩ|Ω|ohm|"
+                   r"lx|lm|cd|dB|Bq|Gy|Sv|kat|rad|sr|mol|Wb|°|"
+                   r"rpm|ルクス|ルーメン|カンデラ|デシベル|ベル|"
+                   r"ネーパー|アンペア|ボルト|オーム|ジュール|"
+                   r"ニュートン|パスカル|ヘルツ|ケルビン|モル|"
+                   r"ワット|クーロン|ファラド|ジーメンス|"
+                   r"ウェーバ|テスラ|ヘンリー|ベクレル|グレイ|"
+                   r"シーベルト|カタール|ラジアン|ステラジアン|"
+                   r"カロリー|馬力|気圧|バール|トル|ガウス|"
+                   r"ポアズ|ストークス|ダイン|エルグ|"
+                   r"オングストローム|海里|ノット|フィート|"
+                   r"インチ|ヤード|マイル|オンス|ガロン|"
+                   r"バレル|エーカー|ヘクタール|アール)")
 # 外貨名の基部。地域・国名の接頭辞は基部の前に任意に付く
 _UNIT_FOREIGN_BASE = (
     r"(?:人民元|ドル|ユーロ|ポンド|ウォン|バーツ|ルピー|フラン|"
@@ -1106,8 +1130,10 @@ _UNIT_FOREIGN_BASE = (
     r"ズロチ|フォリント|コルナ|レウ|リラ|ランド|シリング|"
     r"ディナール|ドン|リンギット|ルピア|タカ|リエル|チャット|"
     r"テンゲ|ソム|マナト|ドラム|レフ|クーナ|デナール|レク|"
-    r"スターリング|通貨単位|通貨|元|\$|€|£)")
-_UNIT_FOREIGN = (r"(?:[一-龥ァ-ヶー・]{0,12}?" + _UNIT_FOREIGN_BASE
+    r"スターリング|外貨|通貨単位|通貨|元|"
+    r"[A-Za-z]{0,3}[\$€£])")
+_UNIT_FOREIGN = (r"(?:(?:[A-Za-z]{1,4}|[一-龥ァ-ヶー・]{0,12}?)"
+                 + _UNIT_FOREIGN_BASE
                  + r"|[A-Za-z]{3})")
 # 単位そのものを変えない接尾の文法（換算・相当・建て・ベース・
 # で表示等）。接尾がこの文法に一致しない単位様の形は等価と
@@ -1125,7 +1151,7 @@ _UNIT_MARKER_RE = re.compile(
     r"コルナ|レウ|リラ|ランド|シリング|ディナール|ドン|"
     r"リンギット|ルピア|タカ|リエル|チャット|テンゲ|ソム|"
     r"マナト|ドラム|レフ|クーナ|デナール|レク|スターリング|"
-    r"元|通貨|単位|建て|ベース|換算|相当|ポイント|台|店舗|"
+    r"元|外貨|通貨|単位|建て|ベース|換算|相当|ポイント|台|店舗|"
     r"世帯|戸|頭|羽|匹|回|席|室|棟|筆|本|枚|"
     r"[Uu][Ss][Dd]|[Ee][Uu][Rr]|[Gg][Bb][Pp]|[Cc][Hh][Ff]|"
     r"[Cc][Nn][Yy]|[Kk][Rr][Ww]|[Aa][Uu][Dd]|[Cc][Aa][Dd]|"
@@ -1199,7 +1225,9 @@ def _parse_unit_expr(expr):
         base = _parse_unit_expr(parts[0])
         if isinstance(base, (int, float)):
             return f"{base}/{parts[1]}"
-        return f"unknown:{t}" if _UNIT_MARKER_RE.search(t) else None
+        return f"unknown:{t}" if _UNIT_MARKER_RE.search(t) \
+            or _dimension_unit(t) is not None \
+            or isinstance(base, str) else None
     m = re.fullmatch(r"(" + _UNIT_MULTIPLIER + r")?("
                      + _UNIT_CURRENCY + r")" + _UNIT_SUFFIX, t)
     if m:
@@ -1253,20 +1281,38 @@ def _dimension_unit(expr):
         return None
     m = re.fullmatch(r"(?:" + _UNIT_MULTIPLIER + r")?("
                      + _UNIT_DIMENSION + r")" + _UNIT_SUFFIX, t)
-    if not m:
-        return None
-    return "%" if m.group(1) in ("％", "%") else m.group(1)
+    if m:
+        return "%" if m.group(1) in ("％", "%") else m.group(1)
+    # 複合次元（km/h・m/s2・W/m2・kg・m・cd/m2等）は次元単位の
+    # 商・積であり、単独では識別子と紛れる時間記号も分母では
+    # 次元として読む
+    token = (r"(?:(?:" + _UNIT_MULTIPLIER + r")?"
+             + _UNIT_DIMENSION + r"[0-9²³]?|h|min|sec|s[0-9²³]?)")
+    if re.fullmatch(token + r"(?:[/／・]" + token + r")+"
+                    + _UNIT_SUFFIX, t):
+        return t
+    return None
 
 
 # 次元そのものを名乗る見出し名詞（面積・重量・時間等）。単位記号
 # の括弧書きが無くても、見出し末尾がこの名詞なら次元宣言列である
 _DIMENSION_NOUN_RE = re.compile(
-    r"(?:面積|距離|重量|容量|長さ|濃度|温度|時間|日数|年数|月数|"
-    r"体積|速度|"
-    r"圧力|電力量|電力|周波数|件数|人数|社数|個数|名数|株数|"
+    r"(?:面積|距離|重量|質量|容量|長さ|高さ|幅|厚さ|直径|半径|"
+    r"濃度|温度|湿度|密度|粘度|硬度|角度|緯度|経度|"
+    r"照度|輝度|光度|光束|光量|騒音|音圧|音量|振動|"
+    r"電圧|電流|抵抗|電荷|静電容量|インダクタンス|磁束|"
+    r"エネルギー|熱量|仕事量|物質量|トルク|気圧|水圧|油圧|"
+    r"加速度|角速度|流量|流速|水量|雨量|排出量|使用量|"
+    r"消費量|生産量|販売量|在庫量|数量|発電量|充電量|放電量|"
+    r"照射量|線量|放射能|燃費|走行距離|飛行距離|航続距離|"
+    r"時間|日数|年数|月数|体積|速度|圧力|電力量|電力|"
+    r"周波数|波長|振幅|周期|件数|人数|社数|個数|名数|株数|"
     r"株式数|台数|店舗数|世帯数|戸数|頭数|回数|口数|席数|室数|"
     r"棟数|筆数|本数|枚数|ポイント数|従業員数|オプション数|"
-    r"子会社数|単位数)$")
+    # 量・度・数で終わる見出しは数量・物理量・件数の宣言であり
+    # 金額ではない（制度・年度・程度・限度は除く）
+    r"子会社数|単位数|力|量|数|"
+    r"(?<![制年程限])度)$")
 
 
 _BRACKET_RE = re.compile(
@@ -1298,7 +1344,9 @@ _UNIT_TAIL_RE = re.compile(
     + _UNIT_MULTIPLIER + r")?(?:"
     + _UNIT_CURRENCY + r"|"
     + _UNIT_FOREIGN + r"|%|㎡|㎥|km|kg|mg|cm|mm|ppm|ppb|℃|"
-    r"リットル|kWh)"
+    # カタカナ単位名はモジュール等の語尾と紛れるため末尾判定に
+    # 入れない（括弧書きの次元判定では単位文法で見る）
+    r"リットル|kWh|lx|dB|lm|cd|Pa|Hz|mol|坪|畳)"
     r"|[kKMGT](?:円|[Jj][Pp][Yy])"
     r"|(?:in)?(?:thousands?|millions?|billions?|trillions?)?"
     r"(?:of)?(?:yen|jpy|dollars?|usd|euros?|eur)"
@@ -1308,6 +1356,78 @@ _UNIT_TAIL_RE = re.compile(
     + r"(?:で(?:表示|表記))?"
     r"(?:しております|しています|いたしております|"
     r"であります|である|です)?)$")
+
+
+# 値の意味を変える修飾の文法（近似・範囲・上限下限・見込み予定・
+# 換算前・率）。単位核にこれが付く形は、単位そのものが表単位と
+# 同じでも等価と厳密解釈できないため unit_mismatch 側に倒す。
+# 百万円未満・百万円程度・百万円換算前・百万円見込み・百万円毎・
+# 円換算前等は、修飾の言い換えを列挙するのではなく「単位核＋
+# 等価接尾でない修飾」という構造で止める
+_UNIT_MODIFIER = (
+    r"(?:未満|以下|以上|以内|超え|超|余り|余|ほど|くらい|"
+    r"ぐらい|近辺|前後|程度|概算|概数|およそ|ほぼ|約|弱|強|"
+    r"水準|規模|見込み|見込|見通し|予定|予想|予測|目標|計画|"
+    r"予算|上限|下限|最大|最小|暫定|速報|未監査|監査前|"
+    r"確定前|修正前|訂正前|換算前|切り捨て前|切捨て前|"
+    r"四捨五入前|丸め前|毎月|毎年|毎日|毎期|毎回|毎|"
+    r"当たり|あたり|台)")
+_UNIT_ANY_CORE = (r"(?:" + _UNIT_CURRENCY + r"|" + _UNIT_FOREIGN
+                  + r"|" + _UNIT_DIMENSION + r")")
+
+
+def _modified_unit_value(core):
+    """単位核＋修飾／修飾＋単位核の形なら unknown を返す。
+
+    倍率つき単位核（百万円・千ドル・千株等）に等価接尾でない
+    修飾が付く形は修飾の種類によらず止める。倍率なしの単位核は
+    修飾の文法・後置倍率（ユーロ千・US$千等）・通貨ペア
+    （ドル円等）が付く場合だけ止め、円安・ドル高のような市場
+    条件の語は単位宣言としない。修飾が単位核の前に付く形
+    （約百万円・上限百万円等）も同じく止める。
+    """
+    if re.fullmatch(r"(?:" + _UNIT_MULTIPLIER + r")(?:"
+                    + _UNIT_CURRENCY + r"|" + _UNIT_FOREIGN
+                    + r").+", core):
+        return f"unknown:{core}"
+    # 倍率＋次元は修飾が付く場合だけ止める（2014年4月1日の
+    # ような日付・期間表示を単位宣言と誤認しないため）
+    if re.fullmatch(r"(?:" + _UNIT_MULTIPLIER + r")"
+                    + _UNIT_DIMENSION + _UNIT_MODIFIER + r".*",
+                    core):
+        return f"unknown:{core}"
+    if re.fullmatch(_UNIT_ANY_CORE + _UNIT_MODIFIER + r".*",
+                    core):
+        return f"unknown:{core}"
+    if re.fullmatch(r"(?:" + _UNIT_CURRENCY + r"|"
+                    + _UNIT_FOREIGN + r")"
+                    r"(?:千|万|億|兆|百|十)", core):
+        return f"unknown:{core}"
+    if re.fullmatch(r"(?:" + _UNIT_CURRENCY + r"|"
+                    + _UNIT_FOREIGN + r")"
+                    r"(?:" + _UNIT_CURRENCY + r"|"
+                    + _UNIT_FOREIGN + r")", core):
+        return f"unknown:{core}"
+    m = re.fullmatch(
+        r"(?:" + _UNIT_MODIFIER
+        + r"|月額|年額|日額|週額|月次|年次|日次|週次|"
+        r"税引前|控除前|調整前|消去前|未換算)(?:金額|額)?"
+        r"((?:" + _UNIT_MULTIPLIER + r")?" + _UNIT_ANY_CORE
+        + r")", core)
+    if m:
+        return f"unknown:{core}"
+    # 金額名詞＋単位核（金額百万円・残高千円等）は単位核その
+    # ものの宣言として解釈する
+    m = re.fullmatch(
+        r"(?:金額|残高|価額|売上高|総額|純額|評価額)"
+        r"((?:" + _UNIT_MULTIPLIER + r")?(?:"
+        + _UNIT_CURRENCY + r"|" + _UNIT_FOREIGN + r"))", core)
+    if m:
+        v = _parse_unit_expr(m.group(1))
+        return v if v is not None else f"unknown:{core}"
+    if core in ("換算前", "換算前額", "未換算"):
+        return f"unknown:{core}"
+    return None
 
 
 def _unit_declaration_value(expr):
@@ -1332,7 +1452,12 @@ def _unit_declaration_value(expr):
     if _UNIT_CORE_FULL_RE.match(core) or \
             re.fullmatch(_UNIT_CORE_RE + r"[/／・,、][^/／・,、]+",
                          core):
+        # CIS・EPSのような通貨でない3文字略語や20年のような
+        # 期間表示は、文法の形だけでは単位宣言としない
         return _parse_unit_expr(expr)
+    v = _modified_unit_value(core)
+    if v is not None:
+        return v
     if core[0] in "¥$€£%" or re.match(
             r"^(?:表示単位|金額単位|通貨単位|表示通貨|単位|通貨|"
             r"金額)[:：=は]", t):
@@ -1410,6 +1535,30 @@ def _label_units(texts):
             v = _parse_unit_expr(expr)
             if v is not None:
                 units.add(v)
+        # 単位核＋修飾で終わる形（事業A百万円程度・売上高は
+        # 円換算前で表示しております・事業Aユーロ千等）も、
+        # 括弧書きと同じ構造で unit_mismatch 側に倒す
+        m = re.search(
+            r"((?:(?:" + _UNIT_MULTIPLIER + r")?"
+            + _UNIT_CURRENCY + r"|ドル|ユーロ|ポンド|ウォン|"
+            r"バーツ|ルピー|フラン|ペソ|レアル|ルーブル|人民元|"
+            r"外貨|[A-Za-z]{0,3}[\$€£]|usd|eur|gbp|%|㎡|㎥|"
+            r"lx|dB|lm|cd|Pa|Hz|mol|坪|畳)"
+            + _UNIT_MODIFIER
+            + r"|(?:" + _UNIT_MODIFIER
+            + r"|月額|年額|日額|週額|月次|年次|日次|週次|"
+            r"税引前|控除前|調整前|消去前|未換算)(?:金額|額)?"
+            r"(?:(?:" + _UNIT_MULTIPLIER + r")?"
+            + _UNIT_CURRENCY + r")"
+            r"|(?:ドル|ユーロ|ポンド|ウォン|バーツ|ルピー|"
+            r"フラン|ペソ|レアル|ルーブル|人民元|外貨|"
+            r"[A-Za-z]{0,3}[\$€£]|usd|eur|gbp)"
+            r"(?:千|万|億|兆))"
+            r"(?:で(?:表示|表記)|として(?:表示|表記))?"
+            r"(?:しております|しています|であります|である|"
+            r"です)?$", bare, re.IGNORECASE)
+        if m:
+            units.add(f"unknown:{m.group(1)}")
         m = re.search(r"[a-z0-9](%|件|株|名|人|個|口|倍)$",
                       bare)
         if m:
@@ -1659,14 +1808,16 @@ def _parse_grid_rows(rows, inherited_unit):
                      for u in label_units
                      if isinstance(u, str)
                      and u.startswith("unknown:")} - {None}
+        yen_head = bool(any(isinstance(u, int) for u in label_units)
+                        or any(c in tb.UNITS for c in header_cells)) \
+            and not ratio_leaf
+        # 次元名詞の見出しでも、円単位を明示する列（環境
+        # エネルギー（百万円）等）は金額列である
         dimension_noun = bool(_DIMENSION_NOUN_RE.search(re.sub(
             r"(?:㎡|m2|㎥|m3|km|kg|mg|cm|mm|ppm|ppb|℃|°C|"
             r"リットル|kWh)$", "", re.sub(
                 r"[（(][^）)]*[）)]\s*$", "",
-                _norm_unit_text(leaf)))))
-        yen_head = bool(any(isinstance(u, int) for u in label_units)
-                        or any(c in tb.UNITS for c in header_cells)) \
-            and not ratio_leaf
+                _norm_unit_text(leaf))))) and not yen_head
         # 見出しが貨幣単位（円・外貨・分母つき）を宣言する列は
         # 金額次元の列であり、割合・件数過半で再分類しない
         monetary_head = bool(any(

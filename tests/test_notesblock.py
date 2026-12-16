@@ -1081,6 +1081,63 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                 p.endswith(":strict_grammar")
                 for p in result["problems"]), result["problems"])
 
+    def test_label_unit_modifier_and_physical_dimension(self):
+        # 単位核に近似・範囲・見込み・換算前・率等の修飾が付く
+        # 形と、後置倍率の外貨・外貨建ては、等価と厳密解釈
+        # できないため unit_mismatch で止める
+        for label in ("事業A（US$千）", "事業A（百万円未満）",
+                      "事業A（百万円程度）", "事業A（百万円換算前）",
+                      "事業A（百万円概算）", "事業A（百万円弱）",
+                      "事業A（百万円強）", "事業A（ユーロ千）",
+                      "事業A（百万円見込み）", "事業A（百万円予定）",
+                      "事業A（百万円上限）", "事業A（百万円以下）",
+                      "事業A（百万円以上）", "事業A（百万円前後）",
+                      "事業A（円換算前）", "事業A（外貨建て）",
+                      "事業A（百万円毎）",
+                      # 同じ構造の変形（修飾の言い換え・前置・後置）
+                      "事業A（百万円超）", "事業A（百万円余り）",
+                      "事業A（百万円ほど）", "事業A（ドル千）",
+                      "事業A（豪ドル千）", "事業A（約百万円）",
+                      "事業A（上限百万円）", "事業A百万円程度",
+                      "事業Aユーロ千"):
+            body = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
+                    "<p>（単位：百万円）</p>"
+                    + _table([["", label, "事業B", "計", "連結"],
+                              ["売上高", "100", "50", "150", "150"]]))
+            result = _parse(body)
+            self.assertEqual(result["segments"], [], label)
+            self.assertIn(
+                "SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch",
+                result["problems"], label)
+        for label in ("事業A（百万円）", "事業A（百万円相当）",
+                      "事業A（百万円換算後）", "事業A（円安）",
+                      "事業A（自己株式控除後）"):
+            body = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
+                    "<p>（単位：百万円）</p>"
+                    + _table([["", label, "事業B", "計", "連結"],
+                              ["売上高", "100", "50", "150", "150"]]))
+            result = _parse(body)
+            self.assertEqual(len(result["segments"]), 1,
+                             (label, result["problems"]))
+        # 物理次元見出し（照度lx・騒音dB・SI単位名）は次元列
+        # として扱い、円セル混入は strict_grammar で止める
+        for head in ("照度（lx）", "騒音（dB）", "光度（カンデラ）",
+                     "光束（ルーメン）", "エネルギー（ジュール）",
+                     "力（ニュートン）", "電圧（ボルト）",
+                     "電流（アンペア）", "抵抗（オーム）",
+                     "物質量（モル）", "熱量（カロリー）"):
+            body = ("<p>1．注記</p><p>（単位：百万円）</p>"
+                    + _table([["", head], ["現金", "100"],
+                              ["預金", "50"], ["その他", "0円"],
+                              ["合計", "150"]])
+                    + "<p>2．セグメント情報</p>"
+                    "<p>当社は単一セグメントであります。</p>")
+            result = _parse(body)
+            self.assertEqual(self._tables(result), [], head)
+            self.assertTrue(any(
+                p.endswith(":strict_grammar")
+                for p in result["problems"]), result["problems"])
+
     def test_notes_mixed_dimension_split_table_withheld(self):
         # 分割で次元見出しが落ちる混在次元表（株式数（株）／権利
         # 行使価格（円）／本源的価値総額（百万円））は、株数や
