@@ -144,7 +144,7 @@ class GeneratorTest(unittest.TestCase):
             zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
         caches = {
             "tree-D1.json": {
-                "instance": "main.xbrl", "extractor_version": 3,
+                "instance": "main.xbrl", "extractor_version": 4,
                 "linkroles": [], "trees": {}, "se_trees": {},
                 "notes_trees": {}, "notes_roles_all": [],
                 "segment_trees": {}, "segment_roles_all": [],
@@ -190,7 +190,7 @@ class GeneratorTest(unittest.TestCase):
             self.assertTrue(cmd[1].endswith("pre_tree.py"))
             with open(cmd[4], "w", encoding="utf-8") as fh:
                 json.dump({"instance": "main.xbrl",
-                           "extractor_version": 3, "trees": {}}, fh)
+                           "extractor_version": 4, "trees": {}}, fh)
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         with mock.patch.object(generator.subprocess, "run",
@@ -212,13 +212,13 @@ class GeneratorTest(unittest.TestCase):
             zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
         out = os.path.join(workspace, "work", "tree-D1.json")
         with open(out, "w", encoding="utf-8") as fh:
-            json.dump({"instance": "main.xbrl", "extractor_version": 3,
+            json.dump({"instance": "main.xbrl", "extractor_version": 4,
                        "error": "load failed", "trees": {}}, fh)
 
         def fake_run(cmd, **_kwargs):
             with open(cmd[4], "w", encoding="utf-8") as fh:
                 json.dump({"instance": "main.xbrl",
-                           "extractor_version": 3,
+                           "extractor_version": 4,
                            "error": "load failed", "trees": {}}, fh)
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
@@ -513,15 +513,17 @@ class GeneratorFixTest(unittest.TestCase):
         with zipfile.ZipFile(zip_path, "w") as zf:
             zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
 
-    def _row(self, local, ns, label, depth=1, abstract=False):
+    def _row(self, local, ns, label, depth=1, abstract=False,
+             numeric=True):
         return {"depth": depth, "local": local, "ns": ns,
-                "label_ja": label, "abstract": abstract}
+                "label_ja": label, "abstract": abstract,
+                "numeric": numeric}
 
     def _build(self, trees, notes_trees, segment_trees, silver,
                textblocks=None):
         caches = {
             "tree-D1.json": {
-                "instance": "main.xbrl", "extractor_version": 3,
+                "instance": "main.xbrl", "extractor_version": 4,
                 "linkroles": [], "trees": trees, "se_trees": {},
                 "notes_trees": notes_trees,
                 "notes_roles_all": list(notes_trees),
@@ -637,6 +639,34 @@ class GeneratorFixTest(unittest.TestCase):
             {}, notes_trees, {}, [])
         self.assertEqual(doc["notes"], [])
         self.assertTrue(any(r.startswith("NOTES_ROLE_UNSUPPORTED:")
+                            for r in reasons), reasons)
+
+    def test_text_type_extension_note_is_not_notes_empty(self):
+        # TextBlock 接尾辞の無い拡張テキスト要素（誤記 TextBlok を
+        # 含む）だけの注記ロールは本文テキストの範囲であり、
+        # 数値行の空注記として partial にしない。数値行があるのに
+        # 値が結合できない注記は従来どおり NOTES_EMPTY で残す
+        jpcrp = "http://x/taxonomy/jpcrp_cor"
+        ext = "http://x/taxonomy/jpcrp030000-asr_E00001-000"
+        uri = "http://x/role/jpcrp/rol_NotesBalanceSheet"
+        rows = [self._row("NotesBalanceSheetLineItems", jpcrp, "",
+                          depth=0, abstract=True, numeric=False),
+                self._row("NotesRegardingGuaranteeObligationsTextBlock",
+                          jpcrp, "保証債務", numeric=False),
+                self._row("NotesRegardingFinancialCovenantClauses",
+                          ext, "財務制限条項", numeric=False),
+                self._row("NotesRegardingResearchTextBlok",
+                          ext, "研究開発", numeric=False)]
+        notes_trees = {uri: {"kind": "BS", "basis": "non_consolidated",
+                             "definition": None, "rows": rows}}
+        doc, _stats, _status, reasons = self._build(
+            {}, notes_trees, {}, [])
+        self.assertFalse(any(r.startswith("NOTES_EMPTY")
+                             for r in reasons), reasons)
+        rows.append(self._row("GuaranteeObligations", jpcrp, "保証債務額"))
+        doc, _stats, _status, reasons = self._build(
+            {}, notes_trees, {}, [])
+        self.assertTrue(any(r.startswith("NOTES_EMPTY")
                             for r in reasons), reasons)
 
     def test_notesblock_zip_missing_reason_coded(self):
@@ -1303,7 +1333,7 @@ class RemainderFixTest(unittest.TestCase):
             zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
         caches = {
             "tree-D1.json": {
-                "instance": "main.xbrl", "extractor_version": 3,
+                "instance": "main.xbrl", "extractor_version": 4,
                 "linkroles": [{"uri": "http://x/role/jppfs/"
                                "rol_ConsolidatedBalanceSheet"}],
                 "trees": {}, "se_trees": {}, "notes_trees": {},
@@ -2583,9 +2613,11 @@ class Stage2PartialGeneratorTest(unittest.TestCase):
                 os.path.join(self.workspace, "zips", "D1.zip"), "w") as zf:
             zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
 
-    def _row(self, local, ns, label, depth=1, abstract=False):
+    def _row(self, local, ns, label, depth=1, abstract=False,
+             numeric=True):
         return {"depth": depth, "local": local, "ns": ns,
-                "label_ja": label, "abstract": abstract}
+                "label_ja": label, "abstract": abstract,
+                "numeric": numeric}
 
     def _fact(self, element, start, end, value, dimension=""):
         return {"element": element, "context_start": start,
@@ -2595,7 +2627,7 @@ class Stage2PartialGeneratorTest(unittest.TestCase):
     def _build(self, trees, silver, linkroles=None, se_trees=None,
                segment_trees=None):
         cache = {
-            "instance": "main.xbrl", "extractor_version": 3,
+            "instance": "main.xbrl", "extractor_version": 4,
             "linkroles": linkroles or [], "trees": trees,
             "se_trees": se_trees or {}, "notes_trees": {},
             "notes_roles_all": [],
@@ -2793,9 +2825,11 @@ class BsPlSegmentFixTest(unittest.TestCase):
                 os.path.join(self.workspace, "zips", "D1.zip"), "w") as zf:
             zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
 
-    def _row(self, local, ns, label, depth=1, abstract=False):
+    def _row(self, local, ns, label, depth=1, abstract=False,
+             numeric=True):
         return {"depth": depth, "local": local, "ns": ns,
-                "label_ja": label, "abstract": abstract}
+                "label_ja": label, "abstract": abstract,
+                "numeric": numeric}
 
     def _fact(self, element, start, end, value, dimension=""):
         return {"element": element, "context_start": start,
@@ -2805,7 +2839,7 @@ class BsPlSegmentFixTest(unittest.TestCase):
     def _build(self, trees, silver, linkroles=None, se_trees=None,
                segment_trees=None):
         cache = {
-            "instance": "main.xbrl", "extractor_version": 3,
+            "instance": "main.xbrl", "extractor_version": 4,
             "linkroles": linkroles or [], "trees": trees,
             "se_trees": se_trees or {}, "notes_trees": {},
             "notes_roles_all": [],

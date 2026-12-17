@@ -45,9 +45,10 @@ try:
 except ImportError:  # スクリプトとして直接実行された場合
     from common import main_instance_path, safe_extract_zip, silver_element
 
-# 版3: セグメント／注記ロールの期間様式判定を変更したため、
-# 旧キャッシュ（版2以下）を再利用しない
-EXTRACTOR_VERSION = 3
+# 版4: 行に数値型かどうか（numeric）を追加したため、旧キャッシュ
+# （版3以下）を再利用しない。TextBlock 接尾辞の無い拡張テキスト
+# 要素を数値行と誤認して NOTES_EMPTY にしていた欠陥の修正
+EXTRACTOR_VERSION = 4
 TARGET_PATTERNS = [
     ("BS", ("BalanceSheet", "FinancialPosition", "貸借対照表", "財政状態計算書")),
     ("PL", ("StatementOfIncome", "ProfitOrLoss", "損益計算書")),
@@ -224,6 +225,7 @@ def main():
                     "ns": qn.namespaceURI,
                     "label_ja": label_of(concept, preferred),
                     "abstract": bool(concept.isAbstract),
+                    "numeric": bool(getattr(concept, "isNumeric", False)),
                 })
                 children = rs.fromModelObject(concept)
                 children.sort(key=lambda r: (r.order if r.order is not None else 0))

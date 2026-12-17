@@ -179,7 +179,7 @@ except ImportError:  # スクリプトとして直接実行された場合
     from extractors.common import silver_element as _silver_element
     from extractors.common import silver_member
 
-GENERATOR_VERSION = "statements-generator-25"
+GENERATOR_VERSION = "statements-generator-26"
 HF_DATASET = "Yoshi-Dai/financial-lakehouse-v2"
 _PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 EXTRACTOR_DIR = os.path.join(_PACKAGE_DIR, "extractors")
@@ -433,7 +433,7 @@ def extract_tree(doc_id, instance=None):
         # 取得の一時失敗で空ツリーが固定されると、諸表のある書類が
         # NO_STATEMENTS の partial として残る（2021-04 の94件）。
         if not cached.get("error") \
-                and cached.get("extractor_version", 0) >= 3 and (
+                and cached.get("extractor_version", 0) >= 4 and (
                 cached.get("instance") == instance["filename"]
                 if instance is not None
                 else _tree_cache_ok(out, doc_id)):
@@ -1455,7 +1455,12 @@ def build(doc_id, catalog, silver_rows):
         for r in rows_raw[items_idx + 1:]:
             if r["depth"] <= items_depth:
                 break
-            if r["local"].endswith("TextBlock"):
+            if r["local"].endswith("TextBlock") or (
+                    r.get("numeric") is False and not r["abstract"]
+                    and not is_scaffold(r["local"])):
+                # 本文テキストの節見出し。拡張要素は TextBlock 接尾辞を
+                # 持たない形（誤記 TextBlok を含む）があるため、名前で
+                # なく要素型（numeric）で判定する
                 cur = {"section_element": silver_element(r["ns"], r["local"]),
                        "section_label_ja": r["label_ja"], "role": uri,
                        "_rows": []}
@@ -1474,7 +1479,9 @@ def build(doc_id, catalog, silver_rows):
         # 数値項目行（非抽象行）を持つ節だけが構造化の対象。
         # 本文テキストだけの節はテキスト層の範囲として残さない。
         sections = [sec for sec in sections
-                    if any(not r["abstract"] for r in sec["_rows"])]
+                    if any(not r["abstract"]
+                           and r.get("numeric", True)
+                           for r in sec["_rows"])]
         if not sections:
             continue
         dim = "" if basis == "consolidated" else \
@@ -1495,7 +1502,8 @@ def build(doc_id, catalog, silver_rows):
         for sec in sections:
             rows = []
             for r in sec.pop("_rows"):
-                el = None if r["abstract"] else \
+                el = None if r["abstract"] or \
+                    r.get("numeric", True) is False else \
                     silver_element(r["ns"], r["local"])
                 values = []
                 for cands in period_cands:

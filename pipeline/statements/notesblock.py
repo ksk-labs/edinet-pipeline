@@ -141,7 +141,7 @@ _SINGLE_CLAUSE_PREFIX_RE = re.compile(
     r"(?:は|が|も|については|に関しては|におきましては)|"
     r"当(?:社グループ|社|グループ)の(?:報告|事業)?|"
     r"当(?:期|年度|連結会計年度|事業年度|会計期間)"
-    r"(?:は|も|においては|では|については|に関しては))|"
+    r"(?:は|も|においては|では|については|に関しては|より|から))|"
     # 対比・比較の後に自社／現在が来る形
     r"[^、。]{1,24}と異なり当(?:社グループ|社)(?:は|が)|"
     r"[^、。]{1,24}(?:と比較し|と比較して|と同様に|に引き続き)"
@@ -149,7 +149,10 @@ _SINGLE_CLAUSE_PREFIX_RE = re.compile(
     # 現在まで続く起点
     r"(?:創業当初|設立当初|当初|従来|以前)から"
     r"(?:当(?:社グループ|社)(?:は|が))?|"
-    # 事業名の「の」（飲食事業の単一セグメント等）
+    # 事業名の「の」（飲食事業の単一セグメント等）。自社主題の
+    # 後に事業名が続く形（当社グループは衣料品販売事業の単一
+    # セグメントであるため…）も同じ正規形である
+    r"(?:当(?:社グループ|社|グループ)(?:は|が))?"
     r"[^、。はがをにへとで]{1,30}事業の|"
     r")$")
 # 言及より前の節にある仮定・条件の標識。前の節が仮定・条件で
@@ -221,7 +224,9 @@ _SINGLE_PREDICATE_RE = re.compile(
 # 理由の述語は記載省略等の後続節が続く場合だけ肯定である
 _SINGLE_REASON_RE = re.compile(
     r"^(?:であるため|のため|となるため|から発生しているため|"
-    r"で組織されているため)")
+    r"で組織されているため|でありますので|でありますから|"
+    r"でありますことから|であることから|であるので|であるから|"
+    r"である為|ですので|ですから)")
 # 後続節の限定形: 記載省略・開示、すなわち事業活動、多岐。
 # 複数事業の肯定（3つの事業を営んでおります等）はこの形に
 # 一致しないため立てない
@@ -1309,9 +1314,10 @@ _DIMENSION_NOUN_RE = re.compile(
     r"周波数|波長|振幅|周期|件数|人数|社数|個数|名数|株数|"
     r"株式数|台数|店舗数|世帯数|戸数|頭数|回数|口数|席数|室数|"
     r"棟数|筆数|本数|枚数|ポイント数|従業員数|オプション数|"
-    # 量・度・数で終わる見出しは数量・物理量・件数の宣言であり
-    # 金額ではない（制度・年度・程度・限度は除く）
-    r"子会社数|単位数|力|量|数|"
+    # 量・度・数・さで終わる見出しは数量・物理量・件数の宣言で
+    # あり金額ではない（制度・年度・程度・限度は除く。明るさ・
+    # 重さ・速さ等の物理量名詞、歩留まり等の比率名詞を含む）
+    r"子会社数|単位数|歩留まり|力|量|数|さ|"
     r"(?<![制年程限])度)$")
 
 
@@ -1366,7 +1372,8 @@ _UNIT_TAIL_RE = re.compile(
 # 等価接尾でない修飾」という構造で止める
 _UNIT_MODIFIER = (
     r"(?:未満|以下|以上|以内|超え|超|余り|余|ほど|くらい|"
-    r"ぐらい|近辺|前後|程度|概算|概数|およそ|ほぼ|約|弱|強|"
+    r"ぐらい|近辺|前後|程度|概算|概数|概ね|おおむね|およそ|"
+    r"ほぼ|約|弱|強|"
     r"水準|規模|見込み|見込|見通し|予定|予想|予測|目標|計画|"
     r"予算|上限|下限|最大|最小|暫定|速報|未監査|監査前|"
     r"確定前|修正前|訂正前|換算前|切り捨て前|切捨て前|"
@@ -1425,6 +1432,18 @@ def _modified_unit_value(core):
     if m:
         v = _parse_unit_expr(m.group(1))
         return v if v is not None else f"unknown:{core}"
+    # 前置修飾の一般形: 等価と確定できる接頭（範囲・期間・換算
+    # 完了・調整完了）以外が単位核の前に付く形は、修飾の言い
+    # 換え（概ね百万円・年換算百万円等）によらず止める。単位核
+    # そのもの（米ドル等の外貨名を含む）は対象にしない
+    if not _UNIT_CORE_FULL_RE.match(core):
+        m = re.fullmatch(
+            r"(.+?)((?:" + _UNIT_MULTIPLIER + r")?"
+            + _UNIT_ANY_CORE + r")", core)
+        if m and m.group(1) not in (
+                "連結", "個別", "合計", "当期", "前期", "換算後",
+                "円換算後", "調整後", "消去後", "控除後"):
+            return f"unknown:{core}"
     if core in ("換算前", "換算前額", "未換算"):
         return f"unknown:{core}"
     return None
@@ -1547,7 +1566,8 @@ def _label_units(texts):
             + _UNIT_MODIFIER
             + r"|(?:" + _UNIT_MODIFIER
             + r"|月額|年額|日額|週額|月次|年次|日次|週次|"
-            r"税引前|控除前|調整前|消去前|未換算)(?:金額|額)?"
+            r"年換算|月換算|日換算|税引前|控除前|調整前|消去前|"
+            r"未換算)(?:金額|額)?"
             r"(?:(?:" + _UNIT_MULTIPLIER + r")?"
             + _UNIT_CURRENCY + r")"
             r"|(?:ドル|ユーロ|ポンド|ウォン|バーツ|ルピー|"
@@ -1564,13 +1584,6 @@ def _label_units(texts):
         if m:
             units.add(f"unknown:{m.group(1)}")
     return units
-
-
-def _label_yen_units(texts):
-    """ラベル単位のうち円金額のものだけ（金額見出し判定用）。"""
-    return {u for u in _label_units(texts)
-            if isinstance(u, int)
-            or (isinstance(u, str) and re.fullmatch(r"\d+/.+", u))}
 
 
 def _segment_unit(label_texts, header, rows, inherited, context=None):
@@ -1663,10 +1676,6 @@ def _row_unit(label):
                  t):
         return ("percent", 1)
     return None
-
-
-def _parse_grid_table(tbl, inherited_unit):
-    return _parse_grid_rows(_grid(tbl), inherited_unit)
 
 
 def _parse_grid_rows(rows, inherited_unit):
@@ -3237,7 +3246,6 @@ def _transposed_segment(rows, inherited_unit, context):
     return out
 
 
-
 def _amount_values(cells, unit):
     """期間列セルの金額変換。読めなければ None。"""
     values = []
@@ -3646,7 +3654,6 @@ def _transposed_period_metric(rows, inherited_unit, context):
         out.append((pi, {"columns": columns, "rows": out_rows,
                          "unit_yen": unit}))
     return out
-
 
 
 def _split_period_columns(rows):
