@@ -141,7 +141,7 @@ _SINGLE_CLAUSE_PREFIX_RE = re.compile(
     r"(?:は|が|も|については|に関しては|におきましては)|"
     r"当(?:社グループ|社|グループ)の(?:報告|事業)?|"
     r"当(?:期|年度|連結会計年度|事業年度|会計期間)"
-    r"(?:は|も|においては|では|については|に関しては))|"
+    r"(?:は|も|においては|では|については|に関しては|より|から))|"
     # 対比・比較の後に自社／現在が来る形
     r"[^、。]{1,24}と異なり当(?:社グループ|社)(?:は|が)|"
     r"[^、。]{1,24}(?:と比較し|と比較して|と同様に|に引き続き)"
@@ -149,7 +149,10 @@ _SINGLE_CLAUSE_PREFIX_RE = re.compile(
     # 現在まで続く起点
     r"(?:創業当初|設立当初|当初|従来|以前)から"
     r"(?:当(?:社グループ|社)(?:は|が))?|"
-    # 事業名の「の」（飲食事業の単一セグメント等）
+    # 事業名の「の」（飲食事業の単一セグメント等）。自社主題の
+    # 後に事業名が続く形（当社グループは衣料品販売事業の単一
+    # セグメントであるため…）も同じ正規形である
+    r"(?:当(?:社グループ|社|グループ)(?:は|が))?"
     r"[^、。はがをにへとで]{1,30}事業の|"
     r")$")
 # 言及より前の節にある仮定・条件の標識。前の節が仮定・条件で
@@ -221,7 +224,9 @@ _SINGLE_PREDICATE_RE = re.compile(
 # 理由の述語は記載省略等の後続節が続く場合だけ肯定である
 _SINGLE_REASON_RE = re.compile(
     r"^(?:であるため|のため|となるため|から発生しているため|"
-    r"で組織されているため)")
+    r"で組織されているため|でありますので|でありますから|"
+    r"でありますことから|であることから|であるので|であるから|"
+    r"である為|ですので|ですから)")
 # 後続節の限定形: 記載省略・開示、すなわち事業活動、多岐。
 # 複数事業の肯定（3つの事業を営んでおります等）はこの形に
 # 一致しないため立てない
@@ -1566,13 +1571,6 @@ def _label_units(texts):
     return units
 
 
-def _label_yen_units(texts):
-    """ラベル単位のうち円金額のものだけ（金額見出し判定用）。"""
-    return {u for u in _label_units(texts)
-            if isinstance(u, int)
-            or (isinstance(u, str) and re.fullmatch(r"\d+/.+", u))}
-
-
 def _segment_unit(label_texts, header, rows, inherited, context=None):
     """セグメント表の単位とラベル単位の不一致か。
 
@@ -1663,10 +1661,6 @@ def _row_unit(label):
                  t):
         return ("percent", 1)
     return None
-
-
-def _parse_grid_table(tbl, inherited_unit):
-    return _parse_grid_rows(_grid(tbl), inherited_unit)
 
 
 def _parse_grid_rows(rows, inherited_unit):
@@ -3237,7 +3231,6 @@ def _transposed_segment(rows, inherited_unit, context):
     return out
 
 
-
 def _amount_values(cells, unit):
     """期間列セルの金額変換。読めなければ None。"""
     values = []
@@ -3646,7 +3639,6 @@ def _transposed_period_metric(rows, inherited_unit, context):
         out.append((pi, {"columns": columns, "rows": out_rows,
                          "unit_yen": unit}))
     return out
-
 
 
 def _split_period_columns(rows):
