@@ -729,6 +729,57 @@ class GeneratorFixTest(unittest.TestCase):
         self.assertTrue(any(r.startswith("NOTES_EMPTY")
                             for r in reasons), reasons)
 
+    def test_notes_empty_nil_only_is_source_side(self):
+        # 数値行の事実が原典で nil と明示され Silver に値が無い
+        # 注記は、源泉に値が無い形であり NOTES_EMPTY にしない。
+        # Silver に値があるのに結合できない場合は従来どおり残す
+        jpcrp = "http://x/taxonomy/jpcrp_cor"
+        jppfs = ("http://disclosure.edinet-fsa.go.jp/taxonomy/"
+                 "jppfs/2025-11-01/jppfs_cor")
+        uri = "http://x/role/jpcrp/rol_NotesBalanceSheet"
+        rows = [self._row("NotesBalanceSheetLineItems", jpcrp, "",
+                          depth=0, abstract=True, numeric=False),
+                self._row("NotesRegardingGuaranteeTextBlock",
+                          jpcrp, "保証債務", numeric=False),
+                self._row("GuaranteeObligations", jppfs, "保証債務額")]
+        notes_trees = {uri: {"kind": "BS", "basis": "non_consolidated",
+                             "definition": None, "rows": rows}}
+        zip_path = os.path.join(self.workspace, "zips", "D1.zip")
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr(
+                "XBRL/PublicDoc/main.xbrl",
+                '<xbrl xmlns:jppfs_cor="http://disclosure.edinet-fsa'
+                '.go.jp/taxonomy/jppfs/2025-11-01/jppfs_cor"'
+                ' xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+                '<jppfs_cor:GuaranteeObligations xsi:nil="true"'
+                ' contextRef="c1" unitRef="JPY"/></xbrl>')
+        doc, _stats, _status, reasons = self._build(
+            {}, notes_trees, {}, [])
+        self.assertFalse(any(r.startswith("NOTES_EMPTY")
+                             for r in reasons), reasons)
+        silver = [self._fact("jppfs_cor:GuaranteeObligations",
+                             "2020-03-31", "2020-03-31", 10.0)]
+        doc, _stats, _status, reasons = self._build(
+            {}, notes_trees, {}, silver)
+        self.assertTrue(any(r.startswith("NOTES_EMPTY")
+                            for r in reasons), reasons)
+        # 同一要素が値つきでも現れる場合は nil のみと扱わない
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr(
+                "XBRL/PublicDoc/main.xbrl",
+                '<xbrl xmlns:jppfs_cor="http://disclosure.edinet-fsa'
+                '.go.jp/taxonomy/jppfs/2025-11-01/jppfs_cor"'
+                ' xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+                '<jppfs_cor:GuaranteeObligations xsi:nil="true"'
+                ' contextRef="c1" unitRef="JPY"/>'
+                '<jppfs_cor:GuaranteeObligations contextRef="c2"'
+                ' unitRef="JPY">10</jppfs_cor:GuaranteeObligations>'
+                '</xbrl>')
+        doc, _stats, _status, reasons = self._build(
+            {}, notes_trees, {}, [])
+        self.assertTrue(any(r.startswith("NOTES_EMPTY")
+                            for r in reasons), reasons)
+
     def test_notesblock_zip_missing_reason_coded(self):
         # 注記ブロック要素があるのに zip が無い場合は無音にしない
         os.remove(os.path.join(self.workspace, "zips", "D1.zip"))
