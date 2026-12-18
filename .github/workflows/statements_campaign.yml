@@ -8,6 +8,11 @@ name: statements_campaign
 #   partial / failed は理由コードつきで台帳に残して再実行で再試行する。
 #   HF へのコミットは checkpoint_docs 件ごとにまとめる。
 # - aggregate: 台帳と書類 JSON を突き合わせ、会社ファイルと索引を再構築する。
+#   入力リビジョンを1つ固定し、会社キーで16シャードに分けて並行集約し、
+#   索引断片を統合して index.json を置く。単独ジョブでは書類88,070件・
+#   4.0GBの取得が支配的で350分上限に収まらなかった（2026-12-18 実測）。
+#   シャード並行16のコミット間隔600秒は予算100件/時からの導出であり、
+#   詳細は campaign.py の定数を参照。
 # - daily: 段階4 日次差分。catalog の新規書類をマニフェストへ追加し、
 #   当月・前月の未完了分を生成して、索引と食い違う会社だけ増分集約
 #   する。通常は daily_parse の後段で毎日実行され、ここは手動再実行用。
@@ -214,12 +219,43 @@ jobs:
             work/statements/out/statements/ledger/month=${{ matrix.month }}.summary.json
           if-no-files-found: warn
 
-  aggregate:
+  aggregate-plan:
     if: inputs.command == 'aggregate'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      revision: ${{ steps.plan.outputs.revision }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install huggingface_hub
+        run: pip install huggingface_hub==2.4.0
+      - name: Pin HF revision for all aggregate shards
+        id: plan
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          set -euo pipefail
+          revision="$(python -c "from huggingface_hub import HfApi; print(HfApi().repo_info('Yoshi-Dai/financial-lakehouse-v2', repo_type='dataset').sha)")"
+          if ! [[ "$revision" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "unexpected HF revision: $revision" >&2
+            exit 1
+          fi
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+
+  aggregate:
+    if: inputs.command == 'aggregate'
+    needs: aggregate-plan
+    runs-on: ubuntu-latest
     timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 16
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
     concurrency:
-      group: statements-aggregate
+      group: statements-aggregate-${{ matrix.shard }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v4
@@ -228,29 +264,79 @@ jobs:
           python-version: "3.12"
       - name: Install dependencies
         run: pip install -r requirements.txt
-      - name: Aggregate company files and index
+      - name: Aggregate one shard of company files
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           INCLUDE_PARTIAL: ${{ inputs.include_partial }}
+          REVISION: ${{ needs.aggregate-plan.outputs.revision }}
+          SHARD: ${{ matrix.shard }}
           STATEMENTS_SUCCESS_MARKER: ${{ inputs.success_marker }}
         run: |
           set -euo pipefail
           mkdir -p work
-          args=(aggregate --work-dir work/statements --upload)
+          args=(aggregate --work-dir work/statements --upload
+                --shard "$SHARD" --shards 16 --revision "$REVISION"
+                --publish-chunk 500 --publish-min-interval-sec 600)
           if [ "$INCLUDE_PARTIAL" = "true" ]; then
             args+=(--include-partial)
           fi
           python -m pipeline.statements.campaign "${args[@]}" \
-            2> >(tee work/statements-aggregate-stderr.log >&2) \
-            | tee work/statements-aggregate-result.json
-      - name: Upload aggregate evidence
+            2> >(tee "work/statements-aggregate-stderr-${SHARD}.log" >&2) \
+            | tee "work/statements-aggregate-result-${SHARD}.json"
+      - name: Upload aggregate shard fragment and evidence
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: statements-aggregate
+          name: statements-aggregate-fragment-${{ matrix.shard }}
           path: |
-            work/statements-aggregate-result.json
-            work/statements-aggregate-stderr.log
+            work/statements-aggregate-result-${{ matrix.shard }}.json
+            work/statements-aggregate-stderr-${{ matrix.shard }}.log
+            work/statements/failure.txt
+            work/statements/out/statements/index-fragment-${{ matrix.shard }}.json
+          if-no-files-found: warn
+
+  aggregate-index:
+    if: inputs.command == 'aggregate'
+    needs: [aggregate-plan, aggregate]
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    concurrency:
+      group: statements-aggregate-index
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Download aggregate shard fragments
+        uses: actions/download-artifact@v4
+        with:
+          pattern: statements-aggregate-fragment-*
+          path: work/fragments
+          merge-multiple: true
+      - name: Merge aggregate index fragments
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          REVISION: ${{ needs.aggregate-plan.outputs.revision }}
+          STATEMENTS_SUCCESS_MARKER: ${{ inputs.success_marker }}
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          python -m pipeline.statements.campaign aggregate-index \
+            --fragment-dir work/fragments \
+            --work-dir work/statements --revision "$REVISION" --upload \
+            2> >(tee work/statements-aggregate-index-stderr.log >&2) \
+            | tee work/statements-aggregate-index-result.json
+      - name: Upload aggregate index evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: statements-aggregate-index
+          path: |
+            work/statements-aggregate-index-result.json
+            work/statements-aggregate-index-stderr.log
             work/statements/failure.txt
             work/statements/out/statements/index.json
           if-no-files-found: warn
