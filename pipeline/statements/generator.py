@@ -1049,6 +1049,41 @@ def _instance_fact_values(zip_path, filename):
     return out
 
 
+def _instance_nil_elements(zip_path, filename):
+    """原典インスタンスで nil（値なし）と明示された要素の集合。
+
+    注記の数値行の事実が全て nil の書類は、源泉に値が無い形であり
+    結合の欠けではない。Silver は nil の事実を持たないため、原典で
+    確認する。読めない場合は空集合（従来どおり NOTES_EMPTY）。
+    """
+    import xml.etree.ElementTree as ET
+
+    try:
+        with zipfile.ZipFile(zip_path) as z:
+            name = next((n for n in z.namelist()
+                         if n == filename
+                         or n.endswith("/" + filename)), None)
+            if name is None:
+                return set()
+            data = z.read(name)
+        root = ET.fromstring(data)
+    except Exception:
+        return set()
+    out, valued = set(), set()
+    for el in root.iter():
+        if not el.tag.startswith("{"):
+            continue
+        ns, local = el.tag[1:].split("}", 1)
+        if el.get("{http://www.w3.org/2001/XMLSchema-instance}nil") \
+                in ("true", "1"):
+            out.add(silver_element(ns, local))
+        elif el.text and el.text.strip():
+            valued.add(silver_element(ns, local))
+    # 値つきでも現れる要素は nil のみとは言えない（Silver 側の
+    # 欠けを源泉側と誤認しない）
+    return out - valued
+
+
 def _build_jpfr_se(uri, tdata, sidx):
     """旧タクソノミ jpfr の SE を通常の SE 形式へ組み立てる。
 
@@ -1567,6 +1602,21 @@ def build(doc_id, catalog, silver_rows):
         # 混ざる形を含む。無音欠け防止）
         if not any(v is not None for sec in sections
                    for r in sec["rows"] for v in r["values"]):
+            # 数値行の事実が原典で全て nil と明示され、Silver にも
+            # その要素の値が一切無い場合は、源泉に値が無い注記で
+            # あり結合の欠けではない（本文テキストはテキスト層に
+            # 残る）。値が他期間・他次元にある場合は結合失敗として
+            # 従来どおり理由コードで残す
+            numeric_els = {r["element"] for sec in sections
+                           for r in sec["rows"]
+                           if r["element"] and not r["abstract"]}
+            nil_els = _instance_nil_elements(
+                os.path.join(BASE, "zips", f"{doc_id}.zip"),
+                tree.get("instance") or "") \
+                if numeric_els else set()
+            if numeric_els and numeric_els <= nil_els and not any(
+                    e in numeric_els for (e, _s, _en, _d) in sidx):
+                continue
             if any(form in uri for form in (
                     "Quarterly", "SemiAnnual")):
                 code = f"NOTES_ROLE_UNSUPPORTED:{uri.rsplit('/', 1)[-1]}"

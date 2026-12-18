@@ -1497,7 +1497,8 @@ def _unit_declaration_value(expr):
     m = re.fullmatch(
         r"(?:連結|個別|合計|当期|前期|換算後|円換算後|調整後|"
         r"消去後|控除後)((?:" + _UNIT_MULTIPLIER + r")?(?:"
-        + _UNIT_CURRENCY + r"|" + _UNIT_FOREIGN + r"))", core)
+        + _UNIT_CURRENCY + r"|" + _UNIT_FOREIGN + r"))"
+        + _UNIT_SUFFIX, core)
     if m:
         # 等価と確定できる接頭は剥がし、単位核（倍率・通貨）を
         # 表単位と照合する。接頭つきでも倍率が異なれば止める
