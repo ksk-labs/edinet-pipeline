@@ -2064,10 +2064,11 @@ class FailureRecordTest(unittest.TestCase):
                             "workflows", "statements_campaign.yml")
         with open(path, encoding="utf-8") as fh:
             workflow = fh.read()
-        # manifest / run / aggregate / daily の4ジョブすべてが対象。
+        # manifest / run / aggregate シャード / aggregate 索引 /
+        # daily の5ジョブすべてが対象。
         self.assertEqual(
-            workflow.count("            work/statements/failure.txt"), 4)
-        self.assertEqual(workflow.count("-stderr"), 8)
+            workflow.count("            work/statements/failure.txt"), 5)
+        self.assertEqual(workflow.count("-stderr"), 10)
 
     def test_failure_record_published_to_hf_when_upload(self):
         # 成果物が読めない経路でもエラー本文を確認できるよう、
@@ -2239,12 +2240,12 @@ class FailureRecordTest(unittest.TestCase):
         # tee の出力先 work/ が無いと tee が起動直後に失敗し、
         # 結果印字の BrokenPipeError でジョブが落ちる。全ジョブの
         # tee ステップで先に作ること。manifest の索引取得ステップ分と
-        # 合わせて5か所。
+        # 合わせて6か所。
         path = os.path.join(os.path.dirname(__file__), "..", ".github",
                             "workflows", "statements_campaign.yml")
         with open(path, encoding="utf-8") as fh:
             workflow = fh.read()
-        self.assertEqual(workflow.count("mkdir -p work"), 5)
+        self.assertEqual(workflow.count("mkdir -p work"), 6)
 
 
 class WorkersPoolTest(RunMonthTestBase, unittest.TestCase):
@@ -2381,6 +2382,17 @@ class CommitRateLimitTest(unittest.TestCase):
             campaign.DEFAULT_CHECKPOINT_MIN_INTERVAL_SEC, 300)
         self.assertEqual(
             campaign.DEFAULT_AGGREGATE_MIN_INTERVAL_SEC, 45)
+        # aggregate は16シャード並行・間隔600秒で予算内。
+        self.assertIn("max-parallel: 16", workflow)
+        self.assertIn("--publish-min-interval-sec 600", workflow)
+        self.assertIn("--publish-chunk 500", workflow)
+        self.assertEqual(campaign.AGGREGATE_SHARDS, 16)
+        self.assertEqual(
+            campaign.DEFAULT_AGGREGATE_SHARD_MIN_INTERVAL_SEC, 600)
+        self.assertLessEqual(
+            campaign.AGGREGATE_SHARDS * 3600
+            / campaign.DEFAULT_AGGREGATE_SHARD_MIN_INTERVAL_SEC,
+            campaign.COMMIT_BUDGET_PER_HOUR)
         # 小さいジョブの回転（約10分・1コミット）でも予算内。
         self.assertLessEqual(8 * 6, campaign.COMMIT_BUDGET_PER_HOUR)
 
@@ -2424,6 +2436,263 @@ class ShardingTest(unittest.TestCase):
         self.assertIn("statements/index.json", paths)
         self.assertTrue(os.path.exists(os.path.join(
             tmp, "out", "company", "E00", "E00001.json")))
+
+
+class ShardAggregateTest(unittest.TestCase):
+    """シャード集約の和集合が従来の全社集約と一致すること。
+
+    書類 JSON 側のコードで最終会社キーが別シャードになる書類
+    （foreign）を含め、索引統合で会社が完成することも確かめる。
+    """
+
+    def _build_input(self, tmp):
+        input_dir = os.path.join(tmp, "in")
+        # foreign 書類のマニフェスト会社キーと最終会社キーが
+        # 4シャードで別になる提出者コードを選ぶ。
+        foreign_edinet = next(
+            f"E{i:05d}" for i in range(100, 1000)
+            if campaign._aggregate_shard(f"E{i:05d}", 4)
+            != campaign._aggregate_shard("G99999", 4))
+        specs = [
+            # doc_id, manifest上書き, doc上書き, status
+            ("DOC1", {}, {}, "ok"),
+            ("DOC2", {"period_start": "2024-04-01",
+                      "period_end": "2025-03-31"}, {}, "ok"),
+            ("DOC3", {"edinet_code": "E00002"},
+             {"edinet_code": "E00002"}, "ok"),
+            ("DOC4", {"edinet_code": "E00002"},
+             {"edinet_code": "E00002"}, "partial"),
+            ("FUND1", {"edinet_code": "E00009", "fund_code": "G00001",
+                       "ordinance_code": "030"},
+             {"edinet_code": "E00009", "fund_code": "G00001"}, "ok"),
+            # マニフェストに fund_code が無く、書類側で最終キーが
+            # G99999 になる foreign 書類。
+            ("FOREIGN1", {"edinet_code": foreign_edinet},
+             {"edinet_code": foreign_edinet, "fund_code": "G99999"},
+             "ok"),
+            ("FOREIGN2", {"edinet_code": foreign_edinet,
+                          "fund_code": "G99999", "ordinance_code": "030"},
+             {"edinet_code": foreign_edinet, "fund_code": "G99999"},
+             "ok"),
+        ]
+        manifest = campaign.build_manifest(
+            [_index_row(doc_id, **over) for doc_id, over, _d, _s in specs])
+        campaign.write_jsonl(os.path.join(input_dir, "manifest.jsonl"),
+                             manifest)
+        entries = []
+        for doc_id, _over, doc_over, status in specs:
+            doc = AggregateTest()._doc(doc_id, status)
+            doc.update(doc_over)
+            path = os.path.join(input_dir, "doc", "2026-11",
+                                f"{doc_id}.json")
+            campaign.write_json(path, doc)
+            with open(path, "rb") as fh:
+                sha = hashlib.sha256(fh.read()).hexdigest()
+            entries.append({"doc_id": doc_id, "status": status,
+                            "reasons": [], "sha256": sha,
+                            "processed_at": "2026-12-12T00:00:00+00:00"})
+        entries.append({"doc_id": "ORPHAN", "status": "ok", "reasons": [],
+                        "sha256": "0" * 64,
+                        "processed_at": "2026-12-12T00:00:00+00:00"})
+        campaign.write_jsonl(
+            os.path.join(input_dir, "ledger", "month=2026-11.jsonl"),
+            entries)
+        return input_dir
+
+    def _company_files(self, out_dir):
+        found = {}
+        for root, _dirs, names in os.walk(os.path.join(out_dir, "company")):
+            for name in names:
+                path = os.path.join(root, name)
+                with open(path, "rb") as fh:
+                    found[os.path.relpath(path, out_dir)] = fh.read()
+        return found
+
+    def test_shards_union_equals_full_aggregate(self):
+        for include_partial in (False, True):
+            with self.subTest(include_partial=include_partial):
+                tmp = tempfile.mkdtemp()
+                self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+                input_dir = self._build_input(tmp)
+                full_out = os.path.join(tmp, "full")
+                campaign.run_aggregate(
+                    work_dir=os.path.join(tmp, "work-full"),
+                    input_dir=input_dir, out_dir=full_out,
+                    include_partial=include_partial)
+                fragment_dir = os.path.join(tmp, "fragments")
+                shard_out = os.path.join(tmp, "shard-out")
+                foreign_total = 0
+                for shard in range(4):
+                    result = campaign.run_aggregate(
+                        work_dir=os.path.join(tmp, f"work-{shard}"),
+                        input_dir=input_dir, out_dir=shard_out,
+                        include_partial=include_partial,
+                        shard=shard, shards=4)
+                    foreign_total += result["foreign_documents"]
+                    nested = os.path.join(fragment_dir, f"shard{shard}")
+                    os.makedirs(nested, exist_ok=True)
+                    shutil.copy(result["fragment_path"], nested)
+                self.assertEqual(foreign_total, 1)
+                merged = campaign.run_aggregate_index(
+                    fragment_dir, work_dir=os.path.join(tmp, "work-index"),
+                    input_dir=input_dir, out_dir=shard_out)
+                with open(os.path.join(full_out, "index.json"),
+                          encoding="utf-8") as fh:
+                    full_index = json.load(fh)
+                with open(os.path.join(shard_out, "index.json"),
+                          encoding="utf-8") as fh:
+                    shard_index = json.load(fh)
+                self.assertEqual(shard_index, full_index)
+                self.assertEqual(self._company_files(shard_out),
+                                 self._company_files(full_out))
+                self.assertEqual(merged["companies"],
+                                 len(full_index["companies"]))
+                self.assertEqual(full_index["orphan_excluded"], 1)
+                self.assertEqual(
+                    full_index["generated_at"],
+                    "2026-12-12T00:00:00+00:00")
+
+    def test_aggregate_is_deterministic(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        input_dir = self._build_input(tmp)
+        outputs = []
+        for name in ("one", "two"):
+            out_dir = os.path.join(tmp, name)
+            campaign.run_aggregate(
+                work_dir=os.path.join(tmp, f"work-{name}"),
+                input_dir=input_dir, out_dir=out_dir)
+            outputs.append(self._company_files(out_dir))
+        self.assertEqual(outputs[0], outputs[1])
+
+    def test_resume_skips_already_published_files(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        input_dir = self._build_input(tmp)
+        first_out = os.path.join(tmp, "first")
+        campaign.run_aggregate(
+            work_dir=os.path.join(tmp, "work-first"),
+            input_dir=input_dir, out_dir=first_out)
+
+        def blob_id(payload):
+            header = b"blob " + str(len(payload)).encode() + b"\0"
+            return hashlib.sha1(header + payload).hexdigest()
+
+        remote = {}
+        for rel, payload in self._company_files(first_out).items():
+            remote["statements/" + rel.replace(os.sep, "/")] = payload
+        with open(os.path.join(first_out, "index.json"), "rb") as fh:
+            remote[campaign.INDEX_PATH] = fh.read()
+
+        class FakeApi:
+            def __init__(self):
+                self.commits = []
+
+            def list_repo_tree(self, repo_id, path_in_repo=None,
+                               repo_type=None, recursive=False,
+                               revision=None):
+                return [SimpleNamespace(path=path,
+                                        blob_id=blob_id(payload),
+                                        lfs=None)
+                        for path, payload in remote.items()
+                        if path.startswith("statements/company/")]
+
+            def get_paths_info(self, repo_id, paths, repo_type=None,
+                               revision=None):
+                return [SimpleNamespace(path=path,
+                                        blob_id=blob_id(remote[path]),
+                                        lfs=None) for path in paths]
+
+            def create_commit(self, **kwargs):
+                self.commits.append(kwargs)
+                return SimpleNamespace(commit_url="https://example.invalid")
+
+        api = FakeApi()
+        result = campaign.run_aggregate(
+            work_dir=os.path.join(tmp, "work-resume"),
+            input_dir=input_dir, out_dir=os.path.join(tmp, "resume"),
+            upload=True, publish_min_interval_sec=0, api=api)
+        self.assertEqual(result["changed_companies"], 0)
+        self.assertFalse(result["index_changed"])
+        self.assertEqual(api.commits, [])
+
+    def test_shard_downloads_only_its_documents_at_pinned_revision(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        input_dir = self._build_input(tmp)
+        fixture = {}
+        for root, _dirs, names in os.walk(input_dir):
+            for name in names:
+                path = os.path.join(root, name)
+                rel = os.path.join("statements", os.path.relpath(path, input_dir))
+                with open(path, "rb") as fh:
+                    fixture[rel.replace(os.sep, "/")] = fh.read()
+        downloaded = []
+
+        def fake_download(repo_id, filename, repo_type=None,
+                          revision=None, local_dir=None):
+            downloaded.append((filename, revision))
+            local = os.path.join(local_dir, filename)
+            os.makedirs(os.path.dirname(local), exist_ok=True)
+            with open(local, "wb") as fh:
+                fh.write(fixture[filename])
+            return local
+
+        api = mock.Mock()
+        api.repo_info.return_value = SimpleNamespace(sha="a" * 40)
+        api.list_repo_tree.return_value = [SimpleNamespace(
+            path="statements/ledger/month=2026-11.jsonl")]
+        shard = campaign._aggregate_shard("E00001", 4)
+        with mock.patch.object(campaign, "hf_hub_download",
+                               side_effect=fake_download):
+            result = campaign.run_aggregate(
+                work_dir=os.path.join(tmp, "work"), out_dir=os.path.join(
+                    tmp, "out"), shard=shard, shards=4, api=api)
+        self.assertEqual(result["revision"], "a" * 40)
+        self.assertTrue(all(revision == "a" * 40
+                            for _path, revision in downloaded))
+        doc_paths = sorted(path for path, _rev in downloaded
+                           if "/doc/" in path)
+        rows, entries = campaign._load_manifest_ledger(input_dir)
+        targets, _orphan = campaign._aggregate_targets(
+            rows, entries, shard=shard, shards=4)
+        self.assertEqual(doc_paths, sorted(
+            f"statements/doc/2026-11/{doc_id}.json"
+            for doc_id in targets))
+        self.assertIn("statements/doc/2026-11/DOC1.json", doc_paths)
+        self.assertLess(len(doc_paths), 7)
+        self.assertTrue(os.path.exists(result["fragment_path"]))
+
+    def test_index_merge_rejects_missing_or_inconsistent_fragments(self):
+        tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
+        input_dir = self._build_input(tmp)
+        fragment_dir = os.path.join(tmp, "fragments")
+        os.makedirs(fragment_dir)
+        for shard in range(3):
+            result = campaign.run_aggregate(
+                work_dir=os.path.join(tmp, f"work-{shard}"),
+                input_dir=input_dir, out_dir=os.path.join(tmp, "out"),
+                shard=shard, shards=4)
+            shutil.copy(result["fragment_path"], fragment_dir)
+        with self.assertRaises(ValueError):
+            campaign.run_aggregate_index(
+                fragment_dir, work_dir=os.path.join(tmp, "work-index"),
+                input_dir=input_dir, out_dir=os.path.join(tmp, "out"))
+        result = campaign.run_aggregate(
+            work_dir=os.path.join(tmp, "work-3"), input_dir=input_dir,
+            out_dir=os.path.join(tmp, "out"), shard=3, shards=4)
+        shutil.copy(result["fragment_path"], fragment_dir)
+        fragment_path = os.path.join(fragment_dir, "index-fragment-0.json")
+        with open(fragment_path, encoding="utf-8") as fh:
+            fragment = json.load(fh)
+        fragment["orphan_excluded"] += 1
+        campaign.write_json(fragment_path, fragment)
+        with self.assertRaises(ValueError):
+            campaign.run_aggregate_index(
+                fragment_dir, work_dir=os.path.join(tmp, "work-index"),
+                input_dir=input_dir, out_dir=os.path.join(tmp, "out"))
+
 
 class DailyTest(unittest.TestCase):
     """段階4 日次差分。新規追加・対象月・増分集約の判定。"""

@@ -26,7 +26,11 @@
   statements/company/<キー先頭3文字>/<キー>.json（会社キーは全件で
   11,430件あり平坦では上限を超える。先頭3文字の最大は929件）と
   statements/index.json を決定的に再構築する。既定では ok 分だけを入れ、
-  partial を含める場合は明示指定する。
+  partial を含める場合は明示指定する。全社集約は会社キーで16シャードへ
+  分け、各シャードが対象書類だけを取得して会社ファイルを配置し、
+  最後に索引断片を統合して index.json を置く（単独ジョブでは
+  書類88,070件・4.0GBの snapshot 取得が支配的で、350分上限に
+  収まらなかった。2026-12-18 実測）。
 """
 import argparse
 import concurrent.futures
@@ -94,10 +98,27 @@ DEFAULT_CHECKPOINT_DOCS = 500
 # （500件の生成自体が通常これより長く、間隔が効くのは生成が
 # 速い場合の歯止めである）。aggregate は単独実行でも予算を
 # 超えない 3600 / 100 = 36 秒を切り上げて45秒とする。
+# aggregate のシャードは16並行のため、同じ導出で
+# 16 * 3600 / 100 = 576 秒を切り上げて600秒とする。
 # 並行度を変える場合はこの導出で間隔も変える。
 COMMIT_BUDGET_PER_HOUR = 100
 DEFAULT_CHECKPOINT_MIN_INTERVAL_SEC = 300
 DEFAULT_AGGREGATE_MIN_INTERVAL_SEC = 45
+DEFAULT_AGGREGATE_SHARD_MIN_INTERVAL_SEC = 600
+# aggregate のシャード数。2026-12-18 実測で対象は ok 書類87,191件・
+# 10,885社であり、16シャードでは1シャードあたり書類5,101〜5,825件・
+# 630〜713社に分かれる（会社キーの SHA-256 剰余。均衡は実測）。
+# 単独ジョブの前段306分は snapshot 取得（書類88,070件・4.0GB）が
+# 支配的で、計画・構築の読み書きは標本実測の換算で約12分だった。
+# シャード化で取得・構築・配置のすべてが約1/16になり、1ジョブは
+# 取得約18分（単独時の約5件/秒換算）＋配置（500社/コミットで
+# 最大2コミット、間隔600秒）でも1時間以内に収まる。350分上限に
+# 対して6倍以上の余裕があり、書類数が数倍になっても収まる。
+AGGREGATE_SHARDS = 16
+# 書類・台帳ファイルの並行取得数。snapshot_download の既定8並行では
+# 1ファイルごとの往復が支配的だったため、その2倍とする。
+# シャードあたり約5,500件を16並行で取得する。
+AGGREGATE_DOWNLOAD_WORKERS = 16
 # 429 の待ち合わせ上限。制限の窓は1時間であり、retry-after は
 # 最大でも約60分である。1回の待ちは窓＋余裕の65分、1回の配置
 # 呼び出しでの累計待ちは90分までとする。ジョブ timeout 350分に
@@ -1246,6 +1267,23 @@ def _index_document(entry, doc, sha256):
     }
 
 
+def _aggregate_shard(key, shards):
+    """会社キーから集約シャード番号を決定的に決める。"""
+    return int(hashlib.sha256(key.encode()).hexdigest()[:8], 16) % shards
+
+
+def _generated_at(entries):
+    """集約成果物の generated_at。入力だけで決まる値にする。
+
+    実行時刻を入れると再実行のたびに全会社ファイルが変わり、
+    配置済み判定ができず途中失敗からの再開で全量を再配置する。
+    対象書類の台帳 processed_at の最大値なら、入力が同じ限り
+    内容が一致し、既存ファイルのハッシュ比較で配置を飛ばせる。
+    """
+    return max((e.get("processed_at") or "" for e in entries),
+               default="") or None
+
+
 def aggregate_documents(manifest_rows, ledger_entries, documents,
                         include_partial=False):
     """台帳と書類 JSON から会社ファイルと索引の中身を作る。
@@ -1287,6 +1325,7 @@ def aggregate_documents(manifest_rows, ledger_entries, documents,
 
     companies = {}
     index_companies = {}
+    included_entries = []
     for key in sorted(by_company):
         items = sorted(
             by_company[key],
@@ -1294,6 +1333,7 @@ def aggregate_documents(manifest_rows, ledger_entries, documents,
                            x[0].get("period_end") or "",
                            x[2].get("submit_at") or "",
                            x[2].get("doc_id") or ""))
+        included_entries.extend(entry for _r, entry, _d, _s, _f in items)
         latest_fields = items[-1][4]
         companies[key] = {
             "schema_version": 1,
@@ -1302,7 +1342,8 @@ def aggregate_documents(manifest_rows, ledger_entries, documents,
             "fund_code": latest_fields.get("fund_code"),
             "sec_code": latest_fields.get("sec_code"),
             "filer_name": latest_fields.get("filer_name"),
-            "generated_at": _now(),
+            "generated_at": _generated_at(
+                [entry for _r, entry, _d, _s, _f in items]),
             "documents": [doc for _row, _entry, doc, _sha, _f in items],
         }
         index_companies[key] = {
@@ -1316,7 +1357,7 @@ def aggregate_documents(manifest_rows, ledger_entries, documents,
         }
     index = {
         "schema_version": 1,
-        "generated_at": _now(),
+        "generated_at": _generated_at(included_entries),
         "include_partial": include_partial,
         "orphan_excluded": len(orphan_excluded),
         "companies": index_companies,
@@ -1324,26 +1365,33 @@ def aggregate_documents(manifest_rows, ledger_entries, documents,
     return companies, index
 
 
-def _aggregate_plan(input_dir, include_partial=False):
-    """集約対象を1書類ずつ検証し、会社ごとのメタデータだけを保持する。
-
-    全書類 JSON をメモリへ載せないための前段。書類本体は会社ごとに
-    書き出す段階で改めて1件ずつ読む。
-    """
+def _load_manifest_ledger(input_dir):
     manifest_rows = read_jsonl(
         os.path.join(input_dir, "manifest.jsonl"), strict=True)
-    manifest = {r["doc_id"]: r for r in manifest_rows}
     entries = []
     ledger_dir = os.path.join(input_dir, "ledger")
     if os.path.isdir(ledger_dir):
         for name in sorted(os.listdir(ledger_dir)):
             if name.endswith(".jsonl"):
                 entries.extend(read_jsonl(os.path.join(ledger_dir, name)))
-    latest = latest_ledger_entries(entries)
+    return manifest_rows, entries
+
+
+def _aggregate_targets(manifest_rows, ledger_entries,
+                       include_partial=False, shard=None,
+                       shards=AGGREGATE_SHARDS):
+    """集約対象書類を (doc_id -> (マニフェスト行, 台帳行)) で返す。
+
+    シャード指定時はマニフェスト行の会社キーで振り分ける。書類
+    JSON 側のコードで最終会社キーが変わる書類は、振り分け先の
+    シャードで検出して索引統合側へ回す（run_aggregate 参照）ため、
+    ここでの振り分けは取得範囲の決定だけに使う。マニフェストに
+    無い台帳書類はシャードによらず orphan として数える。
+    """
+    manifest = {r["doc_id"]: r for r in manifest_rows}
+    latest = latest_ledger_entries(ledger_entries)
     included_statuses = ("ok", "partial") if include_partial else ("ok",)
-    by_company = defaultdict(list)
-    missing = []
-    mismatched = []
+    targets = {}
     orphan_excluded = []
     for doc_id, entry in sorted(latest.items()):
         if entry.get("status") not in included_statuses:
@@ -1352,6 +1400,28 @@ def _aggregate_plan(input_dir, include_partial=False):
             orphan_excluded.append(doc_id)
             continue
         row = manifest[doc_id]
+        if shard is not None and \
+                _aggregate_shard(_company_key(row), shards) != shard:
+            continue
+        targets[doc_id] = (row, entry)
+    return targets, orphan_excluded
+
+
+def _aggregate_plan(input_dir, include_partial=False, shard=None,
+                    shards=AGGREGATE_SHARDS):
+    """集約対象を1書類ずつ検証し、会社ごとのメタデータだけを保持する。
+
+    全書類 JSON をメモリへ載せないための前段。書類本体は会社ごとに
+    書き出す段階で改めて1件ずつ読む。
+    """
+    manifest_rows, entries = _load_manifest_ledger(input_dir)
+    targets, orphan_excluded = _aggregate_targets(
+        manifest_rows, entries, include_partial=include_partial,
+        shard=shard, shards=shards)
+    by_company = defaultdict(list)
+    missing = []
+    mismatched = []
+    for doc_id, (row, entry) in sorted(targets.items()):
         path = os.path.join(input_dir, "doc", row["submit_month"],
                             f"{doc_id}.json")
         if not os.path.exists(path):
@@ -1383,20 +1453,134 @@ def _aggregate_plan(input_dir, include_partial=False):
     return by_company, orphan_excluded
 
 
-def _write_json_if_changed(path, value):
-    """generated_at 以外が同じ既存ファイルは書き直さない。"""
-    if os.path.exists(path):
+def _download_repo_files(paths, local_dir, revision=None):
+    """HF のファイル列を並行取得し、無かったパス列を返す。
+
+    snapshot_download はリポジトリ全体のツリー列挙から始まるため、
+    対象が決まっている集約では使わない（2026-12-18 実測で、
+    台帳130件だけの snapshot でも7分以上ファイルが落ちてこなかった）。
+    """
+    def one(path):
         try:
-            with open(path, encoding="utf-8") as fh:
-                existing = json.load(fh)
-            strip = lambda v: {k: x for k, x in v.items()
-                               if k != "generated_at"}
-            if strip(existing) == strip(value):
-                return False
-        except Exception:
-            pass
-    write_json(path, value)
-    return True
+            _with_retry(
+                f"download {path}",
+                lambda: hf_hub_download(
+                    repo_id=V2_REPO, filename=path, repo_type="dataset",
+                    revision=revision, local_dir=local_dir))
+            return None
+        except EntryNotFoundError:
+            return path
+
+    with concurrent.futures.ThreadPoolExecutor(
+            max_workers=AGGREGATE_DOWNLOAD_WORKERS) as executor:
+        return [path for path in executor.map(one, paths) if path]
+
+
+def _fetch_manifest_ledger(work_dir, api=None, revision=None):
+    """マニフェストと台帳を固定リビジョンで取得する。
+
+    シャード間で入力が食い違わないよう、リビジョンを1つに固定して
+    全取得に使う。未指定なら現在の HEAD を固定する。
+    """
+    api = api or HfApi()
+    if revision is None:
+        revision = _with_retry(
+            "repo info",
+            lambda: api.repo_info(V2_REPO, repo_type="dataset")).sha
+    local_dir = os.path.join(work_dir, "aggregate-input")
+    ledger_paths = sorted(
+        item.path for item in _with_retry(
+            "ledger tree",
+            lambda: list(api.list_repo_tree(
+                V2_REPO, path_in_repo="statements/ledger",
+                repo_type="dataset", revision=revision)))
+        if item.path.endswith(".jsonl"))
+    missing = _download_repo_files(
+        [MANIFEST_PATH] + ledger_paths, local_dir, revision=revision)
+    if missing:
+        raise FileNotFoundError(
+            f"集約入力が取得できません: {missing[:20]}")
+    input_dir = os.path.join(local_dir, "statements")
+    manifest_rows, entries = _load_manifest_ledger(input_dir)
+    return input_dir, revision, manifest_rows, entries
+
+
+def _fetch_aggregate_input(work_dir, include_partial=False, shard=None,
+                           shards=AGGREGATE_SHARDS, api=None,
+                           revision=None):
+    """集約入力を取得する。書類は対象シャード分だけ落とす。"""
+    input_dir, revision, manifest_rows, entries = \
+        _fetch_manifest_ledger(work_dir, api=api, revision=revision)
+    targets, _orphan = _aggregate_targets(
+        manifest_rows, entries, include_partial=include_partial,
+        shard=shard, shards=shards)
+    doc_paths = [DOC_PATH.format(month=row["submit_month"], doc_id=doc_id)
+                 for doc_id, (row, _entry) in sorted(targets.items())]
+    missing = _download_repo_files(
+        doc_paths, os.path.join(work_dir, "aggregate-input"),
+        revision=revision)
+    if missing:
+        missing_ids = [path.rsplit("/", 1)[-1][:-len(".json")]
+                       for path in missing]
+        raise ValueError(
+            f"集約対象の書類 JSON が不足または不一致です: "
+            f"missing={missing_ids[:20]} mismatched=[]")
+    return input_dir, revision
+
+
+def _remote_hashes(api, revision=None):
+    """配置済み会社ファイルと索引のハッシュを path -> (blob, sha256)。
+
+    取得に失敗した場合は空を返し、全量配置へ倒す（内容は決定的な
+    ため、同一内容の再配置は HF 側の変更なし拒否でも吸収される）。
+    """
+    try:
+        items = list(api.list_repo_tree(
+            V2_REPO, path_in_repo="statements/company",
+            repo_type="dataset", recursive=True, revision=revision))
+        items += list(api.get_paths_info(
+            V2_REPO, [INDEX_PATH], repo_type="dataset",
+            revision=revision))
+    except Exception as exc:
+        print(f"warning: 配置済みハッシュを取得できませんでした: "
+              f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return {}
+    hashes = {}
+    for item in items:
+        lfs = getattr(item, "lfs", None)
+        sha256 = lfs.get("sha256") if isinstance(lfs, dict) else \
+            getattr(lfs, "sha256", None)
+        hashes[item.path] = (getattr(item, "blob_id", None), sha256)
+    return hashes
+
+
+def _already_published(local, remote):
+    """ローカルファイルが配置済み内容と一致するか。"""
+    if not remote:
+        return False
+    blob_id, sha256 = remote
+    with open(local, "rb") as fh:
+        payload = fh.read()
+    if sha256:
+        return hashlib.sha256(payload).hexdigest() == sha256
+    if not blob_id:
+        return False
+    header = b"blob " + str(len(payload)).encode() + b"\0"
+    return hashlib.sha1(header + payload).hexdigest() == blob_id
+
+
+def _publish_changed(files, message, api, publish_chunk,
+                     publish_min_interval_sec, remote_hashes):
+    """配置済みと一致するファイルを除いて配置し、配置件数を返す。"""
+    changed = [(path, local) for path, local in files
+               if not _already_published(local, remote_hashes.get(path))]
+    for start in range(0, len(changed), publish_chunk):
+        chunk = changed[start:start + publish_chunk]
+        text = message if len(files) == 1 else \
+            f"{message} {start + 1}-{start + len(chunk)} of {len(changed)}"
+        publish_files(chunk, text, api=api,
+                      min_interval_sec=publish_min_interval_sec)
+    return len(changed)
 
 
 def run_aggregate(work_dir="work/statements", input_dir=None,
@@ -1404,35 +1588,45 @@ def run_aggregate(work_dir="work/statements", input_dir=None,
                   publish_chunk=250,
                   publish_min_interval_sec=
                   DEFAULT_AGGREGATE_MIN_INTERVAL_SEC,
+                  shard=None, shards=AGGREGATE_SHARDS, revision=None,
                   api=None):
     """書類 JSON 群から会社ファイルと索引を再構築する。
 
+    shard 指定時は、そのシャードの会社ファイルだけを配置し、索引は
+    断片ファイル（index-fragment-<shard>.json）へ書く。索引の統合は
+    run_aggregate_index が担う。書類 JSON 側のコードで最終会社キーが
+    別シャードになる書類は配置せず、断片の foreign へ記録して統合側
+    で会社を完成させる（全書類はちょうど1シャードで検証されるため、
+    foreign の列挙は完全である）。
     書類本体は会社単位で逐次読み、全量をメモリへ載せない。
-    snapshot のダウンロード自体は全量分がディスクに残る。
     """
+    if shard is not None and not 0 <= shard < shards:
+        raise ValueError(f"shard は 0..{shards - 1} で指定してください: "
+                         f"{shard}")
     work_dir = os.path.abspath(work_dir)
     out_dir = os.path.abspath(out_dir or os.path.join(work_dir, "out",
                                                       "statements"))
     os.makedirs(work_dir, exist_ok=True)
     if not input_dir:
-        snapshot_dir = os.path.join(work_dir, "aggregate-snapshot")
-        _with_retry(
-            "statements snapshot",
-            lambda: snapshot_download(
-                repo_id=V2_REPO, repo_type="dataset",
-                local_dir=snapshot_dir,
-                allow_patterns=[MANIFEST_PATH,
-                                "statements/ledger/month=*.jsonl",
-                                "statements/doc/*/*.json"]))
-        input_dir = os.path.join(snapshot_dir, "statements")
+        input_dir, revision = _fetch_aggregate_input(
+            work_dir, include_partial=include_partial, shard=shard,
+            shards=shards, api=api, revision=revision)
     by_company, orphan_excluded = _aggregate_plan(
-        input_dir, include_partial=include_partial)
+        input_dir, include_partial=include_partial, shard=shard,
+        shards=shards)
     files = []
     index_companies = {}
+    foreign = []
     documents_count = 0
+    examined_entries = []
     for key in sorted(by_company):
         items = sorted(by_company[key], key=lambda x: x["sort_key"])
         documents_count += len(items)
+        examined_entries.extend(item["entry"] for item in items)
+        if shard is not None and _aggregate_shard(key, shards) != shard:
+            foreign.extend({"company_key": key, "doc_id": item["doc_id"]}
+                           for item in items)
+            continue
         docs = []
         for item in items:
             with open(item["path"], encoding="utf-8") as fh:
@@ -1445,13 +1639,13 @@ def run_aggregate(work_dir="work/statements", input_dir=None,
             "fund_code": latest_fields.get("fund_code"),
             "sec_code": latest_fields.get("sec_code"),
             "filer_name": latest_fields.get("filer_name"),
-            "generated_at": _now(),
+            "generated_at": _generated_at(
+                [item["entry"] for item in items]),
             "documents": docs,
         }
         local = os.path.join(out_dir, "company", key[:3], f"{key}.json")
-        if _write_json_if_changed(local, company):
-            files.append((COMPANY_PATH.format(shard=key[:3], key=key),
-                          local))
+        write_json(local, company)
+        files.append((COMPANY_PATH.format(shard=key[:3], key=key), local))
         index_companies[key] = {
             "company_key": key,
             "edinet_code": latest_fields.get("edinet_code"),
@@ -1460,37 +1654,210 @@ def run_aggregate(work_dir="work/statements", input_dir=None,
             "filer_name": latest_fields.get("filer_name"),
             "documents": [item["index_document"] for item in items],
         }
-    index = {
-        "schema_version": 1,
-        "generated_at": _now(),
-        "include_partial": include_partial,
-        "orphan_excluded": len(orphan_excluded),
-        "companies": index_companies,
-    }
-    index_local = os.path.join(out_dir, "index.json")
-    index_changed = _write_json_if_changed(index_local, index)
-    if upload:
-        for start in range(0, len(files), publish_chunk):
-            chunk = files[start:start + publish_chunk]
-            publish_files(
-                chunk,
-                f"statements: aggregate companies "
-                f"{start + 1}-{start + len(chunk)} of {len(files)}",
-                api=api, min_interval_sec=publish_min_interval_sec)
-        if index_changed:
-            publish_files(
-                [(INDEX_PATH, index_local)],
-                "statements: aggregate index", api=api,
-                min_interval_sec=publish_min_interval_sec)
-    return {
-        "companies": len(by_company),
+    result = {
+        "companies": len(index_companies),
+        "examined_companies": len(by_company),
         "changed_companies": len(files),
         "documents": documents_count,
+        "foreign_documents": len(foreign),
         "orphan_excluded": len(orphan_excluded),
         "include_partial": include_partial,
+        "shard": shard,
+        "shards": shards,
+        "revision": revision,
+        "out_dir": out_dir,
+    }
+    index_local = None
+    if shard is not None:
+        fragment = {
+            "schema_version": 1,
+            "shard": shard,
+            "shards": shards,
+            "revision": revision,
+            "include_partial": include_partial,
+            "orphan_excluded": len(orphan_excluded),
+            "generated_at": _generated_at(examined_entries),
+            "companies": index_companies,
+            "foreign": sorted(foreign, key=lambda x: x["doc_id"]),
+        }
+        fragment_local = os.path.join(
+            out_dir, f"index-fragment-{shard}.json")
+        write_json(fragment_local, fragment)
+        result["fragment_path"] = fragment_local
+    else:
+        index = {
+            "schema_version": 1,
+            "generated_at": _generated_at(examined_entries),
+            "include_partial": include_partial,
+            "orphan_excluded": len(orphan_excluded),
+            "companies": index_companies,
+        }
+        index_local = os.path.join(out_dir, "index.json")
+        write_json(index_local, index)
+        result["index_path"] = index_local
+    if upload:
+        api = api or HfApi()
+        remote_hashes = _remote_hashes(api, revision=revision)
+        result["changed_companies"] = _publish_changed(
+            files, "statements: aggregate companies", api, publish_chunk,
+            publish_min_interval_sec, remote_hashes)
+        if index_local:
+            result["index_changed"] = bool(_publish_changed(
+                [(INDEX_PATH, index_local)], "statements: aggregate index",
+                api, 1, publish_min_interval_sec, remote_hashes))
+    return result
+
+
+def run_aggregate_index(fragment_dir, work_dir="work/statements",
+                        input_dir=None, out_dir=None, upload=False,
+                        publish_chunk=250,
+                        publish_min_interval_sec=
+                        DEFAULT_AGGREGATE_MIN_INTERVAL_SEC,
+                        revision=None, api=None):
+    """シャード索引断片を統合し、index.json を配置する。
+
+    断片の欠け・重複・入力条件（シャード数、include_partial、
+    orphan 件数、リビジョン）の不一致は例外にして、欠けた索引を
+    公開しない。foreign 書類がある会社は、その会社の全書類を
+    取得し直して会社ファイルを完成させてから索引へ入れる。
+    """
+    work_dir = os.path.abspath(work_dir)
+    out_dir = os.path.abspath(out_dir or os.path.join(work_dir, "out",
+                                                      "statements"))
+    os.makedirs(work_dir, exist_ok=True)
+    fragments = []
+    for root, _dirs, names in os.walk(fragment_dir):
+        for name in sorted(names):
+            if re.fullmatch(r"index-fragment-\d+\.json", name):
+                with open(os.path.join(root, name),
+                          encoding="utf-8") as fh:
+                    fragments.append(json.load(fh))
+    if not fragments:
+        raise ValueError(f"索引断片がありません: {fragment_dir}")
+    shards = fragments[0]["shards"]
+    if sorted(f["shard"] for f in fragments) != list(range(shards)):
+        raise ValueError(
+            f"索引断片のシャードが揃っていません: "
+            f"{sorted(f['shard'] for f in fragments)} / {shards}")
+    for field in ("shards", "include_partial", "orphan_excluded",
+                  "revision"):
+        if len({f.get(field) for f in fragments}) != 1:
+            raise ValueError(f"索引断片の {field} が一致しません")
+    fragment_revision = fragments[0].get("revision")
+    if revision and fragment_revision and revision != fragment_revision:
+        raise ValueError("索引断片のリビジョンと指定が一致しません")
+    revision = revision or fragment_revision
+    include_partial = fragments[0]["include_partial"]
+    companies = {}
+    foreign = []
+    for fragment in fragments:
+        for key, company in fragment["companies"].items():
+            if key in companies:
+                raise ValueError(f"索引断片で会社が重複しています: {key}")
+            companies[key] = company
+        foreign.extend(fragment.get("foreign") or [])
+    if len({x["doc_id"] for x in foreign}) != len(foreign):
+        raise ValueError("索引断片の foreign 書類が重複しています")
+    generated_at = max(
+        (f.get("generated_at") or "" for f in fragments), default="") \
+        or None
+    files = []
+    if foreign:
+        affected = sorted({x["company_key"] for x in foreign})
+        doc_ids = {key: {d["doc_id"] for d in
+                         companies.get(key, {}).get("documents", [])}
+                   for key in affected}
+        for item in foreign:
+            doc_ids[item["company_key"]].add(item["doc_id"])
+        wanted = sorted({doc_id for ids in doc_ids.values()
+                         for doc_id in ids})
+        fetched = not input_dir
+        if input_dir:
+            manifest_rows, entries = _load_manifest_ledger(input_dir)
+        else:
+            input_dir, revision, manifest_rows, entries = \
+                _fetch_manifest_ledger(work_dir, api=api,
+                                       revision=revision)
+        manifest = {r["doc_id"]: r for r in manifest_rows}
+        doc_paths = {}
+        for doc_id in wanted:
+            row = manifest.get(doc_id)
+            if row is None:
+                raise ValueError(
+                    f"foreign 書類がマニフェストにありません: {doc_id}")
+            doc_paths[doc_id] = DOC_PATH.format(
+                month=row["submit_month"], doc_id=doc_id)
+        if fetched:
+            missing = _download_repo_files(
+                sorted(doc_paths.values()),
+                os.path.dirname(os.path.abspath(input_dir)),
+                revision=revision)
+            if missing:
+                raise ValueError(
+                    f"集約対象の書類 JSON が不足または不一致です: "
+                    f"missing={missing[:20]} mismatched=[]")
+        documents = {}
+        for doc_id in wanted:
+            row = manifest[doc_id]
+            path = os.path.join(input_dir, "doc", row["submit_month"],
+                                f"{doc_id}.json")
+            if not os.path.exists(path):
+                raise ValueError(
+                    f"集約対象の書類 JSON が不足または不一致です: "
+                    f"missing=[{doc_id!r}] mismatched=[]")
+            with open(path, "rb") as fh:
+                payload = fh.read()
+            documents[doc_id] = (
+                json.loads(payload.decode("utf-8")),
+                hashlib.sha256(payload).hexdigest())
+        rebuilt, sub_index = aggregate_documents(
+            [manifest[doc_id] for doc_id in wanted], entries, documents,
+            include_partial=include_partial)
+        if sorted(rebuilt) != affected:
+            raise ValueError(
+                f"foreign 会社の再構築結果が一致しません: "
+                f"{sorted(rebuilt)} / {affected}")
+        for key in affected:
+            local = os.path.join(out_dir, "company", key[:3],
+                                 f"{key}.json")
+            write_json(local, rebuilt[key])
+            files.append((COMPANY_PATH.format(shard=key[:3], key=key),
+                          local))
+            companies[key] = sub_index["companies"][key]
+        generated_at = max(generated_at or "",
+                           sub_index.get("generated_at") or "") or None
+    index = {
+        "schema_version": 1,
+        "generated_at": generated_at,
+        "include_partial": include_partial,
+        "orphan_excluded": fragments[0]["orphan_excluded"],
+        "companies": {key: companies[key] for key in sorted(companies)},
+    }
+    index_local = os.path.join(out_dir, "index.json")
+    write_json(index_local, index)
+    result = {
+        "companies": len(companies),
+        "changed_companies": len(files),
+        "documents": sum(len(c["documents"])
+                         for c in companies.values()),
+        "foreign_documents": len(foreign),
+        "orphan_excluded": index["orphan_excluded"],
+        "include_partial": include_partial,
+        "shards": shards,
+        "revision": revision,
         "index_path": index_local,
         "out_dir": out_dir,
     }
+    if upload:
+        api = api or HfApi()
+        remote_hashes = _remote_hashes(api, revision=revision)
+        result["changed_companies"] = _publish_changed(
+            files, "statements: aggregate companies", api, publish_chunk,
+            publish_min_interval_sec, remote_hashes)
+        result["index_changed"] = bool(_publish_changed(
+            [(INDEX_PATH, index_local)], "statements: aggregate index",
+            api, 1, publish_min_interval_sec, remote_hashes))
+    return result
 
 
 # --- 段階4 日次差分 ---
@@ -1782,7 +2149,12 @@ def _write_failure_record(work_dir, exc):
 
 
 def _command_target(args):
-    return args.month if args.command == "run" else "all"
+    if args.command == "run":
+        return args.month
+    if args.command == "aggregate" and getattr(args, "shard", None) \
+            is not None:
+        return f"shard{args.shard}"
+    return "all"
 
 
 def _upload_single_file(local_path, path_in_repo, message, api=None):
@@ -1930,6 +2302,24 @@ def main(argv=None):
     p.add_argument("--publish-min-interval-sec",
                    type=_non_negative_float,
                    default=DEFAULT_AGGREGATE_MIN_INTERVAL_SEC)
+    p.add_argument("--shard", type=int,
+                   help="集約シャード番号（指定時は索引断片を書く）")
+    p.add_argument("--shards", type=_positive_int,
+                   default=AGGREGATE_SHARDS)
+    p.add_argument("--revision", help="入力を固定する HF リビジョン")
+    p.add_argument("--upload", action="store_true")
+
+    p = sub.add_parser("aggregate-index",
+                       help="シャード索引断片を統合して索引を配置する")
+    p.add_argument("--fragment-dir", required=True)
+    p.add_argument("--work-dir", default="work/statements")
+    p.add_argument("--input-dir", help="statements ディレクトリ")
+    p.add_argument("--out-dir")
+    p.add_argument("--publish-chunk", type=_positive_int, default=250)
+    p.add_argument("--publish-min-interval-sec",
+                   type=_non_negative_float,
+                   default=DEFAULT_AGGREGATE_MIN_INTERVAL_SEC)
+    p.add_argument("--revision", help="入力を固定する HF リビジョン")
     p.add_argument("--upload", action="store_true")
 
     p = sub.add_parser("daily", help="段階4 日次差分（追加・生成・増分集約）")
@@ -1967,7 +2357,16 @@ def main(argv=None):
                 work_dir=args.work_dir, input_dir=args.input_dir,
                 out_dir=args.out_dir, include_partial=args.include_partial,
                 upload=args.upload, publish_chunk=args.publish_chunk,
-                publish_min_interval_sec=args.publish_min_interval_sec)
+                publish_min_interval_sec=args.publish_min_interval_sec,
+                shard=args.shard, shards=args.shards,
+                revision=args.revision)
+        elif args.command == "aggregate-index":
+            result = run_aggregate_index(
+                args.fragment_dir, work_dir=args.work_dir,
+                input_dir=args.input_dir, out_dir=args.out_dir,
+                upload=args.upload, publish_chunk=args.publish_chunk,
+                publish_min_interval_sec=args.publish_min_interval_sec,
+                revision=args.revision)
         else:  # daily
             result = run_daily(
                 work_dir=args.work_dir, out_dir=args.out_dir,
