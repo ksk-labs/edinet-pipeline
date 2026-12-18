@@ -1466,6 +1466,42 @@ def _modified_unit_value(core):
     return None
 
 
+_UNIT_PREFIX = (r"(?:連結|個別|合計|当期|前期|円換算後|換算後|"
+                r"調整後|消去後|控除後)")
+_UNIT_FRONT_MODIFIER = (
+    r"(?:推定|実質|名目|年換算|月換算|日換算|税引後|税引前|"
+    r"外貨換算|円換算|換算|調整前|消去前|控除前|未換算|"
+    + _UNIT_MODIFIER[3:-1] + r")")
+_UNIT_FRONT_RE = re.compile(
+    r"^((?:(?:" + _UNIT_PREFIX + r"|" + _UNIT_FRONT_MODIFIER
+    + r"|[^0-9A-Za-z一-龥ァ-ヶー%¥$€£]+)+))"
+    r"((?:" + _UNIT_MULTIPLIER + r")?(?:"
+    + _UNIT_CURRENCY + r"|" + _UNIT_FOREIGN + r"|"
+    + _UNIT_DIMENSION + r"))(.*)$")
+
+
+def _prefixed_unit_value(core):
+    """前置要素＋単位核＋後続の形なら単位の値を返す。
+
+    前置要素は等価接頭・区切り・非等価修飾の順序・重なり・
+    種類によらない一般形で受ける。等価接頭と区切りだけが
+    前置し、後続が等価接尾の文法に一致する場合だけ単位核
+    （倍率・通貨・次元）を表単位との照合へ渡し、それ以外
+    （修飾の挟み込み・等価接尾文法外の後続）は unknown で
+    止める。前置要素が区切りだけの形は対象にしない。
+    """
+    m = _UNIT_FRONT_RE.match(core)
+    if not m:
+        return None
+    front = re.sub(_UNIT_PREFIX, "", m.group(1))
+    front = re.sub(r"[^0-9A-Za-z一-龥ァ-ヶー%¥$€£]+", "", front)
+    if not m.group(1).strip("・、,，;；:：=〜~—-－/／|｜_「」『』()（）[]［］{}｛｝<>＜＞"):
+        return None
+    if not front and re.fullmatch(_UNIT_SUFFIX, m.group(3)):
+        return _parse_unit_expr(m.group(2))
+    return f"unknown:{core}"
+
+
 def _unit_declaration_value(expr):
     """宣言位置の表現が単位宣言ならその値を、でなければ None。
 
@@ -1494,24 +1530,9 @@ def _unit_declaration_value(expr):
     v = _modified_unit_value(core)
     if v is not None:
         return v
-    m = re.fullmatch(
-        r"(?:(?:連結|個別|合計|当期|前期|換算後|円換算後|調整後|"
-        r"消去後|控除後)[・、,，\-－/／:：|｜_]*)+"
-        r"(" + _UNIT_MODIFIER + r")?"
-        r"((?:" + _UNIT_MULTIPLIER + r")?(?:"
-        + _UNIT_CURRENCY + r"|" + _UNIT_FOREIGN + r"|"
-        + _UNIT_DIMENSION + r"))(.*)", core)
-    if m:
-        # 等価と確定できる接頭（区切り入り・複数可）は剥がし、
-        # 単位核（倍率・通貨・次元）を表単位と照合する。接頭
-        # つきでも倍率が異なれば止める。接頭と単位核の間の
-        # 非等価修飾（概ね等）と、単位核の後の等価接尾文法外
-        # の修飾（程度・換算済み等）は等価と確定できないため
-        # 止める
-        if m.group(1) is None and \
-                re.fullmatch(_UNIT_SUFFIX, m.group(3)):
-            return _parse_unit_expr(m.group(2))
-        return f"unknown:{core}"
+    v = _prefixed_unit_value(core)
+    if v is not None:
+        return v
     if core[0] in "¥$€£%" or re.match(
             r"^(?:表示単位|金額単位|通貨単位|表示通貨|単位|通貨|"
             r"金額)[:：=は]", t):
@@ -1618,6 +1639,13 @@ def _label_units(texts):
                       bare)
         if m:
             units.add(f"unknown:{m.group(1)}")
+        # 括弧なしで前置要素＋単位核が末尾に付く形
+        # （事業A個別千株程度等）も括弧形と同じ照合に通す
+        for i in range(len(bare)):
+            v = _prefixed_unit_value(bare[i:])
+            if v is not None:
+                units.add(v)
+                break
     return units
 
 
