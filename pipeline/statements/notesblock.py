@@ -1621,8 +1621,11 @@ def _label_units(texts):
         # 括弧書きの修飾＋単位核（日本（目安）百万円相当等）は
         # 括弧内が等価接頭でない限り止める
         m = re.search(
-            r"[（(]([^）)]*)[）)]"
-            r"[・、,，;；:：=〜~—\-－/／|｜_→]*"
+            _BRACKET_OPEN
+            + r"([^）)］\]」』〉》〕｝}>\u3011\u3017\u3019"
+            r"\u301b\u301e\u301f\ufe5a\ufe5c\ufe5e\uff63"
+            r"＞»›]*)" + _BRACKET_CLOSE
+            + r"[・、,，;；:：=〜~—\-－/／|｜_→]*"
             r"(?:" + _UNIT_PREFIX
             + r"[・、,，;；:：=〜~—\-－/／|｜_→]*)?"
             + _UNIT_CORE2
@@ -1636,13 +1639,13 @@ def _label_units(texts):
         # 修飾＋括弧内単位核（日本目安（百万円相当）等）は
         # 括弧の前の和語列が修飾の形なら止める
         m = re.search(
-            r"^(.+?)[（(](?:" + _UNIT_PREFIX
+            r"^(.+?)" + _BRACKET_OPEN + r"(?:" + _UNIT_PREFIX
             + r"[・、,，;；:：=〜~—\-－/／|｜_]*)?"
             + _UNIT_CORE2
             + r"(相当|換算後|換算|建て|ベース|額|単位|表示|"
             r"程度|弱|ほど|くらい|ぐらい|前後|概ね|おおむね|"
             r"ほぼ|約|大体|近く|水準|推定|強)?"
-            r"[）)]$", t)
+            + _BRACKET_CLOSE + r"$", t)
         if m:
             seg = re.sub(r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "",
                           m.group(1))
@@ -1875,6 +1878,25 @@ def _label_units(texts):
         if m and not m.group(1) in ("年", "月", "日", "週",
                                     "時間", "分", "秒"):
             units.add(f"unknown:{m.group(0)}")
+        # 引用符括弧の単位核＋後置修飾（“百万円”目安等）と
+        # 単位核＋引用符括弧修飾（百万円“目安”等）
+        m = re.search(
+            r"[“‘]" + _UNIT_CORE2 + r"[”’]"
+            r"[・、,，;；:：=〜~—\-－/／|｜_→]*"
+            r"([一-龥ァ-ヶーぁ-ん]+)$", t)
+        if m and not re.fullmatch(_UNIT_SUFFIX, m.group(1)):
+            units.add(f"unknown:{m.group(0)}")
+        m = re.search(
+            r"(?:" + _UNIT_CORE2 + r"|" + _UNIT_DIMENSION
+            + r")[・、,，;；:：=〜~—\-－/／|｜_→]*"
+            r"[“‘]([^”’]*)[”’]"
+            r"(?:相当|換算後|換算|建て|ベース|額|単位|表示)?$",
+            t)
+        if m and not re.fullmatch(
+                r"(?:" + _UNIT_PREFIX
+                + r"|[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+)+",
+                m.group(1)):
+            units.add(f"unknown:{m.group(0)}")
         # 単位核＋後置修飾（千円目安・株目安・%目安等）は
         # 後続が等価接尾文法に一致しない限り止める。次元核＋
         # 数（株式数等）の件数名詞は対象外
@@ -1925,10 +1947,12 @@ def _label_units(texts):
         # 単位核＋括弧書き修飾（百万円（目安）・株（目安）等）
         m = re.search(
             r"(?:" + _UNIT_CORE2 + r"|" + _UNIT_DIMENSION
-            + r")" + _BRACKET_OPEN
+            + r")[・、,，;；:：=〜~—\-－/／|｜_→]*"
+            + _BRACKET_OPEN
             + r"([^）)］\]」』〉》〕｝}>\u3011\u3017\u3019"
             r"\u301b\u301e\u301f\ufe5a\ufe5c\ufe5e\uff63"
-            r"＞»›]*)" + _BRACKET_CLOSE
+            r"＞»›”’]*)"
+            + r"(?:" + _BRACKET_CLOSE + r"|[”’])"
             + r"(?:相当|換算後|換算|建て|ベース|額|単位|表示)?$",
             t)
         if m and not re.fullmatch(
@@ -1943,7 +1967,8 @@ def _label_units(texts):
             + _UNIT_CORE2
             + r"(?:相当|換算後|換算|建て|ベース|額|単位|表示)?"
             + _BRACKET_CLOSE
-            + r"([一-龥ァ-ヶーぁ-ん]+)$", t)
+            + r"[・、,，;；:：=〜~—\-－/／|｜_→]*"
+            r"([一-龥ァ-ヶーぁ-ん]+)$", t)
         if m and not re.fullmatch(_UNIT_SUFFIX, m.group(1)):
             units.add(f"unknown:{m.group(0)}")
     return units
@@ -1999,7 +2024,9 @@ def _segment_unit(label_texts, header, rows, inherited, context=None):
                         r"単位|表示|程度|弱|ほど|くらい|ぐらい|"
                         r"前後|概ね|おおむね|ほぼ|約|大体|近く|"
                         r"水準|推定|強|"
-                        r"[一-龥ァ-ヶーぁ-ん]+))+|"
+                        r"[一-龥ァ-ヶーぁ-ん]+))+"
+                        r"[・、,，;；:：=〜~—\-－/／|｜_→"
+                        r"（()）\[\]［］{}｛｝【】〔〕〈〉《》「」『』]*|"
                         + _UNIT_DIMENSION + r")$",
                         _norm_unit_text(label).strip(
                             "()[]{}<>"))):
@@ -2216,7 +2243,7 @@ def _parse_grid_rows(rows, inherited_unit):
                     r"表示|程度|弱|ほど|くらい|ぐらい|前後|概ね|"
                     r"おおむね|ほぼ|約|大体|近く|水準|推定|強|"
                     r"[一-龥ァ-ヶーぁ-ん]+)?"
-                    r"[）)]?[一-龥ァ-ヶーぁ-ん]*"
+                    r"[）)\]］}｝】〕〉》」』]?[一-龥ァ-ヶーぁ-ん]*"
                     r"(?:[（(\[［{｛【〔〈《「『][^）)\]］}｝】〕〉》」』]*"
                     r"[）)\]］}｝】〕〉》」』])?"
                     r"(?:相当|換算後|換算|建て|ベース|額|単位|"
