@@ -1186,7 +1186,26 @@ _KANJI_SECTION = {"万": 10000, "億": 100000000,
 
 def _norm_unit_text(text):
     t = unicodedata.normalize("NFKC", text or "")
-    return t.replace("￥", "¥").replace(" ", "")
+    t = t.replace("￥", "¥").replace(" ", "")
+    # 括弧・引用符・区切り記号の変形を一般形へ寄せる。
+    # 開き括弧類は（、閉じ括弧類は）、その他の記号は・とし、
+    # 単位判定が文字の列挙に依存しないようにする
+    keep = set("%¥$€£：:=（）［］｛｝【】〔〕〈〉《》「」『』<>＜＞"
+               "・、,，;；〜~—-－/／|｜_→+＋*＊×&＃#@＠。"
+               "㎡㎥℃℉°Ωµ²³")
+    out = []
+    for ch in t:
+        if ch.isalnum() or ch in keep or \
+                "一" <= ch <= "龥" or "ァ" <= ch <= "ヶ" or \
+                ch == "ー" or "ぁ" <= ch <= "ん":
+            out.append(ch)
+        elif unicodedata.category(ch) in ("Ps", "Pi"):
+            out.append("（")
+        elif unicodedata.category(ch) in ("Pe", "Pf"):
+            out.append("）")
+        else:
+            out.append("・")
+    return "".join(out)
 
 
 def _multiplier_value(token):
@@ -1915,12 +1934,16 @@ def _label_units(texts):
             for pos in range(len(src)):
                 m = re.match(
                     r"(" + _UNIT_CORE2 + r"|" + _UNIT_DIMENSION
-                    + r")[・、,，;；:：=〜~—\-－/／|｜_→+＋*＊×&＃#@＠]*"
+                    + r")([・、,，;；:：=〜~—\-－/／|｜_→+＋*＊"
+                    r"×&＃#@＠]*)"
                     r"([一-龥ァ-ヶーぁ-ん]+[0-9A-Za-z]?)$",
                     src[pos:])
                 if not m:
                     continue
-                core, tail = m.group(1), m.group(2)
+                core, tail = m.group(1), m.group(3)
+                if re.search(r"[×&＃#@＠]", m.group(2)):
+                    units.add(f"unknown:{src}")
+                    break
                 if re.fullmatch(_UNIT_SUFFIX, tail) or \
                         core == "百分" and tail in ("比", "率") \
                         or core == "円" and tail == "安" and \
