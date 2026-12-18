@@ -763,6 +763,22 @@ class GeneratorFixTest(unittest.TestCase):
             {}, notes_trees, {}, silver)
         self.assertTrue(any(r.startswith("NOTES_EMPTY")
                             for r in reasons), reasons)
+        # 同一要素が値つきでも現れる場合は nil のみと扱わない
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr(
+                "XBRL/PublicDoc/main.xbrl",
+                '<xbrl xmlns:jppfs_cor="http://disclosure.edinet-fsa'
+                '.go.jp/taxonomy/jppfs/2025-11-01/jppfs_cor"'
+                ' xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
+                '<jppfs_cor:GuaranteeObligations xsi:nil="true"'
+                ' contextRef="c1" unitRef="JPY"/>'
+                '<jppfs_cor:GuaranteeObligations contextRef="c2"'
+                ' unitRef="JPY">10</jppfs_cor:GuaranteeObligations>'
+                '</xbrl>')
+        doc, _stats, _status, reasons = self._build(
+            {}, notes_trees, {}, [])
+        self.assertTrue(any(r.startswith("NOTES_EMPTY")
+                            for r in reasons), reasons)
 
     def test_notesblock_zip_missing_reason_coded(self):
         # 注記ブロック要素があるのに zip が無い場合は無音にしない

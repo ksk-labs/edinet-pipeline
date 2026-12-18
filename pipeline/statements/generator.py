@@ -179,7 +179,7 @@ except ImportError:  # スクリプトとして直接実行された場合
     from extractors.common import silver_element as _silver_element
     from extractors.common import silver_member
 
-GENERATOR_VERSION = "statements-generator-30"
+GENERATOR_VERSION = "statements-generator-31"
 HF_DATASET = "Yoshi-Dai/financial-lakehouse-v2"
 _PACKAGE_DIR = os.path.dirname(os.path.abspath(__file__))
 EXTRACTOR_DIR = os.path.join(_PACKAGE_DIR, "extractors")
@@ -1069,13 +1069,19 @@ def _instance_nil_elements(zip_path, filename):
         root = ET.fromstring(data)
     except Exception:
         return set()
-    out = set()
+    out, valued = set(), set()
     for el in root.iter():
+        if not el.tag.startswith("{"):
+            continue
+        ns, local = el.tag[1:].split("}", 1)
         if el.get("{http://www.w3.org/2001/XMLSchema-instance}nil") \
-                in ("true", "1") and el.tag.startswith("{"):
-            ns, local = el.tag[1:].split("}", 1)
+                in ("true", "1"):
             out.add(silver_element(ns, local))
-    return out
+        elif el.text and el.text.strip():
+            valued.add(silver_element(ns, local))
+    # 値つきでも現れる要素は nil のみとは言えない（Silver 側の
+    # 欠けを源泉側と誤認しない）
+    return out - valued
 
 
 def _build_jpfr_se(uri, tdata, sidx):
