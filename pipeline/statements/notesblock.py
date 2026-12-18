@@ -1706,24 +1706,36 @@ def _label_units(texts):
             for pm in re.finditer(_UNIT_PREFIX, before):
                 pass
             residue = ""
+            # 修飾語は列挙せず、ラベル名（英数字を含む）の後に
+            # 付く短い和語を修飾として扱う（事業A目安・
+            # 事業Aアバウト等）。等価接頭と区切りだけが前置する
+            # 場合だけ通す
+            def _modifier_tail(seg):
+                seg = re.sub(
+                    r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+$", "", seg)
+                wm = re.search(r"([一-龥ァ-ヶーぁ-ん]+)$", seg)
+                return bool(wm and len(wm.group(1)) <= 4
+                            and re.search(r"[0-9A-Za-z]",
+                                          seg[:wm.start()]))
             if pm:
                 residue = re.sub(
                     r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "",
                     before[pm.end():])
-                if not residue and re.search(
-                        r"(?:[ぁ-ん]{2,}|" + _UNIT_FRONT_MODIFIER
-                        + r")$",
-                        re.sub(r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+$",
-                               "", before[:pm.start()])):
-                    # 修飾＋接頭（水準連結百万円相当等）
+                if not residue and (
+                        re.search(
+                            r"(?:[ぁ-ん]{2,}|"
+                            + _UNIT_FRONT_MODIFIER + r")$",
+                            re.sub(
+                                r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+$",
+                                "", before[:pm.start()]))
+                        or _modifier_tail(before[:pm.start()])):
+                    # 修飾＋接頭（目安連結百万円相当等）
                     residue = "modifier"
-            elif re.search(r"[ぁ-ん]{2,}$", re.sub(
-                    r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+$", "",
-                    before)) or re.search(
+            elif _modifier_tail(before) or re.search(
                     _UNIT_FRONT_MODIFIER + r"$", re.sub(
                         r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+$", "",
                         before)):
-                # 修飾だけ・修飾＋区切り（暫定・百万円相当等）
+                # 修飾だけ・修飾＋区切り（目安・百万円相当等）
                 residue = "modifier"
             if residue:
                 units.add(f"unknown:{m.group(0)}")
