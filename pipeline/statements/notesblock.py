@@ -1689,10 +1689,28 @@ def _row_unit(label):
         return ("count", 1)
     if re.search(r"1株当たり|行使価額|行使価格", t):
         return ("yen", 1)
-    if re.search(r"比率|割合|構成比|増加率|減少率|税率|利率|利回り",
+    if re.search(r"比率|割合|構成比|増加率|減少率|税率|利率|利回り|"
+                 r"歩留まり",
                  t):
         return ("percent", 1)
+    if _DIMENSION_NOUN_RE.search(
+            re.sub(r"[（(][^）)]*[）)]\s*$", "", t)):
+        # 物理量・数量の行（明るさ・重さ・件数等）は金額ではなく
+        # その次元の数値として保持する
+        return ("decimal", 1)
     return None
+
+
+def _unit_cell(cell, prev=None):
+    """単位名だけのセルの単位。〃 は直前の単位を引き継ぐ。"""
+    return unit_declaration_any(cell) or (
+        ("yen", tb.UNITS[cell]) if cell in tb.UNITS
+        else prev if cell == "〃" else None)
+
+
+def _drop_columns(rows, drop):
+    return [[c for j, c in enumerate(r) if j not in drop]
+            for r in rows]
 
 
 def _parse_grid_rows(rows, inherited_unit):
@@ -1714,16 +1732,12 @@ def _parse_grid_rows(rows, inherited_unit):
         drop = []
         for j in range(1, len(rows[0])):
             cells = [r[j] for r in rows if r[j]]
-            vals = [unit_declaration_any(c) or
-                    (("yen", tb.UNITS[c]) if c in tb.UNITS else
-                     ("ditto", c) if c == "〃" else None)
-                    for c in cells]
+            vals = [_unit_cell(c, ("ditto", c)) for c in cells]
             if cells and all(vals) and len(set(vals)) == 1:
                 drop.append(j)
                 declared = vals[0]
         if drop:
-            rows = [[c for j, c in enumerate(r) if j not in drop]
-                    for r in rows]
+            rows = _drop_columns(rows, drop)
             if declared and declared[0] == "yen":
                 inherited_unit = declared[1]
             elif declared:
@@ -1743,26 +1757,18 @@ def _parse_grid_rows(rows, inherited_unit):
     if width > 2:
         for j in range(1, width):
             cells = [r[j] for r in data if r[j]]
-            vals = [unit_declaration_any(c) or
-                    (("yen", tb.UNITS[c]) if c in tb.UNITS else
-                     ("ditto", c) if c == "〃" else None)
-                    for c in cells]
+            vals = [_unit_cell(c, ("ditto", c)) for c in cells]
             if cells and all(vals) and len(cells) * 2 >= len(data):
                 prev_u = None
                 for ri, r in enumerate(data):
-                    u = unit_declaration_any(r[j]) or \
-                        (("yen", tb.UNITS[r[j]])
-                         if r[j] in tb.UNITS else prev_u
-                         if r[j] == "〃" else None)
+                    u = _unit_cell(r[j], prev_u)
                     if u:
                         prev_u = u
                         row_units[ri] = (u[0], u[1] if u[0] == "yen"
                                          else 1000 if u[1] == "千株"
                                          else 1)
-                data = [[c for jj, c in enumerate(r) if jj != j]
-                        for r in data]
-                header = [[c for jj, c in enumerate(r) if jj != j]
-                          for r in header]
+                data = _drop_columns(data, [j])
+                header = _drop_columns(header, [j])
                 rows = header + data
                 width -= 1
                 labels = _column_labels(header, width)
@@ -1905,6 +1911,7 @@ def _parse_grid_rows(rows, inherited_unit):
         other_dimension = ratio_col or count_col or note_col \
             or period_leaf
         mixed_amount = pct_count_present and not other_dimension \
+            and not foreign_col \
             and any(k in ("amount", "amount_unit") for k in kinds)
         monetary_table = unit is not None or (
             unit_any is not None and unit_any[0] in ("yen", "foreign"))
@@ -1917,7 +1924,8 @@ def _parse_grid_rows(rows, inherited_unit):
             and not foreign_col \
             and not (non_yen and not period_leaf)
         amount_guard.append(amount_leaf or mixed_amount
-                            or (monetary_head and pct_count_present)
+                            or (monetary_head and pct_count_present
+                                and not foreign_col)
                             or unit_only_amount)
         # 次元宣言のある列か。期間見出し（前年度等）は件数の
         # 宣言ではないため、金額単位つきセルがある列を件数列へ
@@ -1953,6 +1961,11 @@ def _parse_grid_rows(rows, inherited_unit):
             col_dim.append(noun_m.group(1) if noun_m else None)
         if j == 0 or note_col or not kinds or numeric * 2 < len(kinds):
             col_kind.append("label" if j == 0 else "text")
+        elif foreign_col and not ratio_col:
+            # 外貨宣言列は割合・件数行が過半でも percent/count 列へ
+            # 再分類しない。外貨の印刷値を decimal として保持し、
+            # 割合行は行次元で区別する
+            col_kind.append("decimal")
         elif ratio_col:
             # 割合宣言列は金額単位セルが混ざっても金額列へ
             # 再分類しない（混入は厳格文法で止める）
@@ -2058,11 +2071,12 @@ def _parse_grid_rows(rows, inherited_unit):
                 if kind == "bad":
                     return None, "strict_grammar", None
                 if kind == "amount":
-                    if ru and ru[0] != "yen":
-                        # 割合・件数の行の素の数値を金額列に入れると
-                        # 円換算済み金額と区別できず誤読になる
-                        return None, "strict_grammar", None
-                    if ru:
+                    if ru and ru[0] in ("percent", "count", "decimal"):
+                        # 行次元（割合・件数・物理量）の素の数値は、
+                        # 行の dimension を保持してその次元の値として
+                        # 入れる（円換算済み金額とは dimension で区別）
+                        cells.append(v * ru[1])
+                    elif ru:
                         cells.append(v * ru[1])
                     elif col_unit[j] is not None:
                         cells.append(v * col_unit[j])
@@ -2077,9 +2091,19 @@ def _parse_grid_rows(rows, inherited_unit):
                     cells.append(v * ru[1] if ru and ru[0] == "yen"
                                  else v)
                 elif kind in ("percent", "decimal", "count"):
-                    # 金額列の割合・件数・換算できない小数は、列の
-                    # 単位表示と食い違い誤読になるため表を不合格にする
-                    return None, "strict_grammar", None
+                    if ru and ((kind == "percent"
+                                and ru[0] == "percent")
+                               or (kind == "count"
+                                   and ru[0] == "count")
+                               or (kind == "decimal"
+                                   and ru[0] in ("percent", "decimal"))):
+                        # 行ラベルが宣言する次元とセルの次元が一致
+                        # する場合は、行次元を保持して入れる
+                        cells.append(v * ru[1])
+                    else:
+                        # 次元の宣言が無い割合・件数・小数の混入は、
+                        # 列の単位表示と食い違い誤読になるため止める
+                        return None, "strict_grammar", None
                 elif kind == "empty" or str(v) in tb.UNITS or \
                         re.fullmatch(r"[（(]注[）)]\d*|\[\d+(?:\.\d+)?\]",
                                      str(v)):
@@ -2153,7 +2177,19 @@ def _parse_grid_rows(rows, inherited_unit):
                                  None if kind == "empty" else v)
             else:
                 cells.append(r[j] if r[j] else None)
-        out_rows.append({"label_ja": r[0], "cells": cells})
+        ru = row_units[ri]
+        out_rows.append({
+            "label_ja": r[0], "cells": cells,
+            "dimension": (ru[0] if ru and ru[0] != "yen" else None)})
+    # 金額列に円次元の数値行が1行も無い表は、列の次元を金額と
+    # 確定できない（割合・件数行だけの表を百万円列として出さない）
+    for j in range(width):
+        if col_kind[j] != "amount":
+            continue
+        numeric_rows = [r for r in out_rows
+                        if isinstance(r["cells"][j], (int, float))]
+        if numeric_rows and all(r["dimension"] for r in numeric_rows):
+            return None, "strict_grammar", None
     table = {
         "columns": [{"label_ja": labels[j], "kind": col_kind[j],
                      "unit_yen": col_unit[j] if col_kind[j] == "amount"
@@ -2595,6 +2631,29 @@ def _segment_candidate(header, data, context):
     return has_total and "adjust" in roles and segs == 0
 
 
+def _converted_values(vals, unit, text_none=False, strict=False):
+    """(kind, value) 列を表示単位の金額列へ変換する。
+
+    戻り値: (values, 失敗検証名)。単位つき金額が表単位と違う場合は
+    unit_mismatch、strict では空・（text_none の場合）文字列以外の
+    非金額セルを strict_grammar とする。
+    """
+    values = []
+    for kind, v in vals:
+        if kind == "amount":
+            values.append(v)
+        elif kind == "amount_unit":
+            if v[1] != unit:
+                return None, "unit_mismatch"
+            values.append(v[0])
+        elif kind == "empty" or (text_none and kind == "text") \
+                or not strict:
+            values.append(None)
+        else:
+            return None, "strict_grammar"
+    return values, None
+
+
 def _parse_segment_table(rows, inherited_unit, context):
     """セグメント表1表（単一期間）を解釈する。
 
@@ -2613,8 +2672,7 @@ def _parse_segment_table(rows, inherited_unit, context):
             percent_rows |= {i for i, r in enumerate(rows)
                              if r[j] in ("％", "%")}
     if drop:
-        rows = [[c for j, c in enumerate(r) if j not in drop]
-                for r in rows]
+        rows = _drop_columns(rows, drop)
     header, data = _split_header(rows)
     if not _segment_candidate(header, data, context):
         return None, None
@@ -2623,8 +2681,7 @@ def _parse_segment_table(rows, inherited_unit, context):
     drop = [j for j in range(1, len(rows[0]))
             if labels0[j] in ("注記", "注記番号", "注")]
     if drop:
-        rows = [[c for j, c in enumerate(r) if j not in drop]
-                for r in rows]
+        rows = _drop_columns(rows, drop)
         header, data = _split_header(rows)
     width = len(rows[0])
     labels = _column_labels(header, width)
@@ -2687,18 +2744,10 @@ def _parse_segment_table(rows, inherited_unit, context):
             if texts and not r[0] and len(set(texts)) == 1:
                 # ラベルが中列に置かれ計上額列だけに値がある行。
                 # 単位つき金額（「10百万円」）も落とさず読む
-                values = []
-                for k, v in vals:
-                    if k == "amount":
-                        values.append(v)
-                    elif k == "amount_unit":
-                        if v[1] != unit:
-                            return None, "unit_mismatch"
-                        values.append(v[0])
-                    elif k in ("empty", "text"):
-                        values.append(None)
-                    else:
-                        return None, "strict_grammar"
+                values, failure = _converted_values(
+                    vals, unit, text_none=True, strict=True)
+                if failure:
+                    return None, failure
                 out_rows.append({"label_ja": texts[0],
                                  "kind": "amount", "values": values})
                 continue
@@ -2709,16 +2758,9 @@ def _parse_segment_table(rows, inherited_unit, context):
             # 金額行に％・小数・件数が混ざる行は種別を特定できない。
             # セルを None に落として素通しせず表を不合格にする
             return None, "strict_grammar"
-        values = []
-        for k, v in vals:
-            if k == "amount":
-                values.append(v)
-            elif k == "amount_unit":
-                if v[1] != unit:
-                    return None, "unit_mismatch"
-                values.append(v[0])
-            else:
-                values.append(None)
+        values, failure = _converted_values(vals, unit)
+        if failure:
+            return None, failure
         out_rows.append({"label_ja": r[0], "kind": "amount",
                          "values": values})
     return {"columns": columns, "rows": out_rows, "unit_yen": unit}, None
@@ -2998,21 +3040,19 @@ def _is_period_text(text):
         unit_declaration_any(text) is not None
 
 
-def _transposed_segment(rows, inherited_unit, context):
-    """転置型（行＝セグメント、列＝前・当期）をセグメント表へ変換する。
+def _transposed_preamble(rows, inherited_unit, context):
+    """転置型共通の入口判定。
 
-    指標ごとにセグメント行が繰り返され合計・計上額行で閉じる形、
-    指標ごとの表（文脈が指標名）で小計・調整・合計行を持つ形、
-    指標見出し行で区切られる形を受ける。地域別・製品別の文脈は
-    対象外。戻り値: [(period_idx, parsed), ...] または None
+    戻り値: (header, data, period_cols, extra_period, unit,
+    unit_mismatch) または None。unit_mismatch は形の検証が済むまで
+    返さず、呼び出し側が最後に判定する。
     """
     if context and _NON_SEGMENT_CONTEXT_RE.search(context):
         return None
     if not rows or len(rows[0]) not in (3, 4):
         return None
     header, data = _split_header(rows)
-    width = len(rows[0])
-    pc = _period_columns(header, width)
+    pc = _period_columns(header, len(rows[0]))
     if pc is None:
         return None
     period_cols, extra_period = pc
@@ -3021,6 +3061,21 @@ def _transposed_segment(rows, inherited_unit, context):
         header, rows, inherited_unit, context)
     if unit is None and not unit_mismatch:
         return None
+    return header, data, period_cols, extra_period, unit, unit_mismatch
+
+
+def _transposed_segment(rows, inherited_unit, context):
+    """転置型（行＝セグメント、列＝前・当期）をセグメント表へ変換する。
+
+    指標ごとにセグメント行が繰り返され合計・計上額行で閉じる形、
+    指標ごとの表（文脈が指標名）で小計・調整・合計行を持つ形、
+    指標見出し行で区切られる形を受ける。地域別・製品別の文脈は
+    対象外。戻り値: [(period_idx, parsed), ...] または None
+    """
+    pre = _transposed_preamble(rows, inherited_unit, context)
+    if pre is None:
+        return None
+    header, data, period_cols, extra_period, unit, unit_mismatch = pre
     # 見出し行群に指標名が置かれる形（「減価償却費 | 前… | 当…」）
     metric = None
     for r in header:
@@ -3095,16 +3150,9 @@ def _transposed_segment(rows, inherited_unit, context):
         if any(k not in ("amount", "amount_unit", "empty")
                for k, _v in vals):
             return None
-        values = []
-        for k, v in vals:
-            if k == "amount":
-                values.append(v)
-            elif k == "amount_unit":
-                if v[1] != unit:
-                    return None
-                values.append(v[0])
-            else:
-                values.append(None)
+        values, failure = _converted_values(vals, unit)
+        if failure:
+            return None
         role = role_of(label)
         if cur is None:
             cur = new_group()
@@ -3274,22 +3322,14 @@ def _transposed_segment(rows, inherited_unit, context):
 
 def _amount_values(cells, unit):
     """期間列セルの金額変換。読めなければ None。"""
-    values = []
+    vals = []
     for c in cells:
         kind, v = _cell_value(c)
         pm = re.fullmatch(r"[（(]([\d,]+)[）)]", c or "")
         if kind == "text" and pm:
             kind, v = "amount", -int(pm.group(1).replace(",", ""))
-        if kind == "amount":
-            values.append(v)
-        elif kind == "amount_unit":
-            if v[1] != unit:
-                return None
-            values.append(v[0])
-        elif kind == "empty":
-            values.append(None)
-        else:
-            return None
+        vals.append((kind, v))
+    values, _failure = _converted_values(vals, unit, strict=True)
     return values
 
 
@@ -3301,20 +3341,10 @@ def _transposed_group_metric(rows, inherited_unit, context):
     連結合計行が置かれる形。副指標が群間で繰り返されない表
     （製品カテゴリー別等）は対象外。
     """
-    if context and _NON_SEGMENT_CONTEXT_RE.search(context):
+    pre = _transposed_preamble(rows, inherited_unit, context)
+    if pre is None:
         return None
-    if not rows or len(rows[0]) not in (3, 4):
-        return None
-    header, data = _split_header(rows)
-    pc = _period_columns(header, len(rows[0]))
-    if pc is None:
-        return None
-    period_cols, extra_period = pc
-    unit, unit_mismatch = _segment_unit(
-        [c for r in header for c in r] + [r[0] for r in data],
-        header, rows, inherited_unit, context)
-    if unit is None and not unit_mismatch:
-        return None
+    header, data, period_cols, extra_period, unit, unit_mismatch = pre
     # 先頭群の見出しが表頭ラベルに融合する形
     head0 = " ".join(r[0] for r in header if r[0])
     first_group = None
