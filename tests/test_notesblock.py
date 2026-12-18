@@ -557,6 +557,41 @@ class NotesBlockReviewFixTest(unittest.TestCase):
         self.assertIn("SEGMENT_TEXTBLOCK_VERIFY_FAILED:anchor",
                       result["problems"])
 
+    def test_anchor_exact_label_preferred_over_synonym(self):
+        # 当期純利益と親会社帰属分は定義の違う同義群。同名の
+        # 本体行がある場合はそれだけと照合し、親会社帰属分の
+        # 値の違いで不合格にしない（印刷値=本体値の実例型）
+        rows = [SEG_TABLE[0], SEG_TABLE[1],
+                ["当期純利益", "", "", "", "", "", "40"]]
+        body = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
+                "<p>（単位：百万円）</p>" + _table(rows))
+        anchors = [
+            {"label_ja": "売上高", "period_idx": 0,
+             "value": 155_000_000},
+            {"label_ja": "当期純利益", "period_idx": 0,
+             "value": 40_000_000},
+            {"label_ja": "親会社の所有者に帰属する当期純利益",
+             "period_idx": 0, "value": 37_000_000},
+        ]
+        result = _parse(body, anchors=anchors)
+        self.assertEqual(len(result["segments"]), 1,
+                         result["problems"])
+        # 同名が無く同義行どうしが食い違う場合は従来どおり止める
+        anchors = anchors[1:]
+        rows[2][0] = "セグメント資産"
+        body = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
+                "<p>（単位：百万円）</p>" + _table(rows))
+        anchors = [
+            {"label_ja": "資産合計", "period_idx": 0,
+             "value": 40_000_000},
+            {"label_ja": "総資産", "period_idx": 0,
+             "value": 41_000_000},
+        ]
+        result = _parse(body, anchors=anchors)
+        self.assertEqual(result["segments"], [])
+        self.assertIn("SEGMENT_TEXTBLOCK_VERIFY_FAILED:anchor",
+                      result["problems"])
+
     def test_period_sentence_does_not_set_period(self):
         # S3: 比較の文で後続表を前期にしない
         body = ("<p>1．セグメント情報</p>"
@@ -876,7 +911,14 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                 "当社は単一の報告セグメントでありますので、"
                 "複数の事業を営んでおります。",
                 "他社は単一の報告セグメントでありますので、"
-                "記載を省略しております。"):
+                "記載を省略しております。",
+                # 変更形の対照: 未来・他者・検討中・他者所有の引用
+                "来期より『医薬事業』の単一セグメントに変更"
+                "いたします。",
+                "他社は前連結会計年度末より『医薬事業』の単一"
+                "セグメントに変更しております。",
+                "前連結会計年度末より『他社の医薬事業』の単一"
+                "セグメントに変更しております。"):
             body = "<p>1．セグメント情報</p><p>" + phrase + "</p>"
             result = _parse(body)
             self.assertFalse(result["single_segment"], phrase)
@@ -906,7 +948,13 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                        "従来は複数のセグメントでありましたが、"
                        "当期より単一の報告セグメントとなりました。",
                        "当社グループは衣料品販売事業の単一セグメント"
-                       "であるためその記載を省略しております。"):
+                       "であるためその記載を省略しております。",
+                       # 変更述語＋引用事業名（発効時点つき）
+                       "従来2つを報告セグメントとしておりましたが、"
+                       "前連結会計年度末より『医薬事業』の単一"
+                       "セグメントに変更しております。",
+                       "前連結会計年度末より単一セグメントに変更して"
+                       "おります。"):
             body = "<p>1．セグメント情報</p><p>" + phrase + "</p>"
             self.assertTrue(_parse(body)["single_segment"], phrase)
 
