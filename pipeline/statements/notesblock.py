@@ -1478,6 +1478,12 @@ _UNIT_CORE2 = (
     + _UNIT_CURRENCY + r"|" + _UNIT_FOREIGN + r"|"
     + _UNIT_DIMENSION + r")|"
     + _UNIT_CURRENCY + r"|" + _UNIT_FOREIGN + r"|%|ポイント)")
+_UNIT_FRONT_MODIFIER = (
+    r"(?:推定|実質|名目|年換算|月換算|日換算|税引後|税引前|"
+    r"外貨換算|円換算|換算|調整前|消去前|控除前|未換算|"
+    r"大体|近く|大凡|大方|略|想定|暫定|概算|見込|月額|"
+    r"年額|日額|週額|仮|任意|"
+    + _UNIT_MODIFIER[3:-1] + r")")
 _UNIT_FRONT_RE = re.compile(
     r"^(.*?)(" + _UNIT_CORE2 + r")(.*)$")
 _UNIT_FRONT_EQ_RE = re.compile(
@@ -1705,23 +1711,19 @@ def _label_units(texts):
                     r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "",
                     before[pm.end():])
                 if not residue and re.search(
-                        r"(?:[ぁ-ん]{2,}|概ね|推定|実質|名目|約|"
-                        r"ほぼ|大体|近く|大凡|大方|略|想定|暫定|"
-                        r"概算|税引後|税引前|年換算|月換算|"
-                        r"日換算|調整前|消去前|控除前|未換算)$",
-                        before[:pm.start()]):
-                    # 修飾＋接頭（大体連結百万円相当等）
+                        r"(?:[ぁ-ん]{2,}|" + _UNIT_FRONT_MODIFIER
+                        + r")$",
+                        re.sub(r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+$",
+                               "", before[:pm.start()])):
+                    # 修飾＋接頭（水準連結百万円相当等）
                     residue = "modifier"
-            elif re.search(r"[ぁ-ん]{2,}$", before) or \
-                    re.search(r"(?:概ね|推定|実質|名目|約|ほぼ|"
-                              r"大体|近く|大凡|大方|略|想定|暫定|"
-                              r"概算|税引後|税引前|年換算|月換算|"
-                              r"日換算|調整前|消去前|控除前|"
-                              r"未換算|水準|規模|見込み|見通し|"
-                              r"予定|予想|予測|目標|計画|予算|"
-                              r"上限|下限|最大|最小|速報|未監査)$",
-                              before):
-                # 修飾だけ（暫定百万円相当等）
+            elif re.search(r"[ぁ-ん]{2,}$", re.sub(
+                    r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+$", "",
+                    before)) or re.search(
+                    _UNIT_FRONT_MODIFIER + r"$", re.sub(
+                        r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+$", "",
+                        before)):
+                # 修飾だけ・修飾＋区切り（暫定・百万円相当等）
                 residue = "modifier"
             if residue:
                 units.add(f"unknown:{m.group(0)}")
@@ -1763,7 +1765,8 @@ def _label_units(texts):
                     r"おおむね|ほぼ|約", m.group(2)[1:])):
             units.add(f"unknown:{m.group(0)}")
         m = re.search(
-            r"[」】〉》〕｝}>】〗〙〛﹚﹜）](" + _UNIT_DIMENSION
+            r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん（(\[［{｛<＜「『]"
+            r"(" + _UNIT_DIMENSION
             + r")(.*)$", t)
         if m and not m.group(1) in ("年", "月", "日", "週",
                                     "時間", "分", "秒"):
