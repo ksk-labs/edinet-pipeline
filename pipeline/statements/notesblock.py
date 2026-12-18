@@ -1632,16 +1632,20 @@ def _label_units(texts):
         # 修飾＋括弧内単位核（日本目安（百万円相当）等）は
         # 括弧の前の和語列が修飾の形なら止める
         m = re.search(
-            r"^(.+?)[（(]" + _UNIT_CORE2
-            + r"(?:相当|換算後|換算|建て|ベース|額|単位|表示)"
+            r"^(.+?)[（(](?:" + _UNIT_PREFIX + r")?"
+            + _UNIT_CORE2
+            + r"(相当|換算後|換算|建て|ベース|額|単位|表示)?"
             r"[）)]$", t)
         if m:
             seg = re.sub(r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "",
                           m.group(1))
             wm = re.search(r"([一-龥ァ-ヶーぁ-ん]+)$", seg)
-            if wm and (re.search(r"[0-9A-Za-z]",
-                                 seg[:wm.start()])
-                       or len(wm.group(1)) >= 4):
+            if wm and not seg.endswith(
+                    ("金額", "残高", "構成比", "割合", "比率",
+                     "百分比", "百分率")) and (
+                    re.search(r"[0-9A-Za-z]", seg[:wm.start()])
+                    or len(wm.group(1)) >= (3 if m.group(2)
+                                            else 4)):
                 units.add(f"unknown:{m.group(0)}")
         # 宣言語つきの形（金額単位：円・単位は円等）は位置を問うが、
         # 値は単位表現の範囲だけを取り、後続の文を混ぜない
@@ -1740,16 +1744,14 @@ def _label_units(texts):
                     r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "", seg)
                 seg = re.sub(r"[0-9]+$", "", seg)
                 wm = re.search(r"([一-龥ァ-ヶーぁ-ん]+)$", seg)
-                # 単位核の後に等価接尾が付く形では、核の前の
-                # 和語はラベル名か修飾か区別できない（日目安・
-                # 日本凡・目安等）ため、和語があれば止める。
-                # 接尾が無い形では4文字以上の和語列だけを
-                # 修飾として扱う
-                return bool(wm and (
-                    re.search(r"[0-9A-Za-z]", seg[:wm.start()])
-                    or len(wm.group(1)) >= (1 if m.group(2)
-                                            else 4)))
-            if pm:
+                # 単位核の前の和語はラベル名か修飾か区別
+                # できない（日目安百万円・日本凡百万円等）ため、
+                # 和語があれば止める。括弧書きの単位宣言
+                # （日本（百万円）等）は対象外
+                return bool(wm)
+            if re.search(r"[:：=]$", before.rstrip()):
+                residue = ""
+            elif pm:
                 residue = re.sub(
                     r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "",
                     before[pm.end():])
@@ -1788,6 +1790,21 @@ def _label_units(texts):
                 v = _parse_unit_expr(m.group(1))
                 if v is not None:
                     units.add(v)
+        # 和語＋倍率なし外貨核・次元核＋等価接尾で終わる形
+        # （日本米ドル・日本株表示等）も止める
+        m = re.search(
+            r"^(.*?)(" + _UNIT_FOREIGN
+            + r"(?:相当|換算後|換算|建て|ベース|額|単位|表示)?|"
+            + _UNIT_DIMENSION
+            + r"(?:相当|換算後|換算|建て|ベース|額|単位|表示))"
+            r"$", bare2)
+        if m and m.group(1) and not re.search(
+                r"[:：=]$", m.group(1).rstrip()) and not \
+                re.fullmatch(
+                    r"(?:" + _UNIT_PREFIX
+                    + r"|[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+)+",
+                    m.group(1)):
+            units.add(f"unknown:{m.group(0)}")
         m = re.search(
             r"(" + _UNIT_DIMENSION + r")"
             r"(程度|相当|換算後|換算|建て|ベース|水準|推定|"
@@ -1852,9 +1869,12 @@ def _segment_unit(label_texts, header, rows, inherited, context=None):
                     _norm_unit_text(label).strip(
                         "()[]{}<>") == u.rsplit(":", 1)[1] and \
                     not re.search(
-                        _UNIT_CORE2
+                        r"(?:" + _UNIT_CORE2 + r"|"
+                        + _UNIT_DIMENSION + r")"
                         + r"(?:相当|換算後|換算|建て|ベース|額|"
-                        r"単位|表示)$",
+                        r"単位|表示|程度|弱|ほど|くらい|ぐらい|"
+                        r"前後|概ね|おおむね|ほぼ|約|大体|近く|"
+                        r"水準|推定|強)?$",
                         _norm_unit_text(label).strip(
                             "()[]{}<>")):
                 continue
@@ -2065,9 +2085,9 @@ def _parse_grid_rows(rows, inherited_unit):
                         or any(c in tb.UNITS for c in header_cells)) \
             and not ratio_leaf and not any(
                 isinstance(u, str) and re.fullmatch(
-                    r"unknown:(?:百万円|千円|億円|十億円|円)"
+                    r"unknown:.*(?:百万円|千円|億円|十億円|円)"
                     r"(?:相当|換算後|換算|建て|ベース|額|単位|"
-                    r"表示)", u)
+                    r"表示)?", u)
                 for u in label_units)
         # 次元名詞の見出しでも、円単位を明示する列（環境
         # エネルギー（百万円）等）は金額列である
