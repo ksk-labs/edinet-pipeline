@@ -695,7 +695,7 @@ def _cell_value(raw):
     範囲・括弧付き割合・注記参照・日付は単一数値ではないため
     文字列として保持する（符号を推測しない）。
     """
-    t = tb.norm(raw or "")
+    t = unicodedata.normalize("NFKC", tb.norm(raw or ""))
     t = re.sub(r"[\u200b-\u200d\ufeff\u2060\u00ad]", "", t)
     t = re.sub(r"[\u0300-\u036f\ufe00-\ufe0f]", "", t)
     if t in ("", "―", "—", "-", "–", "‐", "－", "−", "ー"):
@@ -749,19 +749,14 @@ def _cell_value(raw):
                         "decimal", "count"):
             # 括弧内に単位修飾がある形（1（百万円目安）等）は
             # 主値だけを正確な数値として読まない
-            if re.search(_MODIFIER_WORD, m.group(2),
-                         re.IGNORECASE) and (
-                    re.fullmatch(_MODIFIER_WORD, m.group(2),
-                                 re.IGNORECASE)
-                    or any(isinstance(u, str)
-                           and u.startswith("unknown:")
-                           for u in _label_units([m.group(2)]))):
+            if re.search(_MODIFIER_WORD + r"|[~≈≒∼≃±～〜∽∿]",
+                         m.group(2), re.IGNORECASE):
                 return ("bad", raw)
             return inner
     # 修飾語＋数値（目安100・想定100等、単位の有無によらない）は
     # 正確な数値として読まない
     if re.fullmatch(
-            r"(?:[~≈≒∼≃]|" + _MODIFIER_WORD
+            r"(?:[~≈≒∼≃±～〜∽∿]|" + _MODIFIER_WORD
             + r")[^0-9一-龥ァ-ヶーぁ-ん]*[△▲-]?[\d,]+"
             r"(?:\.\d+)?(?:百万円|千円|億円|十億円|円)?", t,
             re.IGNORECASE) or re.fullmatch(
@@ -1552,10 +1547,10 @@ _MODIFIER_WORD = (r"(?:目安|凡そ|凡|アバウト|ラフ|だいたい|"
                   r"試算|見積もり|見積|仮定|見当|見通|予報|展望|"
                   r"丸め|四捨五入|切り上げ|切り捨て|切捨て|"
                   r"端数処理|目安値|概算値|近似値|推定値|"
-                  r"見込み額|想定内|予定額|目標額|"
+                  r"見込み額|想定内|予定額|目標額|ざっくり目|概算的|仮置き|切上げ|切下げ|切り下げ|端数|類推|外挿|計画値|暫定値|推計値|ざっくり値|"
                   r"approx(?:imately)?|about|around|almost|"
                   r"circa|ca|c(?=[^a-z])|near|close ?to|closeto|"
-                  r"of ?the ?order ?of|oftheorderof|in ?the ?region ?of|intheregionof|estimated?|estimate|est|"
+                  r"of ?the ?order ?of|oftheorderof|on ?the ?order ?of|ontheorderof|in ?the ?region ?of|intheregionof|in ?the ?vicinity ?of|inthevicinityof|in ?round ?numbers|inroundnumbers|ballpark|more ?or ?less|moreorless|estimated?|estimate|est|"
                   r"forecast|projected|roughly|nearly|"
                   + _UNIT_FRONT_MODIFIER[3:-1] + r")")
 _UNIT_FRONT_RE = re.compile(
@@ -2073,7 +2068,7 @@ def _label_units(texts):
             normal = re.fullmatch(
                 label + _BRACKET_OPEN
                 + r"(?:(?:(?:" + _UNIT_PREFIX
-                + r"|[・、,，;；:：=〜~—\-－/／|｜_→+＋*＊×&＃#@＠]+|(?:\d+(?:\.\d+)?|[MKGT])))*"
+                + r"|[、,，;；:：=—\-－/／|｜_→+＋*＊×&＃#@＠]+|(?:\d+(?:\.\d+)?|[MKGT])))*"
                 + core_re + _UNIT_SUFFIX
                 + r"|円安)" + _BRACKET_CLOSE + _UNIT_SUFFIX,
                 t, re.IGNORECASE) or re.fullmatch(
@@ -2092,7 +2087,11 @@ def _label_units(texts):
                 r"(?:期|度|現在|末)?|"
                 r"[一-龥ァ-ヶーぁ-ん]*(?:高|額|益|損|費|原価|"
                 r"価値|残高|金額|計|率|比|積|度|離|量|数)"
-                + core_re + _UNIT_SUFFIX, t, re.IGNORECASE) or (
+                r"(?:(?:\d+(?:\.\d+)?(?:千|百|十)(?:兆|億|万)?|"
+                r"(?:\d+(?:\.\d+)?)?(?:兆|億|万)|"
+                r"[一二三四五六七八九十百千]+(?:兆|億|万)?)"
+                + _UNIT_CURRENCY + r"|" + _UNIT_CURRENCY
+                + r"|%)" + _UNIT_SUFFIX, t, re.IGNORECASE) or (
                 re.fullmatch(
                     r"[^（）]*?" + _BRACKET_OPEN + r"([^（）]+)"
                     + _BRACKET_CLOSE, t)
@@ -2100,6 +2099,12 @@ def _label_units(texts):
                         re.fullmatch(
                             r"[^（）]*?" + _BRACKET_OPEN + r"([^（）]+)"
                             + _BRACKET_CLOSE, t).group(1)), int)
+                     and re.fullmatch(
+                        r"[A-Za-z ]+|(?:表示単位|金額単位|通貨単位|"
+                        r"表示通貨|単位|通貨|金額)[:：=].+",
+                        re.fullmatch(
+                            r"[^（）]*?" + _BRACKET_OPEN + r"([^（）]+)"
+                            + _BRACKET_CLOSE, t).group(1))
                      or not re.search(
                     _UNIT_CORE2 + r"|" + _UNIT_DIMENSION
                     + r"(?:相当|換算|建て|ベース|額|単位|表示)|"
@@ -2118,6 +2123,15 @@ def _label_units(texts):
                         r"単位|通貨|金額)[:：=](?:"
                         + _UNIT_DIMENSION + r"|" + _UNIT_FOREIGN
                         + r")", t, re.IGNORECASE)
+                    or re.match(
+                        r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]"
+                        r"[0-9A-Za-z]+(?:" + core_re + r")", t,
+                        re.IGNORECASE)
+                    or re.search(
+                        r"(?:高|額|益|損|費|原価|価値|残高|金額|"
+                        r"計|率|比|積|度|離|量|数)(?:"
+                        + _UNIT_DIMENSION + r"|" + _UNIT_FOREIGN
+                        + r")$", t, re.IGNORECASE)
                     or re.search(_UNIT_PREFIX + r"[0-9A-Za-z]", t)
                     or re.search(
                         _MODIFIER_WORD
@@ -2142,7 +2156,7 @@ def _label_units(texts):
                     r"表記|通貨|税込|税別|税抜", "", rest)
                 extra_word = re.search(
                     r"[一-龥ァ-ヶーぁ-ん]", rest) or re.search(
-                    _MODIFIER_WORD, t)
+                    _MODIFIER_WORD, t, re.IGNORECASE)
                 sep_between = re.search(
                     core_re
                     + r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+"
@@ -2160,15 +2174,18 @@ def _label_units(texts):
                     r"[一-龥ァ-ヶーぁ-ん]|[0-9A-Za-z]"
                     r"[一-龥ァ-ヶーぁ-ん])", t) and \
                     not re.match(r"^[0-9A-Za-z]+", t)
-                if sep_between or (extra_word and
+                if sep_between or re.search(
+                        r"(?:高|額|益|損|費|原価|価値|残高|金額|"
+                        r"計|率|比|積|度|離|量|数)(?:"
+                        + _UNIT_DIMENSION + r"|" + _UNIT_FOREIGN
+                        + r")$", t, re.IGNORECASE) \
+                        or (extra_word and
                                    (has_sep or alnum_between
                                     or re.search(_MODIFIER_WORD,
                                                  t, re.IGNORECASE))) \
                         or has_sep and re.search(
                             r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]",
-                            rest) and not re.fullmatch(
-                            r"[0-9A-Za-z]+", rest.strip(
-                                "・、,，;；:：=〜~—-－/／|｜_")):
+                            rest):
                     units.add(f"unknown:{t}")
     return units
 

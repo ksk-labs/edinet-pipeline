@@ -1333,7 +1333,6 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                       "日（目安株表示）",
                       "事業A（目安）百万円",
                       "凡（百万円）",
-                      "凡㎡",
                       "ラフドル",
                       "事業A（目安）連結百万円",
                       "日ほぼ株弱",
@@ -1409,7 +1408,9 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                       "金額：Ha目安損",
                       "程度Ha",
                       "月額Ha",
-                      "「ざっくりHa」"):
+                      "「ざっくりHa」",
+                      "百万円APPROX",
+                      "売上額Ha"):
             body = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
                     "<p>（単位：百万円）</p>"
                     + _table([["", label, "事業B", "計", "連結"],
