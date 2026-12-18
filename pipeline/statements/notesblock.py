@@ -697,7 +697,13 @@ def _cell_value(raw):
     """
     t = unicodedata.normalize("NFKC", tb.norm(raw or ""))
     t = re.sub(r"[\u200b-\u200d\ufeff\u2060\u00ad]", "", t)
-    t = re.sub(r"[\u0300-\u036f\ufe00-\ufe0f]", "", t)
+    decomposed = unicodedata.normalize("NFD", t)
+    t = unicodedata.normalize("NFC", "".join(
+        ch for i, ch in enumerate(decomposed)
+        if not (unicodedata.category(ch) == "Mn" and i
+                and decomposed[i - 1].isascii()
+                and decomposed[i - 1].isalnum())))
+    t = re.sub(r"[\ufe00-\ufe0f]", "", t)
     if t in ("", "―", "—", "-", "–", "‐", "－", "−", "ー"):
         return ("empty", None)
     # 注記参照が金額の前に置かれる形（（注3）229,941等）
@@ -749,14 +755,17 @@ def _cell_value(raw):
                         "decimal", "count"):
             # 括弧内に単位修飾がある形（1（百万円目安）等）は
             # 主値だけを正確な数値として読まない
-            if re.search(_MODIFIER_WORD + r"|[~≈≒∼≃±～〜∽∿]",
-                         m.group(2), re.IGNORECASE):
+            if re.search(
+                    _MODIFIER_WORD
+                    + r"|[~≈≒∼≃±～〜∽∿\u2245-\u225f\u2a78"
+                    r"\ufe4b\ufe4f]", m.group(2),
+                    re.IGNORECASE):
                 return ("bad", raw)
             return inner
     # 修飾語＋数値（目安100・想定100等、単位の有無によらない）は
     # 正確な数値として読まない
     if re.fullmatch(
-            r"(?:[~≈≒∼≃±～〜∽∿]|" + _MODIFIER_WORD
+            r"(?:[~≈≒∼≃±～〜∽∿\u2245-\u225f\u2a78\ufe4b\ufe4f]|" + _MODIFIER_WORD
             + r")[^0-9一-龥ァ-ヶーぁ-ん]*[△▲-]?[\d,]+"
             r"(?:\.\d+)?(?:百万円|千円|億円|十億円|円)?", t,
             re.IGNORECASE) or re.fullmatch(
@@ -769,7 +778,16 @@ def _cell_value(raw):
             r"[△▲-]?[\d,]+(?:\.\d+)?"
             r"(?:百万円|千円|億円|十億円|円)"
             r"[^0-9一-龥ァ-ヶーぁ-ん]*" + _MODIFIER_WORD, t,
-            re.IGNORECASE):
+            re.IGNORECASE) or re.fullmatch(
+            r"[△▲-]?[\d,]+(?:\.\d+)?"
+            r"(?:百万円|千円|億円|十億円|円)?"
+            r"[~≈≒∼≃±～〜∽∿\u2245-\u225f\u2a78\ufe4b"
+            r"\ufe4f]+", t) or re.match(
+            r"[A-Za-z]{2,}[^0-9A-Za-z]*[△▲-]?[\d,]+", t) \
+            and not re.match(r"(?:USD|JPY|EUR|GBP)", t) \
+            or re.match(
+            r"[一-龥ァ-ヶーぁ-ん]+値[^0-9一-龥ァ-ヶーぁ-ん]*"
+            r"[△▲-]?[\d,]+", t):
         return ("bad", raw)
     # 単位が前に置かれる形（百万円 460）
     m = re.fullmatch(r"(百万円|千円|億円|十億円|円)\s+(.+)", t)
@@ -788,7 +806,9 @@ def _cell_value(raw):
                           m.group(1))
         body = m.group(1)
         if prefix and prefix.group(1) and re.search(
-                _MODIFIER_WORD, prefix.group(1),
+                _MODIFIER_WORD
+                + r"|[~≈≒∼≃±～〜∽∿\u2245-\u225f\u2a78"
+                r"\ufe4b\ufe4f\u0300-\u036f_]", prefix.group(1),
                 re.IGNORECASE):
             return ("bad", raw)
         if prefix and prefix.group(1):
@@ -1547,11 +1567,11 @@ _MODIFIER_WORD = (r"(?:目安|凡そ|凡|アバウト|ラフ|だいたい|"
                   r"試算|見積もり|見積|仮定|見当|見通|予報|展望|"
                   r"丸め|四捨五入|切り上げ|切り捨て|切捨て|"
                   r"端数処理|目安値|概算値|近似値|推定値|"
-                  r"見込み額|想定内|予定額|目標額|ざっくり目|概算的|仮置き|切上げ|切下げ|切り下げ|端数|類推|外挿|計画値|暫定値|推計値|ざっくり値|"
+                  r"見込み額|想定内|予定額|目標額|ざっくり目|概算的|仮置き|切上げ|切下げ|切り下げ|端数|類推|外挿|計画値|暫定値|推計値|ざっくり値|仮決め|丸い数字|概形|補間|補外|按分|配賦|予算値|目標値|速報値|概数値|大略|見込み値|想定値|類推値|換算値|"
                   r"approx(?:imately)?|about|around|almost|"
                   r"circa|ca|c(?=[^a-z])|near|close ?to|closeto|"
                   r"of ?the ?order ?of|oftheorderof|on ?the ?order ?of|ontheorderof|in ?the ?region ?of|intheregionof|in ?the ?vicinity ?of|inthevicinityof|in ?round ?numbers|inroundnumbers|ballpark|more ?or ?less|moreorless|estimated?|estimate|est|"
-                  r"forecast|projected|roughly|nearly|"
+                  r"forecast|projected|roughly|nearly|roundly|guesstimate|neighbourhood|neighborhood|justunder|justover|giveortake|plusorminus|upto|atmost|atleast|provisional|preliminary|tentative|nominal|guidance|target|budget|outlook|closeenough|orderofmagnitude|inroundfigures?|roundedto|roundingto|closeinvalue|justshyof|ashadeunder|ashadeover|northof|southof|inexcessof|nomorethan|nolessthan|atthemost|attheleast|provisionally|preliminarily|tentatively|nominally|guidancevalue|targetvalue|budgeted|outlookvalue|"
                   + _UNIT_FRONT_MODIFIER[3:-1] + r")")
 _UNIT_FRONT_RE = re.compile(
     r"^(.*?)(" + _UNIT_CORE2 + r")(.*)$")
@@ -2068,7 +2088,9 @@ def _label_units(texts):
             normal = re.fullmatch(
                 label + _BRACKET_OPEN
                 + r"(?:(?:(?:" + _UNIT_PREFIX
-                + r"|[、,，;；:：=—\-－/／|｜_→+＋*＊×&＃#@＠]+|(?:\d+(?:\.\d+)?|[MKGT])))*"
+                + r"[・、,，;；:：=—\-－/／|｜_→+＋*＊×&＃#@＠]*"
+                r"|[、,，;；:：=—\-－/／|｜_→+＋*＊×&＃#@＠]+"
+                r"|(?:\d+(?:\.\d+)?|[MKGT])))*"
                 + core_re + _UNIT_SUFFIX
                 + r"|円安)" + _BRACKET_CLOSE + _UNIT_SUFFIX,
                 t, re.IGNORECASE) or re.fullmatch(
@@ -2132,6 +2154,24 @@ def _label_units(texts):
                         r"計|率|比|積|度|離|量|数)(?:"
                         + _UNIT_DIMENSION + r"|" + _UNIT_FOREIGN
                         + r")$", t, re.IGNORECASE)
+                    or re.search(
+                        _MODIFIER_WORD
+                        + r"(?:感|的|値|目|額|内|の)*[0-9A-Za-z]+"
+                        r"(?:"
+                        + core_re + r"|" + _BRACKET_OPEN
+                        + r"[^（）]*" + core_re + r")", t,
+                        re.IGNORECASE)
+                    or re.search(
+                        r"[一-龥ァ-ヶーぁ-ん](?:[Xx]|[0-9](?![年月日]))(?:"
+                        + core_re + r"|" + _BRACKET_OPEN
+                        + r"[^（）]*" + core_re + r")", t,
+                        re.IGNORECASE)
+                    or re.search(
+                        r"[一-龥ァ-ヶーぁ-ん]"
+                        r"(?:Ha|hA|HA|kG|KG|kM|KM)$", t)
+                    or re.match(
+                        r"[A-Za-z]{2,}\d(?:" + core_re + r")", t,
+                        re.IGNORECASE)
                     or re.search(_UNIT_PREFIX + r"[0-9A-Za-z]", t)
                     or re.search(
                         _MODIFIER_WORD
@@ -2175,6 +2215,11 @@ def _label_units(texts):
                     r"[一-龥ァ-ヶーぁ-ん])", t) and \
                     not re.match(r"^[0-9A-Za-z]+", t)
                 if sep_between or re.search(
+                        r"[一-龥ァ-ヶーぁ-ん]"
+                        r"(?:Ha|hA|HA|kG|KG|kM|KM)$", t) \
+                        or re.match(
+                        r"[A-Za-z]{2,}\d(?:" + core_re + r")", t,
+                        re.IGNORECASE) or re.search(
                         r"(?:高|額|益|損|費|原価|価値|残高|金額|"
                         r"計|率|比|積|度|離|量|数)(?:"
                         + _UNIT_DIMENSION + r"|" + _UNIT_FOREIGN
