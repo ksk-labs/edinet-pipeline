@@ -144,7 +144,7 @@ class GeneratorTest(unittest.TestCase):
             zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
         caches = {
             "tree-D1.json": {
-                "instance": "main.xbrl", "extractor_version": 4,
+                "instance": "main.xbrl", "extractor_version": 5,
                 "linkroles": [], "trees": {}, "se_trees": {},
                 "notes_trees": {}, "notes_roles_all": [],
                 "segment_trees": {}, "segment_roles_all": [],
@@ -190,7 +190,7 @@ class GeneratorTest(unittest.TestCase):
             self.assertTrue(cmd[1].endswith("pre_tree.py"))
             with open(cmd[4], "w", encoding="utf-8") as fh:
                 json.dump({"instance": "main.xbrl",
-                           "extractor_version": 4, "trees": {}}, fh)
+                           "extractor_version": 5, "trees": {}}, fh)
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
         with mock.patch.object(generator.subprocess, "run",
@@ -212,13 +212,13 @@ class GeneratorTest(unittest.TestCase):
             zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
         out = os.path.join(workspace, "work", "tree-D1.json")
         with open(out, "w", encoding="utf-8") as fh:
-            json.dump({"instance": "main.xbrl", "extractor_version": 4,
+            json.dump({"instance": "main.xbrl", "extractor_version": 5,
                        "error": "load failed", "trees": {}}, fh)
 
         def fake_run(cmd, **_kwargs):
             with open(cmd[4], "w", encoding="utf-8") as fh:
                 json.dump({"instance": "main.xbrl",
-                           "extractor_version": 4,
+                           "extractor_version": 5,
                            "error": "load failed", "trees": {}}, fh)
             return SimpleNamespace(returncode=0, stdout="", stderr="")
 
@@ -226,7 +226,67 @@ class GeneratorTest(unittest.TestCase):
                                side_effect=fake_run) as run:
             with self.assertRaises(RuntimeError):
                 generator.extract_tree("D1")
-        self.assertEqual(run.call_count, 1)
+        # 通常キャッシュと再試行用キャッシュで1回ずつ実行する
+        self.assertEqual(run.call_count, 2)
+
+    def test_empty_tree_retries_with_fresh_webcache(self):
+        # DTS 不完全（分類済みロールのツリーが空）は、壊れた
+        # webcache を避けて別キャッシュで再抽出する。空ツリーの
+        # まま生成すると諸表のある書類が NO_STATEMENTS になる
+        # （2019-07 の143件。完全なタクソノミでは生成できる）。
+        workspace = os.path.join(self.tmp, "doc-work")
+        generator.configure(workspace, pdf_index={})
+        zip_path = os.path.join(workspace, "zips", "D1.zip")
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
+        out = os.path.join(workspace, "work", "tree-D1.json")
+        empty = {"instance": "main.xbrl", "extractor_version": 5,
+                 "trees": {"BS:http://x/role/jppfs/rol_BalanceSheet":
+                           {"kind": "BS", "rows": []}}}
+        good = {"instance": "main.xbrl", "extractor_version": 5,
+                "trees": {"BS:http://x/role/jppfs/rol_BalanceSheet":
+                          {"kind": "BS", "rows": [
+                              {"depth": 0, "local": "Assets",
+                               "ns": "http://x/jppfs_cor",
+                               "label_ja": "資産", "abstract": False,
+                               "numeric": True}]}}}
+        caches = []
+
+        def fake_run(cmd, **_kwargs):
+            caches.append(cmd[3])
+            with open(cmd[4], "w", encoding="utf-8") as fh:
+                json.dump(empty if len(caches) == 1 else good, fh)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with mock.patch.object(generator.subprocess, "run",
+                               side_effect=fake_run) as run:
+            self.assertEqual(generator.extract_tree("D1"), out)
+        self.assertEqual(run.call_count, 2)
+        self.assertTrue(caches[1].endswith("-retry"), caches)
+        self.assertNotEqual(caches[0], caches[1])
+
+    def test_empty_tree_both_caches_is_retryable_failure(self):
+        # 再試行でも空ツリーなら例外（台帳 failed で再試行）にし、
+        # 空のまま生成へ渡さない
+        workspace = os.path.join(self.tmp, "doc-work")
+        generator.configure(workspace, pdf_index={})
+        zip_path = os.path.join(workspace, "zips", "D1.zip")
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
+
+        def fake_run(cmd, **_kwargs):
+            with open(cmd[4], "w", encoding="utf-8") as fh:
+                json.dump(
+                    {"instance": "main.xbrl", "extractor_version": 5,
+                     "trees": {"BS:http://x/role/jppfs/rol_BalanceSheet":
+                               {"kind": "BS", "rows": []}}}, fh)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+        with mock.patch.object(generator.subprocess, "run",
+                               side_effect=fake_run) as run:
+            with self.assertRaises(RuntimeError):
+                generator.extract_tree("D1")
+        self.assertEqual(run.call_count, 2)
 
     def test_textblock_amount_grammar_rejects_unreadable_cells(self):
         self.assertEqual(textblock.parse_amount("△1,234"), -1234)
@@ -523,7 +583,7 @@ class GeneratorFixTest(unittest.TestCase):
                textblocks=None):
         caches = {
             "tree-D1.json": {
-                "instance": "main.xbrl", "extractor_version": 4,
+                "instance": "main.xbrl", "extractor_version": 5,
                 "linkroles": [], "trees": trees, "se_trees": {},
                 "notes_trees": notes_trees,
                 "notes_roles_all": list(notes_trees),
@@ -1333,7 +1393,7 @@ class RemainderFixTest(unittest.TestCase):
             zf.writestr("XBRL/PublicDoc/main.xbrl", "<xbrl/>")
         caches = {
             "tree-D1.json": {
-                "instance": "main.xbrl", "extractor_version": 4,
+                "instance": "main.xbrl", "extractor_version": 5,
                 "linkroles": [{"uri": "http://x/role/jppfs/"
                                "rol_ConsolidatedBalanceSheet"}],
                 "trees": {}, "se_trees": {}, "notes_trees": {},
@@ -2896,7 +2956,7 @@ class Stage2PartialGeneratorTest(unittest.TestCase):
     def _build(self, trees, silver, linkroles=None, se_trees=None,
                segment_trees=None):
         cache = {
-            "instance": "main.xbrl", "extractor_version": 4,
+            "instance": "main.xbrl", "extractor_version": 5,
             "linkroles": linkroles or [], "trees": trees,
             "se_trees": se_trees or {}, "notes_trees": {},
             "notes_roles_all": [],
@@ -3108,7 +3168,7 @@ class BsPlSegmentFixTest(unittest.TestCase):
     def _build(self, trees, silver, linkroles=None, se_trees=None,
                segment_trees=None):
         cache = {
-            "instance": "main.xbrl", "extractor_version": 4,
+            "instance": "main.xbrl", "extractor_version": 5,
             "linkroles": linkroles or [], "trees": trees,
             "se_trees": se_trees or {}, "notes_trees": {},
             "notes_roles_all": [],

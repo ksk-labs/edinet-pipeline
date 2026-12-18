@@ -45,10 +45,12 @@ try:
 except ImportError:  # スクリプトとして直接実行された場合
     from common import main_instance_path, safe_extract_zip, silver_element
 
-# 版4: 行に数値型かどうか（numeric）を追加したため、旧キャッシュ
-# （版3以下）を再利用しない。TextBlock 接尾辞の無い拡張テキスト
-# 要素を数値行と誤認して NOTES_EMPTY にしていた欠陥の修正
-EXTRACTOR_VERSION = 4
+# 版5: DTS が不完全にしか読めていない抽出（分類済みロールの
+# ツリーが空、表示リンクの概念が未解決）を error にするため、
+# 旧キャッシュ（版4以下）を再利用しない。タクソノミ取得の一時
+# 失敗や壊れた webcache では arelle は例外なく空ツリーを返し、
+# 諸表のある書類が NO_STATEMENTS になっていた（2019-07 の143件）
+EXTRACTOR_VERSION = 5
 TARGET_PATTERNS = [
     ("BS", ("BalanceSheet", "FinancialPosition", "貸借対照表", "財政状態計算書")),
     ("PL", ("StatementOfIncome", "ProfitOrLoss", "損益計算書")),
@@ -166,6 +168,8 @@ def main():
         # テキストブロック要素の一覧。米国基準・旧様式 IFRS のように
         # 連結諸表がテキストブロックでしか提出されていない書類の
         # 検出に、生成器が使う。
+        if any(fact.concept is None for fact in model.facts):
+            raise ValueError("unresolved fact concept (DTS incomplete)")
         result["textblocks"] = sorted({
             fact.concept.qname.localName for fact in model.facts
             if fact.concept.qname.localName.endswith("TextBlock")
@@ -216,6 +220,10 @@ def main():
             rows = []
 
             def walk(concept, depth, order, preferred):
+                if concept is None:
+                    raise ValueError(
+                        "unresolved concept in presentation "
+                        "linkbase (DTS incomplete)")
                 qn = concept.qname
                 rows.append({
                     "depth": depth,
@@ -288,6 +296,17 @@ def main():
                     "section": m.group(2),
                     "definition": definition, "rows": walk_rows(uri)}
 
+    # 分類済みロールは表示リンクのアークを持つため、概念が解決
+    # できていれば見出し行だけでも行が1つ以上ある。空ツリーは
+    # DTS の不完全な読込であり、空のまま生成へ渡さない
+    empty = [uri for section in ("trees", "se_trees", "notes_trees",
+                                  "segment_trees")
+             for uri, tdata in result[section].items()
+             if not tdata["rows"]]
+    if empty:
+        result["error"] = (
+            f"dts incomplete: empty tree {empty[0]} "
+            f"({len(empty)} trees)")
     result["elapsed_sec"] = round(time.perf_counter() - t0, 2)
     log_counter = Counter()
     for rec in cntlr.logHandler.logRecordBuffer:
