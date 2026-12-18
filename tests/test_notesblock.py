@@ -858,9 +858,10 @@ class NotesBlockReviewFixTest(unittest.TestCase):
             self.assertEqual(len(result["segments"]), 1,
                              (label, result["problems"]))
 
-    def test_notes_percent_in_amount_column_withholds(self):
-        # 金額列の割合セルは円換算済み金額と区別できないため、
-        # 行ラベルが割合を宣言していても表ごと不合格にする
+    def test_notes_percent_row_dimension_kept(self):
+        # 金額列の中の割合行は、行次元 dimension=percent を保持して
+        # 割合値のまま出し、金額の積み上げ検算には入れない。
+        # 行次元の宣言が無い割合セルの混入は従来どおり止める
         for label in ("増加率", "増加率（％）"):
             body = ("<p>1．注記</p><p>（単位：百万円）</p>"
                     + _table([["", "金額"],
@@ -871,10 +872,24 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                     + "<p>2．セグメント情報</p>"
                     "<p>当社は単一セグメントであります。</p>")
             result = _parse(body)
-            self.assertEqual(self._tables(result), [], label)
-            self.assertTrue(any(
-                p.endswith(":strict_grammar")
-                for p in result["problems"]), result["problems"])
+            tables = self._tables(result)
+            self.assertEqual(len(tables), 1, (label, result["problems"]))
+            self.assertEqual(tables[0]["columns"][1]["kind"], "amount")
+            self.assertEqual(tables[0]["rows"][2]["dimension"],
+                             "percent")
+            self.assertEqual(tables[0]["rows"][2]["cells"][1], 12.5)
+            self.assertEqual(tables[0]["rows"][0]["cells"][1],
+                             100_000_000)
+        body = ("<p>1．注記</p><p>（単位：百万円）</p>"
+                + _table([["", "金額"], ["現金", "100"],
+                          ["預金", "12.5％"], ["合計", "150"]])
+                + "<p>2．セグメント情報</p>"
+                "<p>当社は単一セグメントであります。</p>")
+        result = _parse(body)
+        self.assertEqual(self._tables(result), [])
+        self.assertTrue(any(
+            p.endswith(":strict_grammar")
+            for p in result["problems"]), result["problems"])
 
 
     def test_single_only_present_affirmative(self):
@@ -1499,7 +1514,8 @@ class NotesBlockRemainderTest(unittest.TestCase):
 
     def test_notes_amount_column_majority_not_reclassified(self):
         # 金額見出し列は割合・件数セルが過半でも percent/count 列へ
-        # 再分類しない。金額列への混入として表ごと不合格にする。
+        # 再分類しない。割合・件数行は行次元を保持して出し、
+        # 金額行だけを円換算する。
         # 単位つき金額見出し（金額（百万円）等）は列ラベルから
         # 除かれるため見出し全体で判定し、金額様見出し
         # （帳簿価額・売上高・取得原価・評価額等）は円単位宣言と
@@ -1561,41 +1577,50 @@ class NotesBlockRemainderTest(unittest.TestCase):
                     + "<p>2．セグメント情報</p>"
                     "<p>当社は単一セグメントであります。</p>")
             result = _parse(body)
-            self.assertEqual(self._tables(result), [], rows)
+            tables = self._tables(result)
+            self.assertEqual(len(tables), 1, (rows, result["problems"]))
+            self.assertEqual(tables[0]["columns"][1]["kind"], "amount")
             self.assertTrue(any(
-                p.endswith(":strict_grammar")
-                for p in result["problems"]), result["problems"])
-        # 外貨見出し・単位宣言なし・金額セルなし・括弧負数先頭行
-        for unit, rows in (
+                r["dimension"] in ("percent", "count")
+                for r in tables[0]["rows"]), rows)
+        # 外貨見出しは decimal 列＋行次元で取り、括弧負数先頭行は
+        # 金額行として取る。単位宣言なし・金額セルなしは止める
+        for unit, rows, published in (
                 ("百万円", [["", "売上高（千ドル）"],
                             ["現金", "100"], ["増加率", "12.5％"],
                             ["減少率", "3.0％"],
-                            ["構成比", "40.0％"]]),
+                            ["構成比", "40.0％"]], True),
                 ("百万円", [["", "売上高（ユーロ）"],
                             ["現金", "100"], ["増加率", "12.5％"],
                             ["減少率", "3.0％"],
-                            ["構成比", "40.0％"]]),
+                            ["構成比", "40.0％"]], True),
                 (None, [["", "減損損失"], ["現金", "100"],
                         ["増加率", "12.5％"], ["減少率", "3.0％"],
-                        ["構成比", "40.0％"]]),
+                        ["構成比", "40.0％"]], False),
                 (None, [["", "現金及び預金"], ["現金", "100"],
                         ["増加率", "12.5％"], ["減少率", "3.0％"],
-                        ["構成比", "40.0％"]]),
+                        ["構成比", "40.0％"]], False),
                 ("百万円", [["", "減損損失"],
                             ["増加率", "12.5％"],
-                            ["減少率", "3.0％"]]),
+                            ["減少率", "3.0％"]], False),
                 ("百万円", [["", "売上高"], ["件数", "5件"],
-                            ["店舗数", "3件"]]),
+                            ["店舗数", "3件"]], False),
                 ("百万円", [["", "減損損失"], ["現金", "（100）"],
                             ["増加率", "12.5％"],
                             ["減少率", "3.0％"],
-                            ["構成比", "40.0％"]])):
+                            ["構成比", "40.0％"]], True)):
             decl = ("<p>（単位：" + unit + "）</p>") if unit else ""
             body = ("<p>1．注記</p>" + decl + _table(rows)
                     + "<p>2．セグメント情報</p>"
                     "<p>当社は単一セグメントであります。</p>")
             result = _parse(body)
-            self.assertEqual(self._tables(result), [], rows)
+            tables = self._tables(result)
+            self.assertEqual(len(tables), 1 if published else 0,
+                             (rows, result["problems"]))
+            if published:
+                self.assertTrue(any(
+                    r["dimension"] == "percent"
+                    for r in tables[0]["rows"]), rows)
         # 金額構成比（％）列は割合列として従来どおり取る
         body = ("<p>1．注記</p><p>（単位：百万円）</p>"
                 + _table([["", "金額", "金額構成比（％）"],
