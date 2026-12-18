@@ -1495,16 +1495,22 @@ def _unit_declaration_value(expr):
     if v is not None:
         return v
     m = re.fullmatch(
-        r"(?:連結|個別|合計|当期|前期|換算後|円換算後|調整後|"
-        r"消去後|控除後)+((?:" + _UNIT_MULTIPLIER + r")?(?:"
-        + _UNIT_CURRENCY + r"|" + _UNIT_FOREIGN + r"))(.*)", core)
+        r"(?:(?:連結|個別|合計|当期|前期|換算後|円換算後|調整後|"
+        r"消去後|控除後)[・、,，\-－/／:：|｜_]*)+"
+        r"(" + _UNIT_MODIFIER + r")?"
+        r"((?:" + _UNIT_MULTIPLIER + r")?(?:"
+        + _UNIT_CURRENCY + r"|" + _UNIT_FOREIGN + r"|"
+        + _UNIT_DIMENSION + r"))(.*)", core)
     if m:
-        # 等価と確定できる接頭は剥がし、単位核（倍率・通貨）を
-        # 表単位と照合する。接頭つきでも倍率が異なれば止める。
-        # 単位核の後の修飾が等価接尾の文法に一致しない形
-        # （程度・換算済み等）は等価と確定できないため止める
-        if re.fullmatch(_UNIT_SUFFIX, m.group(2)):
-            return _parse_unit_expr(m.group(1))
+        # 等価と確定できる接頭（区切り入り・複数可）は剥がし、
+        # 単位核（倍率・通貨・次元）を表単位と照合する。接頭
+        # つきでも倍率が異なれば止める。接頭と単位核の間の
+        # 非等価修飾（概ね等）と、単位核の後の等価接尾文法外
+        # の修飾（程度・換算済み等）は等価と確定できないため
+        # 止める
+        if m.group(1) is None and \
+                re.fullmatch(_UNIT_SUFFIX, m.group(3)):
+            return _parse_unit_expr(m.group(2))
         return f"unknown:{core}"
     if core[0] in "¥$€£%" or re.match(
             r"^(?:表示単位|金額単位|通貨単位|表示通貨|単位|通貨|"

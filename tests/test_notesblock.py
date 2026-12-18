@@ -1254,7 +1254,16 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                     "SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch",
                     result["problems"], label)
         for label in ("事業A（連結個別千円相当）",
-                      "事業A（連結個別千円）"):
+                      "事業A（連結個別千円）",
+                      # 次元核・区切り・修飾挟み込みも止める
+                      "事業A（個別千株程度）", "事業A（個別千件程度）",
+                      "事業A（連結千件相当）", "事業A（個別%程度）",
+                      "事業A（個別・千円程度）",
+                      "事業A（連結・千円相当）",
+                      "事業A（連結、個別千円相当）",
+                      "事業A（個別-千円程度）",
+                      "事業A（連結概ね千円程度）",
+                      "事業A（個別概ね千円相当）"):
             body = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
                     "<p>（単位：百万円）</p>"
                     + _table([["", label, "事業B", "計", "連結"],
