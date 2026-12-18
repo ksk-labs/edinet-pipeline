@@ -1632,7 +1632,8 @@ def _label_units(texts):
         # 修飾＋括弧内単位核（日本目安（百万円相当）等）は
         # 括弧の前の和語列が修飾の形なら止める
         m = re.search(
-            r"^(.+?)[（(](?:" + _UNIT_PREFIX + r")?"
+            r"^(.+?)[（(](?:" + _UNIT_PREFIX
+            + r"[・、,，;；:：=〜~—\-－/／|｜_]*)?"
             + _UNIT_CORE2
             + r"(相当|換算後|換算|建て|ベース|額|単位|表示)?"
             r"[）)]$", t)
@@ -1642,11 +1643,33 @@ def _label_units(texts):
             wm = re.search(r"([一-龥ァ-ヶーぁ-ん]+)$", seg)
             if wm and not seg.endswith(
                     ("金額", "残高", "構成比", "割合", "比率",
-                     "百分比", "百分率")) and (
+                     "百分比", "百分率", "高", "額", "益", "損",
+                     "費", "原価")) and (
                     re.search(r"[0-9A-Za-z]", seg[:wm.start()])
-                    or len(wm.group(1)) >= (3 if m.group(2)
-                                            else 4)):
+                    or len(wm.group(1)) >= (2 if m.group(2)
+                                            else 3)):
                 units.add(f"unknown:{m.group(0)}")
+        # 括弧内修飾＋単位核・次元核（日（目安株表示）等）は
+        # 括弧内の核の前に等価接頭以外の和語があれば止める
+        for content in _BRACKET_RE.findall(t):
+            if re.fullmatch(
+                    r"(?:" + _UNIT_PREFIX
+                    + r"[・、,，;；:：=〜~—\-－/／|｜_]*)?"
+                    + _UNIT_CORE2
+                    + r"(?:相当|換算後|換算|建て|ベース|額|"
+                    r"単位|表示)?", content) or \
+                    _parse_unit_expr(content) is not None:
+                continue
+            m = re.search(
+                r"^(.+?)((?:" + _UNIT_CORE2 + r"|"
+                + _UNIT_DIMENSION + r")"
+                r"(?:相当|換算後|換算|建て|ベース|額|単位|"
+                r"表示)?)$", content)
+            if m and not re.fullmatch(
+                    r"(?:" + _UNIT_PREFIX
+                    + r"|[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+)+",
+                    m.group(1)):
+                units.add(f"unknown:{content}")
         # 宣言語つきの形（金額単位：円・単位は円等）は位置を問うが、
         # 値は単位表現の範囲だけを取り、後続の文を混ぜない
         for m in re.finditer(
@@ -1749,7 +1772,9 @@ def _label_units(texts):
                 # 和語があれば止める。括弧書きの単位宣言
                 # （日本（百万円）等）は対象外
                 return bool(wm)
-            if re.search(r"[:：=]$", before.rstrip()):
+            if re.search(
+                    r"(?:金額|単位|通貨)[:：=]$",
+                    before.rstrip()):
                 residue = ""
             elif pm:
                 residue = re.sub(
@@ -1796,14 +1821,20 @@ def _label_units(texts):
             r"^(.*?)(" + _UNIT_FOREIGN
             + r"(?:相当|換算後|換算|建て|ベース|額|単位|表示)?|"
             + _UNIT_DIMENSION
-            + r"(?:相当|換算後|換算|建て|ベース|額|単位|表示))"
+            + r"(相当|換算後|換算|建て|ベース|額|単位|表示)?)"
             r"$", bare2)
+        _dim_min = 3 if m and m.group(3) is None and re.search(
+            _UNIT_DIMENSION + r"$", m.group(2)) else 1
         if m and m.group(1) and not re.search(
-                r"[:：=]$", m.group(1).rstrip()) and not \
-                re.fullmatch(
+                r"(?:金額|単位|通貨)[:：=]$",
+                m.group(1).rstrip()) and not re.fullmatch(
                     r"(?:" + _UNIT_PREFIX
                     + r"|[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+)+",
-                    m.group(1)):
+                    m.group(1)) and len(re.sub(
+                        r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "",
+                        m.group(1))) >= _dim_min and not re.search(
+                        r"(?:年度|月期|全社|\d+年\d+月\d+日)$",
+                        bare2):
             units.add(f"unknown:{m.group(0)}")
         m = re.search(
             r"(" + _UNIT_DIMENSION + r")"
@@ -2087,7 +2118,7 @@ def _parse_grid_rows(rows, inherited_unit):
                 isinstance(u, str) and re.fullmatch(
                     r"unknown:.*(?:百万円|千円|億円|十億円|円)"
                     r"(?:相当|換算後|換算|建て|ベース|額|単位|"
-                    r"表示)?", u)
+                    r"表示)?[）)]?", u)
                 for u in label_units)
         # 次元名詞の見出しでも、円単位を明示する列（環境
         # エネルギー（百万円）等）は金額列である
