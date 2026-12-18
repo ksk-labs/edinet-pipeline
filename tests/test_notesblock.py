@@ -1238,7 +1238,10 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                        "控除後"):
             for unit in ("千円", "億円", "千円換算後", "千円相当",
                          "億円相当", "千円建て", "千円ベース",
-                         "千円額", "千円単位", "千円表示"):
+                         "千円額", "千円単位", "千円表示",
+                         # 等価接尾の文法外の後置修飾も止める
+                         "千円程度", "百万円程度", "千円換算済み",
+                         "千円に相当する額", "百万円弱"):
                 label = f"事業A（{prefix}{unit}）"
                 body = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
                         "<p>（単位：百万円）</p>"
@@ -1250,6 +1253,17 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                 self.assertIn(
                     "SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch",
                     result["problems"], label)
+        for label in ("事業A（連結個別千円相当）",
+                      "事業A（連結個別千円）"):
+            body = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
+                    "<p>（単位：百万円）</p>"
+                    + _table([["", label, "事業B", "計", "連結"],
+                              ["売上高", "100", "50", "150", "150"]]))
+            result = _parse(body)
+            self.assertEqual(result["segments"], [], label)
+            self.assertIn(
+                "SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch",
+                result["problems"], label)
 
     def test_notes_dimension_noun_sa_and_yield(self):
         # 歩留まり（比率名詞）と「さ」語尾の物理量名詞（明るさ・
