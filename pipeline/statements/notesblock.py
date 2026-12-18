@@ -1621,7 +1621,9 @@ def _label_units(texts):
         # 括弧書きの修飾＋単位核（日本（目安）百万円相当等）は
         # 括弧内が等価接頭でない限り止める
         m = re.search(
-            r"[（(]([^）)]*)[）)]" + _UNIT_CORE2
+            r"[（(]([^）)]*)[）)](?:" + _UNIT_PREFIX
+            + r"[・、,，;；:：=〜~—\-－/／|｜_]*)?"
+            + _UNIT_CORE2
             + r"(?:相当|換算後|換算|建て|ベース|額|単位|表示)?",
             t)
         if m and not re.fullmatch(
@@ -1649,7 +1651,7 @@ def _label_units(texts):
                      "費", "原価", "計")) and not re.fullmatch(
                     _UNIT_PREFIX, seg) and (
                     re.search(r"[0-9A-Za-z]", seg[:wm.start()])
-                    or len(wm.group(1)) >= 2):
+                    or len(wm.group(1)) >= 1):
                 units.add(f"unknown:{m.group(0)}")
         # 括弧内修飾＋単位核・次元核（日（目安株表示）等）は
         # 括弧内の核の前に等価接頭以外の和語があれば止める
@@ -1820,17 +1822,26 @@ def _label_units(texts):
         # 和語＋倍率なし外貨核・次元核＋等価接尾で終わる形
         # （日本米ドル・日本株表示等）も止める
         m = re.search(
-            r"^(.*?)(" + _UNIT_FOREIGN
-            + r"(?:相当|換算後|換算|建て|ベース|額|単位|表示)?|"
+            r"^(.*?)(" + _UNIT_FOREIGN_BASE
+            + r"(?:相当|換算後|換算|建て|ベース|額|単位|表示|"
+            r"程度|弱|ほど|くらい|ぐらい|前後|概ね|おおむね|"
+            r"ほぼ|約|大体|近く|水準|推定|強)?|"
             + _UNIT_DIMENSION
-            + r"(相当|換算後|換算|建て|ベース|額|単位|表示)?)"
+            + r"(相当|換算後|換算|建て|ベース|額|単位|表示|"
+            r"程度|弱|ほど|くらい|ぐらい|前後|概ね|おおむね|"
+            r"ほぼ|約|大体|近く|水準|推定|強)?)"
             r"$", bare2)
         _dim_min = 3 if m and m.group(3) is None and re.search(
             _UNIT_DIMENSION + r"$", m.group(2)) and not \
             re.search(
                 r"(?:株|トン|件|個|台|本|枚|頭|回|席|室|棟|"
                 r"筆|床|機|両|隻|基|組|点|票|通|部|冊|巻|着|"
-                r"足|丁|張|面|筋|束|箱|袋|缶|瓶|名|人|口|倍)$",
+                r"足|丁|張|面|筋|束|箱|袋|缶|瓶|名|人|口|倍|"
+                r"㎡|㎥|m2|m²|km2|km²|m3|m³|坪|畳|町歩|ha|km|"
+                r"cm|mm|kg|mg|リットル|"
+                r"ml|℃|ppm|kWh|Hz|Pa|lx|dB|ルクス|デシベル|"
+                r"ワット|カロリー|馬力|インチ|マイル|オンス|"
+                r"ガロン|バレル|エーカー|ヘクタール)$",
                 m.group(2)) else 1
         if m and m.group(1) and not re.search(
                 r"(?:金額|単位|通貨)[:：=]$",
