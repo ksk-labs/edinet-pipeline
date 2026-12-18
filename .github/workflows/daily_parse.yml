@@ -245,13 +245,15 @@ jobs:
         run: |
           pip install -r requirements.txt
           pip install arelle-release==2.47.5
+      # r2: 不完全なタクソノミ取得のまま保存された旧キャッシュ
+      # （2019-07 は1.0MB、タクソノミ実物は約19MB）を捨てる
       - name: Restore arelle taxonomy cache
         uses: actions/cache@v4
         with:
           path: work/statements/webcache
-          key: statements-arelle-2.47.5-daily
+          key: statements-arelle-2.47.5-r2-daily
           restore-keys: |
-            statements-arelle-2.47.5-
+            statements-arelle-2.47.5-r2-
       - name: Run daily statements diff
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
