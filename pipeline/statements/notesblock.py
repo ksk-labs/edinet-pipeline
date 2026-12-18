@@ -1629,6 +1629,20 @@ def _label_units(texts):
                 + r"|[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+)+",
                 m.group(1)):
             units.add(f"unknown:{m.group(0)}")
+        # 修飾＋括弧内単位核（日本目安（百万円相当）等）は
+        # 括弧の前の和語列が修飾の形なら止める
+        m = re.search(
+            r"^(.+?)[（(]" + _UNIT_CORE2
+            + r"(?:相当|換算後|換算|建て|ベース|額|単位|表示)"
+            r"[）)]$", t)
+        if m:
+            seg = re.sub(r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "",
+                          m.group(1))
+            wm = re.search(r"([一-龥ァ-ヶーぁ-ん]+)$", seg)
+            if wm and (re.search(r"[0-9A-Za-z]",
+                                 seg[:wm.start()])
+                       or len(wm.group(1)) >= 4):
+                units.add(f"unknown:{m.group(0)}")
         # 宣言語つきの形（金額単位：円・単位は円等）は位置を問うが、
         # 値は単位表現の範囲だけを取り、後続の文を混ぜない
         for m in re.finditer(
@@ -1726,13 +1740,15 @@ def _label_units(texts):
                     r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "", seg)
                 seg = re.sub(r"[0-9]+$", "", seg)
                 wm = re.search(r"([一-龥ァ-ヶーぁ-ん]+)$", seg)
-                # 英数字ラベルの後の和語、または4文字以上の
-                # 和語列（日本ラフ・売上高目安等）は修飾として
-                # 扱う。3文字以下の和語だけのラベル名（売上高・
-                # 日本等）は修飾としない
+                # 単位核の後に等価接尾が付く形では、核の前の
+                # 和語はラベル名か修飾か区別できない（日目安・
+                # 日本凡・目安等）ため、和語があれば止める。
+                # 接尾が無い形では4文字以上の和語列だけを
+                # 修飾として扱う
                 return bool(wm and (
                     re.search(r"[0-9A-Za-z]", seg[:wm.start()])
-                    or len(wm.group(1)) >= 4))
+                    or len(wm.group(1)) >= (1 if m.group(2)
+                                            else 4)))
             if pm:
                 residue = re.sub(
                     r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "",
@@ -1834,7 +1850,13 @@ def _segment_unit(label_texts, header, rows, inherited, context=None):
                 continue
             if isinstance(u, str) and u.startswith("unknown:") and \
                     _norm_unit_text(label).strip(
-                        "()[]{}<>") == u.rsplit(":", 1)[1]:
+                        "()[]{}<>") == u.rsplit(":", 1)[1] and \
+                    not re.search(
+                        _UNIT_CORE2
+                        + r"(?:相当|換算後|換算|建て|ベース|額|"
+                        r"単位|表示)$",
+                        _norm_unit_text(label).strip(
+                            "()[]{}<>")):
                 continue
             if isinstance(u, str) and u.startswith("unknown:") and \
                     re.search(r"件数|人数|社数|個数|名数|株式数|株数",
@@ -2041,7 +2063,12 @@ def _parse_grid_rows(rows, inherited_unit):
                      and u.startswith("unknown:")} - {None}
         yen_head = bool(any(isinstance(u, int) for u in label_units)
                         or any(c in tb.UNITS for c in header_cells)) \
-            and not ratio_leaf
+            and not ratio_leaf and not any(
+                isinstance(u, str) and re.fullmatch(
+                    r"unknown:(?:百万円|千円|億円|十億円|円)"
+                    r"(?:相当|換算後|換算|建て|ベース|額|単位|"
+                    r"表示)", u)
+                for u in label_units)
         # 次元名詞の見出しでも、円単位を明示する列（環境
         # エネルギー（百万円）等）は金額列である
         dimension_noun = bool(_DIMENSION_NOUN_RE.search(re.sub(
@@ -2162,7 +2189,9 @@ def _parse_grid_rows(rows, inherited_unit):
             col_kind.append("label" if j == 0 else "text")
         elif any(_dimension_unit(u[len("unknown:"):]) is None
                  and not re.fullmatch(
-                     r"(?:百万円|千円|億円|十億円|円)[一-龥]+",
+                     r"(?:百万円|千円|億円|十億円|円)"
+                     r"(?!相当|換算|建て|ベース|額|単位|表示)"
+                     r"[一-龥]+",
                      u[len("unknown:"):])
                  for u in label_units
                  if isinstance(u, str)
