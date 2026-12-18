@@ -674,7 +674,8 @@ class GeneratorFixTest(unittest.TestCase):
         # 注記は、源泉に値が無い形であり NOTES_EMPTY にしない。
         # Silver に値があるのに結合できない場合は従来どおり残す
         jpcrp = "http://x/taxonomy/jpcrp_cor"
-        jppfs = "http://x/taxonomy/jppfs_cor"
+        jppfs = ("http://disclosure.edinet-fsa.go.jp/taxonomy/"
+                 "jppfs/2025-11-01/jppfs_cor")
         uri = "http://x/role/jpcrp/rol_NotesBalanceSheet"
         rows = [self._row("NotesBalanceSheetLineItems", jpcrp, "",
                           depth=0, abstract=True, numeric=False),
@@ -687,7 +688,8 @@ class GeneratorFixTest(unittest.TestCase):
         with zipfile.ZipFile(zip_path, "w") as zf:
             zf.writestr(
                 "XBRL/PublicDoc/main.xbrl",
-                '<xbrl xmlns:jppfs_cor="http://x/taxonomy/jppfs_cor"'
+                '<xbrl xmlns:jppfs_cor="http://disclosure.edinet-fsa'
+                '.go.jp/taxonomy/jppfs/2025-11-01/jppfs_cor"'
                 ' xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance">'
                 '<jppfs_cor:GuaranteeObligations xsi:nil="true"'
                 ' contextRef="c1" unitRef="JPY"/></xbrl>')
