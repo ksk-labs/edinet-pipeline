@@ -1621,8 +1621,10 @@ def _label_units(texts):
         # 括弧書きの修飾＋単位核（日本（目安）百万円相当等）は
         # 括弧内が等価接頭でない限り止める
         m = re.search(
-            r"[（(]([^）)]*)[）)](?:" + _UNIT_PREFIX
-            + r"[・、,，;；:：=〜~—\-－/／|｜_]*)?"
+            r"[（(]([^）)]*)[）)]"
+            r"[・、,，;；:：=〜~—\-－/／|｜_→]*"
+            r"(?:" + _UNIT_PREFIX
+            + r"[・、,，;；:：=〜~—\-－/／|｜_→]*)?"
             + _UNIT_CORE2
             + r"(?:相当|換算後|換算|建て|ベース|額|単位|表示)?",
             t)
@@ -1831,18 +1833,7 @@ def _label_units(texts):
             r"程度|弱|ほど|くらい|ぐらい|前後|概ね|おおむね|"
             r"ほぼ|約|大体|近く|水準|推定|強)?)"
             r"$", bare2)
-        _dim_min = 3 if m and m.group(3) is None and re.search(
-            _UNIT_DIMENSION + r"$", m.group(2)) and not \
-            re.search(
-                r"(?:株|トン|件|個|台|本|枚|頭|回|席|室|棟|"
-                r"筆|床|機|両|隻|基|組|点|票|通|部|冊|巻|着|"
-                r"足|丁|張|面|筋|束|箱|袋|缶|瓶|名|人|口|倍|"
-                r"㎡|㎥|m2|m²|km2|km²|m3|m³|坪|畳|町歩|ha|km|"
-                r"cm|mm|kg|mg|リットル|"
-                r"ml|℃|ppm|kWh|Hz|Pa|lx|dB|ルクス|デシベル|"
-                r"ワット|カロリー|馬力|インチ|マイル|オンス|"
-                r"ガロン|バレル|エーカー|ヘクタール)$",
-                m.group(2)) else 1
+        _dim_min = 1
         if m and m.group(1) and not re.search(
                 r"(?:金額|単位|通貨)[:：=]$",
                 m.group(1).rstrip()) and not re.fullmatch(
@@ -1851,7 +1842,9 @@ def _label_units(texts):
                     m.group(1)) and len(re.sub(
                         r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "",
                         m.group(1))) >= _dim_min and not re.search(
-                        r"(?:年度|月期|全社|本社|\d+年\d+月\d+日)$",
+                        r"(?:年度|月期|全社|本社|移行日|基準日|"
+                        r"発行日|決算日|開始日|終了日|"
+                        r"\d+年\d+月\d+日)$",
                         bare2):
             if bare2 != "日本":
                 units.add(f"unknown:{m.group(0)}")
@@ -1881,6 +1874,45 @@ def _label_units(texts):
             + r")(.*)$", t)
         if m and not m.group(1) in ("年", "月", "日", "週",
                                     "時間", "分", "秒"):
+            units.add(f"unknown:{m.group(0)}")
+        # 単位核＋後置修飾（千円目安・株目安・%目安等）は
+        # 後続が等価接尾文法に一致しない限り止める。次元核＋
+        # 数（株式数等）の件数名詞は対象外
+        for src in [bare2, *_BRACKET_RE.findall(t)]:
+            if re.search(r"(?:金額|単位|通貨)[:：]", src):
+                continue
+            for m in re.finditer(
+                    r"(" + _UNIT_CORE2 + r"|" + _UNIT_DIMENSION
+                    + r")([一-龥ァ-ヶーぁ-ん]+)$", src):
+                core, tail = m.group(1), m.group(2)
+                if tail == "数" or re.fullmatch(
+                        _UNIT_SUFFIX, tail) or core == "百分" \
+                        or core == "円" and len(tail) == 1:
+                    continue
+                pm = re.match(_UNIT_PREFIX, src)
+                if pm and m.start() < pm.end():
+                    continue
+                if re.fullmatch(_UNIT_DIMENSION, core) and (
+                        m.start() == 0 and re.match(
+                            _UNIT_PREFIX, src)
+                        or
+                        m.start() > 0 and re.search(
+                            r"[一-龥ァ-ヶーぁ-ん]$",
+                            src[:m.start()])
+                        or core in "年月日週分秒度"
+                        or len(tail) == 1 and re.fullmatch(
+                            _UNIT_DIMENSION, tail)):
+                    continue
+                units.add(f"unknown:{src}")
+                break
+        # 括弧単位＋後置修飾（事業A（百万円）ほぼ等）
+        m = re.search(
+            r"[（(](?:" + _UNIT_PREFIX
+            + r"[・、,，;；:：=〜~—\-－/／|｜_]*)?"
+            + _UNIT_CORE2
+            + r"(?:相当|換算後|換算|建て|ベース|額|単位|表示)?"
+            r"[）)]([一-龥ァ-ヶーぁ-ん]+)$", t)
+        if m and not re.fullmatch(_UNIT_SUFFIX, m.group(1)):
             units.add(f"unknown:{m.group(0)}")
     return units
 
@@ -1919,12 +1951,14 @@ def _segment_unit(label_texts, header, rows, inherited, context=None):
                     _norm_unit_text(label).strip(
                         "()[]{}<>") == u.rsplit(":", 1)[1] and \
                     not re.search(
-                        r"(?:" + _UNIT_CORE2 + r"|"
-                        + _UNIT_DIMENSION + r")"
+                        r"(?:" + _UNIT_CORE2
+                        + r"(?:[一-龥ァ-ヶーぁ-ん]+)?|"
+                        + _UNIT_DIMENSION
                         + r"(?:相当|換算後|換算|建て|ベース|額|"
                         r"単位|表示|程度|弱|ほど|くらい|ぐらい|"
                         r"前後|概ね|おおむね|ほぼ|約|大体|近く|"
-                        r"水準|推定|強)?$",
+                        r"水準|推定|強|"
+                        r"[一-龥ァ-ヶーぁ-ん]{2,})?)$",
                         _norm_unit_text(label).strip(
                             "()[]{}<>")):
                 continue
@@ -2138,7 +2172,8 @@ def _parse_grid_rows(rows, inherited_unit):
                     r"unknown:.*(?:百万円|千円|億円|十億円|円)"
                     r"(?:相当|換算後|換算|建て|ベース|額|単位|"
                     r"表示|程度|弱|ほど|くらい|ぐらい|前後|概ね|"
-                    r"おおむね|ほぼ|約|大体|近く|水準|推定|強)?"
+                    r"おおむね|ほぼ|約|大体|近く|水準|推定|強|"
+                    r"[一-龥ァ-ヶーぁ-ん]+)?"
                     r"[）)]?", u)
                 for u in label_units)
         # 次元名詞の見出しでも、円単位を明示する列（環境
