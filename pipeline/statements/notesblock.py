@@ -1705,14 +1705,23 @@ def _label_units(texts):
                     r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "",
                     before[pm.end():])
                 if not residue and re.search(
-                        r"[ぁ-ん]{2,}$", before[:pm.start()]):
-                    # 修飾＋接頭（おおむね連結百万円相当等）
+                        r"(?:[ぁ-ん]{2,}|概ね|推定|実質|名目|約|"
+                        r"ほぼ|大体|近く|大凡|大方|略|想定|暫定|"
+                        r"概算|税引後|税引前|年換算|月換算|"
+                        r"日換算|調整前|消去前|控除前|未換算)$",
+                        before[:pm.start()]):
+                    # 修飾＋接頭（大体連結百万円相当等）
                     residue = "modifier"
             elif re.search(r"[ぁ-ん]{2,}$", before) or \
                     re.search(r"(?:概ね|推定|実質|名目|約|ほぼ|"
-                              r"大体|近く|大凡|大方|略|想定)$",
+                              r"大体|近く|大凡|大方|略|想定|暫定|"
+                              r"概算|税引後|税引前|年換算|月換算|"
+                              r"日換算|調整前|消去前|控除前|"
+                              r"未換算|水準|規模|見込み|見通し|"
+                              r"予定|予想|予測|目標|計画|予算|"
+                              r"上限|下限|最大|最小|速報|未監査)$",
                               before):
-                # 修飾だけ（おおむね百万円相当等）
+                # 修飾だけ（暫定百万円相当等）
                 residue = "modifier"
             if residue:
                 units.add(f"unknown:{m.group(0)}")
@@ -1721,11 +1730,13 @@ def _label_units(texts):
                     v = _parse_unit_expr(m.group(1))
                     if v is not None:
                         units.add(v)
-                else:
+                elif re.match(
+                        r"(?:程度|相当|換算|建て|ベース|水準|推定|"
+                        r"弱|ほど|くらい|ぐらい|前後|概ね|"
+                        r"おおむね|ほぼ|約|大体|近く|見込み|"
+                        r"あいまい|強)", m.group(2)):
                     units.add(f"unknown:{m.group(0)}")
-            elif re.search(r"(?:株|件|名|人|口|社|個|倍|トン|"
-                           r"台|店舗|世帯|戸|㎡|km|%|ポイント)$",
-                           m.group(1)):
+            elif re.search(_UNIT_DIMENSION + r"$", m.group(1)):
                 # 後続なしの次元核（閉じ括弧で括弧外に残った
                 # 千株等）も表単位との照合へ渡す
                 v = _parse_unit_expr(m.group(1))
@@ -1736,6 +1747,24 @@ def _label_units(texts):
             r"(程度|相当|換算後|換算|建て|ベース|水準|推定|"
             r"弱|ほど|くらい|ぐらい|前後|概ね|おおむね|ほぼ|"
             r"約|大体|近く).*$", bare2)
+        if m and not m.group(1) in ("年", "月", "日", "週",
+                                    "時間", "分", "秒"):
+            units.add(f"unknown:{m.group(0)}")
+        # 接頭＋倍率なし次元核＋任意後続（個別株見込み・
+        # 個別株・個別トン等。件数名詞の次元＋数は除く）と、
+        # 閉じ括弧の後に残った次元核（個別」株等）
+        m = re.search(
+            _UNIT_PREFIX + r"[・、,，;；:：=〜~—\-－/／|｜_]*"
+            r"(" + _UNIT_DIMENSION + r")(.*)$", bare2)
+        if m and not m.group(1) in ("年", "月", "日", "週",
+                                    "時間", "分", "秒") and not (
+                m.group(2).startswith("数") and not re.search(
+                    r"程度|相当|換算|弱|ほど|くらい|前後|概ね|"
+                    r"おおむね|ほぼ|約", m.group(2)[1:])):
+            units.add(f"unknown:{m.group(0)}")
+        m = re.search(
+            r"[」】〉》〕｝}>】〗〙〛﹚﹜）](" + _UNIT_DIMENSION
+            + r")(.*)$", t)
         if m and not m.group(1) in ("年", "月", "日", "週",
                                     "時間", "分", "秒"):
             units.add(f"unknown:{m.group(0)}")
@@ -2100,6 +2129,19 @@ def _parse_grid_rows(rows, inherited_unit):
             col_dim.append(noun_m.group(1) if noun_m else None)
         if j == 0 or note_col or not kinds or numeric * 2 < len(kinds):
             col_kind.append("label" if j == 0 else "text")
+        elif any(_dimension_unit(u[len("unknown:"):]) is None
+                 and not re.fullmatch(
+                     r"(?:百万円|千円|億円|十億円|円)[一-龥]+",
+                     u[len("unknown:"):])
+                 for u in label_units
+                 if isinstance(u, str)
+                 and u.startswith("unknown:")) \
+                and not yen_head:
+            # 見出し単位が等価と確定できない列（個別株程度・
+            # 暫定百万円相当等）は表単位の金額列として読まない
+            col_kind.append("decimal" if foreign_col or
+                            any(k == "decimal" for k in kinds)
+                            else "count")
         elif foreign_col and not ratio_col:
             # 外貨宣言列は割合・件数行が過半でも percent/count 列へ
             # 再分類しない。外貨の印刷値を decimal として保持し、
