@@ -1500,7 +1500,15 @@ def _prefixed_unit_value(core):
     m = _UNIT_FRONT_EQ_RE.match(core) or \
         _UNIT_FRONT_RE.match(core)
     if not m:
-        return None
+        # 倍率なしの次元核（個別株程度・個別トン相当等）は、
+        # 後続に修飾・等価接尾の語を含む場合だけ単位核とする
+        # （子会社数・店舗数のような通常ラベルは対象にしない）
+        m = re.match(r"^(.*?)(" + _UNIT_DIMENSION + r")(.*)$",
+                     core)
+        if not m or not re.search(
+                r"程度|相当|換算|建て|ベース|弱|ほど|くらい|"
+                r"ぐらい|前後|概ね|おおむね|ほぼ|約", m.group(3)):
+            return None
     front, unit, trailing = m.groups()
     residue = re.sub(_UNIT_PREFIX, "", front)
     residue = re.sub(r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "",
@@ -1655,20 +1663,43 @@ def _label_units(texts):
         # 括弧なしで単位核＋等価接尾文法外の後続が末尾に付く
         # 形（事業A個別千株程度、閉じ括弧で括弧外に残った
         # 次元核等）も止める
+        bare2 = bare.rstrip(")］」』〉》〕｝}>】〗〙〛﹚﹜）")
         m = re.search(
             r"((?:\d+(?:\.\d+)?(?:千|百|十)(?:兆|億|万)?|"
             r"(?:\d+(?:\.\d+)?)?(?:兆|億|万)|"
             r"[一二三四五六七八九十百千]+(?:兆|億|万)?)(?:"
             + _UNIT_CURRENCY + r"|" + _UNIT_FOREIGN
-            + r"|株|件|名|人|口|社|個|倍)|%|ポイント)(.*)$",
-            bare.rstrip(")］」』〉》〕｝}>】〗〙〛﹚﹜）"))
-        if m and m.group(2):
-            if re.fullmatch(_UNIT_SUFFIX, m.group(2)):
+            + r"|" + _UNIT_DIMENSION + r")|%|ポイント)(.*)$",
+            bare2)
+        if m and not re.search(
+                r"(?:年|月|日|週|時間|分|秒)$", m.group(1)):
+            # 単位核直前に等価接頭があり、その後に修飾等の
+            # 残余が挟まる形（連結おおむね百万円相当等）は止める
+            before = bare2[:m.start()]
+            pm = None
+            for pm in re.finditer(_UNIT_PREFIX, before):
+                pass
+            residue = ""
+            if pm:
+                residue = re.sub(
+                    r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "",
+                    before[pm.end():])
+            if residue:
+                units.add(f"unknown:{m.group(0)}")
+            elif m.group(2):
+                if re.fullmatch(_UNIT_SUFFIX, m.group(2)):
+                    v = _parse_unit_expr(m.group(1))
+                    if v is not None:
+                        units.add(v)
+                else:
+                    units.add(f"unknown:{m.group(0)}")
+            elif re.search(r"(?:株|件|名|人|口|社|個|倍|トン|"
+                           r"台|店舗|%|ポイント)$", m.group(1)):
+                # 後続なしの次元核（閉じ括弧で括弧外に残った
+                # 千株等）も表単位との照合へ渡す
                 v = _parse_unit_expr(m.group(1))
                 if v is not None:
                     units.add(v)
-            else:
-                units.add(f"unknown:{m.group(0)}")
     return units
 
 
