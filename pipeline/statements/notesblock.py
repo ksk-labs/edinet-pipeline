@@ -1881,30 +1881,49 @@ def _label_units(texts):
         for src in [bare2, *_BRACKET_RE.findall(t)]:
             if re.search(r"(?:金額|単位|通貨)[:：]", src):
                 continue
-            for m in re.finditer(
+            for pos in range(len(src)):
+                m = re.match(
                     r"(" + _UNIT_CORE2 + r"|" + _UNIT_DIMENSION
-                    + r")([一-龥ァ-ヶーぁ-ん]+)$", src):
+                    + r")[・、,，;；:：=〜~—\-－/／|｜_→]*"
+                    r"([一-龥ァ-ヶーぁ-ん]+[0-9A-Za-z]?)$",
+                    src[pos:])
+                if not m:
+                    continue
                 core, tail = m.group(1), m.group(2)
-                if tail == "数" or re.fullmatch(
-                        _UNIT_SUFFIX, tail) or core == "百分" \
-                        or core == "円" and len(tail) == 1:
+                if re.fullmatch(_UNIT_SUFFIX, tail) or \
+                        core == "百分" and tail in ("比", "率") \
+                        or core == "円" and len(tail) == 1 and \
+                        src != bare2:
+                    continue
+                if tail == "数" and re.fullmatch(
+                        _UNIT_DIMENSION, core):
                     continue
                 pm = re.match(_UNIT_PREFIX, src)
-                if pm and m.start() < pm.end():
+                if pm and pos < pm.end():
+                    continue
+                if re.match(_UNIT_PREFIX, src[pos:]):
                     continue
                 if re.fullmatch(_UNIT_DIMENSION, core) and (
-                        m.start() == 0 and re.match(
-                            _UNIT_PREFIX, src)
-                        or
-                        m.start() > 0 and re.search(
-                            r"[一-龥ァ-ヶーぁ-ん]$",
-                            src[:m.start()])
+                        pos > 0 and re.search(
+                            r"[一-龥ァ-ヶーぁ-ん]$", src[:pos])
+                        and not (len(tail) == 2 and core not in
+                                 "年月日週分秒度部")
                         or core in "年月日週分秒度"
+                        and len(tail) == 1
                         or len(tail) == 1 and re.fullmatch(
                             _UNIT_DIMENSION, tail)):
                     continue
                 units.add(f"unknown:{src}")
                 break
+        # 単位核＋括弧書き修飾（百万円（目安）・株（目安）等）
+        m = re.search(
+            r"(?:" + _UNIT_CORE2 + r"|" + _UNIT_DIMENSION
+            + r")[（(]([^）)]*)[）)]$", t)
+        if m and not re.fullmatch(
+                r"(?:" + _UNIT_PREFIX
+                + r"|[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+)+",
+                m.group(1)):
+            units.add(f"unknown:{m.group(0)}")
         # 括弧単位＋後置修飾（事業A（百万円）ほぼ等）
         m = re.search(
             r"[（(](?:" + _UNIT_PREFIX
@@ -1952,7 +1971,8 @@ def _segment_unit(label_texts, header, rows, inherited, context=None):
                         "()[]{}<>") == u.rsplit(":", 1)[1] and \
                     not re.search(
                         r"(?:" + _UNIT_CORE2
-                        + r"(?:[一-龥ァ-ヶーぁ-ん]+)?|"
+                        + r"(?:[・、,，;；:：=〜~—\-－/／|｜_→]*"
+                        r"[一-龥ァ-ヶーぁ-ん]+[0-9A-Za-z]?)?|"
                         + _UNIT_DIMENSION
                         + r"(?:相当|換算後|換算|建て|ベース|額|"
                         r"単位|表示|程度|弱|ほど|くらい|ぐらい|"
@@ -2174,7 +2194,7 @@ def _parse_grid_rows(rows, inherited_unit):
                     r"表示|程度|弱|ほど|くらい|ぐらい|前後|概ね|"
                     r"おおむね|ほぼ|約|大体|近く|水準|推定|強|"
                     r"[一-龥ァ-ヶーぁ-ん]+)?"
-                    r"[）)]?", u)
+                    r"[）)]?[一-龥ァ-ヶーぁ-ん]*", u)
                 for u in label_units)
         # 次元名詞の見出しでも、円単位を明示する列（環境
         # エネルギー（百万円）等）は金額列である
@@ -2297,8 +2317,8 @@ def _parse_grid_rows(rows, inherited_unit):
         elif any(_dimension_unit(u[len("unknown:"):]) is None
                  and not re.fullmatch(
                      r"(?:百万円|千円|億円|十億円|円)"
-                     r"(?!相当|換算|建て|ベース|額|単位|表示)"
-                     r"[一-龥]+",
+                     r"[一-龥]*(?:高|額|益|損|費|原価|価値|残高|"
+                     r"金額)",
                      u[len("unknown:"):])
                  for u in label_units
                  if isinstance(u, str)
