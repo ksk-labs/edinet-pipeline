@@ -1468,37 +1468,50 @@ def _modified_unit_value(core):
 
 _UNIT_PREFIX = (r"(?:連結|個別|合計|当期|前期|円換算後|換算後|"
                 r"調整後|消去後|控除後)")
-_UNIT_FRONT_MODIFIER = (
-    r"(?:推定|実質|名目|年換算|月換算|日換算|税引後|税引前|"
-    r"外貨換算|円換算|換算|調整前|消去前|控除前|未換算|"
-    + _UNIT_MODIFIER[3:-1] + r")")
-_UNIT_FRONT_RE = re.compile(
-    r"^((?:(?:" + _UNIT_PREFIX + r"|" + _UNIT_FRONT_MODIFIER
-    + r"|[^0-9A-Za-z一-龥ァ-ヶー%¥$€£]+)+))"
-    r"((?:" + _UNIT_MULTIPLIER + r")?(?:"
+# 倍率つき単位核（千円・百万円・千株等。倍率は千・万等の
+# 位取りを含む形だけとし、日付の年月日は単位核にしない）と
+# 倍率なしの通貨・外貨核、%核
+_UNIT_CORE2 = (
+    r"(?:(?:\d+(?:\.\d+)?(?:千|百|十)(?:兆|億|万)?|"
+    r"(?:\d+(?:\.\d+)?)?(?:兆|億|万)|"
+    r"[一二三四五六七八九十百千]+(?:兆|億|万)?)(?:"
     + _UNIT_CURRENCY + r"|" + _UNIT_FOREIGN + r"|"
-    + _UNIT_DIMENSION + r"))(.*)$")
+    + _UNIT_DIMENSION + r")|"
+    + _UNIT_CURRENCY + r"|" + _UNIT_FOREIGN + r"|%|ポイント)")
+_UNIT_FRONT_RE = re.compile(
+    r"^(.*?)(" + _UNIT_CORE2 + r")(.*)$")
+_UNIT_FRONT_EQ_RE = re.compile(
+    r"^((?:" + _UNIT_PREFIX
+    + r"|[^0-9A-Za-z一-龥ァ-ヶーぁ-ん%¥$€£]+)+)("
+    + _UNIT_CORE2 + r")(.*)$")
 
 
 def _prefixed_unit_value(core):
     """前置要素＋単位核＋後続の形なら単位の値を返す。
 
-    前置要素は等価接頭・区切り・非等価修飾の順序・重なり・
-    種類によらない一般形で受ける。等価接頭と区切りだけが
-    前置し、後続が等価接尾の文法に一致する場合だけ単位核
-    （倍率・通貨・次元）を表単位との照合へ渡し、それ以外
-    （修飾の挟み込み・等価接尾文法外の後続）は unknown で
-    止める。前置要素が区切りだけの形は対象にしない。
+    前置要素は種類を列挙せず、単位核の前に付く任意の文字列
+    として受ける。等価接頭と区切りだけが前置し、後続が等価
+    接尾の文法に一致する場合だけ単位核（倍率・通貨・次元）
+    を表単位との照合へ渡し、それ以外（漢字・ひらがなの修飾
+    を含む前置、等価接尾文法外の後続）は unknown で止める。
+    倍率なしの通貨・外貨核に前置が無く後続が等価接尾でない
+    形（円安・元本等）は単位宣言としない。
     """
-    m = _UNIT_FRONT_RE.match(core)
+    m = _UNIT_FRONT_EQ_RE.match(core) or \
+        _UNIT_FRONT_RE.match(core)
     if not m:
         return None
-    front = re.sub(_UNIT_PREFIX, "", m.group(1))
-    front = re.sub(r"[^0-9A-Za-z一-龥ァ-ヶー%¥$€£]+", "", front)
-    if not m.group(1).strip("・、,，;；:：=〜~—-－/／|｜_「」『』()（）[]［］{}｛｝<>＜＞"):
+    front, unit, trailing = m.groups()
+    residue = re.sub(_UNIT_PREFIX, "", front)
+    residue = re.sub(r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "",
+                     residue)
+    if not front and not re.fullmatch(_UNIT_SUFFIX, trailing) \
+            and not re.search(r"(?:千|百|十|兆|億|万)", unit) \
+            and not re.search(_UNIT_CORE2 + r"|程度|相当|換算",
+                              trailing):
         return None
-    if not front and re.fullmatch(_UNIT_SUFFIX, m.group(3)):
-        return _parse_unit_expr(m.group(2))
+    if not residue and re.fullmatch(_UNIT_SUFFIX, trailing):
+        return _parse_unit_expr(unit)
     return f"unknown:{core}"
 
 
@@ -1639,13 +1652,23 @@ def _label_units(texts):
                       bare)
         if m:
             units.add(f"unknown:{m.group(1)}")
-        # 括弧なしで前置要素＋単位核が末尾に付く形
-        # （事業A個別千株程度等）も括弧形と同じ照合に通す
-        for i in range(len(bare)):
-            v = _prefixed_unit_value(bare[i:])
-            if v is not None:
-                units.add(v)
-                break
+        # 括弧なしで単位核＋等価接尾文法外の後続が末尾に付く
+        # 形（事業A個別千株程度、閉じ括弧で括弧外に残った
+        # 次元核等）も止める
+        m = re.search(
+            r"((?:\d+(?:\.\d+)?(?:千|百|十)(?:兆|億|万)?|"
+            r"(?:\d+(?:\.\d+)?)?(?:兆|億|万)|"
+            r"[一二三四五六七八九十百千]+(?:兆|億|万)?)(?:"
+            + _UNIT_CURRENCY + r"|" + _UNIT_FOREIGN
+            + r"|株|件|名|人|口|社|個|倍)|%|ポイント)(.*)$",
+            bare.rstrip(")］」』〉》〕｝}>】〗〙〛﹚﹜）"))
+        if m and m.group(2):
+            if re.fullmatch(_UNIT_SUFFIX, m.group(2)):
+                v = _parse_unit_expr(m.group(1))
+                if v is not None:
+                    units.add(v)
+            else:
+                units.add(f"unknown:{m.group(0)}")
     return units
 
 
