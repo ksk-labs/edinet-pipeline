@@ -1714,9 +1714,13 @@ def _label_units(texts):
                 seg = re.sub(
                     r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+$", "", seg)
                 wm = re.search(r"([一-龥ァ-ヶーぁ-ん]+)$", seg)
-                return bool(wm and len(wm.group(1)) <= 4
-                            and re.search(r"[0-9A-Za-z]",
-                                          seg[:wm.start()]))
+                # 英数字ラベルの後の和語、または5文字以上の
+                # 和語列（売上高目安・国内事業目安等）は修飾と
+                # して扱う。短い和語だけのラベル名（売上高・
+                # 国内事業等）は修飾としない
+                return bool(wm and (
+                    re.search(r"[0-9A-Za-z]", seg[:wm.start()])
+                    or len(wm.group(1)) >= 5))
             if pm:
                 residue = re.sub(
                     r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "",
