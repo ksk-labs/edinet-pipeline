@@ -1879,7 +1879,9 @@ def _label_units(texts):
         # 後続が等価接尾文法に一致しない限り止める。次元核＋
         # 数（株式数等）の件数名詞は対象外
         for src in [bare2, *_BRACKET_RE.findall(t)]:
-            if re.search(r"(?:金額|単位|通貨)[:：]", src):
+            if re.search(r"(?:金額|単位|通貨)[:：]", src) or \
+                    re.search(r"(?:比率|割合|構成比|百分比|"
+                              r"百分率)$", src):
                 continue
             for pos in range(len(src)):
                 m = re.match(
@@ -1907,7 +1909,10 @@ def _label_units(texts):
                         pos > 0 and re.search(
                             r"[一-龥ァ-ヶーぁ-ん]$", src[:pos])
                         and not (len(tail) == 2 and core not in
-                                 "年月日週分秒度部")
+                                 "年月日週分秒度部"
+                                 or re.search(
+                                     r"(?:金額|高|額|益|損|費)$",
+                                     src[:pos]))
                         or core in "年月日週分秒度"
                         and len(tail) == 1
                         or len(tail) == 1 and re.fullmatch(
@@ -1918,7 +1923,9 @@ def _label_units(texts):
         # 単位核＋括弧書き修飾（百万円（目安）・株（目安）等）
         m = re.search(
             r"(?:" + _UNIT_CORE2 + r"|" + _UNIT_DIMENSION
-            + r")[（(]([^）)]*)[）)]$", t)
+            + r")[（(\[［{｛]([^）)\]］}｝]*)[）)\]］}｝]"
+            r"(?:相当|換算後|換算|建て|ベース|額|単位|表示)?$",
+            t)
         if m and not re.fullmatch(
                 r"(?:" + _UNIT_PREFIX
                 + r"|[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+)+",
@@ -1969,18 +1976,24 @@ def _segment_unit(label_texts, header, rows, inherited, context=None):
             if isinstance(u, str) and u.startswith("unknown:") and \
                     _norm_unit_text(label).strip(
                         "()[]{}<>") == u.rsplit(":", 1)[1] and \
+                    (re.fullmatch(_UNIT_PREFIX
+                                  + r"(?:合計|総計|計)",
+                                  _norm_unit_text(label)) or \
                     not re.search(
                         r"(?:" + _UNIT_CORE2
-                        + r"(?:[・、,，;；:：=〜~—\-－/／|｜_→]*"
-                        r"[一-龥ァ-ヶーぁ-ん]+[0-9A-Za-z]?)?|"
+                        + r"(?:(?:[・、,，;；:：=〜~—\-－/／|｜_→"
+                        r"（()）\[\]［］{}｛｝]*"
+                        r"[一-龥ァ-ヶーぁ-ん]+[0-9A-Za-z]?)+)?|"
                         + _UNIT_DIMENSION
-                        + r"(?:相当|換算後|換算|建て|ベース|額|"
+                        + r"[・、,，;；:：=〜~—\-－/／|｜_→]*"
+                        r"(?:相当|換算後|換算|建て|ベース|額|"
                         r"単位|表示|程度|弱|ほど|くらい|ぐらい|"
                         r"前後|概ね|おおむね|ほぼ|約|大体|近く|"
                         r"水準|推定|強|"
-                        r"[一-龥ァ-ヶーぁ-ん]{2,})?)$",
+                        r"[一-龥ァ-ヶーぁ-ん]+)|"
+                        + _UNIT_DIMENSION + r")$",
                         _norm_unit_text(label).strip(
-                            "()[]{}<>")):
+                            "()[]{}<>"))):
                 continue
             if isinstance(u, str) and u.startswith("unknown:") and \
                     re.search(r"件数|人数|社数|個数|名数|株式数|株数",
@@ -2194,7 +2207,8 @@ def _parse_grid_rows(rows, inherited_unit):
                     r"表示|程度|弱|ほど|くらい|ぐらい|前後|概ね|"
                     r"おおむね|ほぼ|約|大体|近く|水準|推定|強|"
                     r"[一-龥ァ-ヶーぁ-ん]+)?"
-                    r"[）)]?[一-龥ァ-ヶーぁ-ん]*", u)
+                    r"[）)]?[一-龥ァ-ヶーぁ-ん]*"
+                    r"(?:[（(][^）)]*[）)])?", u)
                 for u in label_units)
         # 次元名詞の見出しでも、円単位を明示する列（環境
         # エネルギー（百万円）等）は金額列である
