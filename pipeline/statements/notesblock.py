@@ -696,6 +696,8 @@ def _cell_value(raw):
     文字列として保持する（符号を推測しない）。
     """
     t = tb.norm(raw or "")
+    t = re.sub(r"[\u200b-\u200d\ufeff\u2060\u00ad]", "", t)
+    t = re.sub(r"[\u0300-\u036f\ufe00-\ufe0f]", "", t)
     if t in ("", "―", "—", "-", "–", "‐", "－", "−", "ー"):
         return ("empty", None)
     # 注記参照が金額の前に置かれる形（（注3）229,941等）
@@ -747,24 +749,32 @@ def _cell_value(raw):
                         "decimal", "count"):
             # 括弧内に単位修飾がある形（1（百万円目安）等）は
             # 主値だけを正確な数値として読まない
-            if re.search(_MODIFIER_WORD, m.group(2)) and any(
-                    isinstance(u, str)
-                    and u.startswith("unknown:")
-                    for u in _label_units([m.group(2)])):
+            if re.search(_MODIFIER_WORD, m.group(2),
+                         re.IGNORECASE) and (
+                    re.fullmatch(_MODIFIER_WORD, m.group(2),
+                                 re.IGNORECASE)
+                    or any(isinstance(u, str)
+                           and u.startswith("unknown:")
+                           for u in _label_units([m.group(2)]))):
                 return ("bad", raw)
             return inner
     # 修飾語＋数値（目安100・想定100等、単位の有無によらない）は
     # 正確な数値として読まない
     if re.fullmatch(
-            r"(?:approx|about|around|estimated?|est|forecast|"
-            r"projected|roughly|nearly)[^0-9]*[△▲-]?[\d,]+"
+            r"(?:[~≈≒∼≃]|" + _MODIFIER_WORD
+            + r")[^0-9一-龥ァ-ヶーぁ-ん]*[△▲-]?[\d,]+"
             r"(?:\.\d+)?(?:百万円|千円|億円|十億円|円)?", t,
             re.IGNORECASE) or re.fullmatch(
             _MODIFIER_WORD
             + r"[^0-9一-龥ァ-ヶーぁ-ん]*[△▲-]?[\d,]+(?:\.\d+)?"
             r"(?:百万円|千円|億円|十億円|円)?", t) or re.fullmatch(
             r"[△▲-]?[\d,]+(?:\.\d+)?"
-            r"[^0-9一-龥ァ-ヶーぁ-ん]*" + _MODIFIER_WORD, t):
+            r"[^0-9一-龥ァ-ヶーぁ-ん]*" + _MODIFIER_WORD, t) \
+            or re.fullmatch(
+            r"[△▲-]?[\d,]+(?:\.\d+)?"
+            r"(?:百万円|千円|億円|十億円|円)"
+            r"[^0-9一-龥ァ-ヶーぁ-ん]*" + _MODIFIER_WORD, t,
+            re.IGNORECASE):
         return ("bad", raw)
     # 単位が前に置かれる形（百万円 460）
     m = re.fullmatch(r"(百万円|千円|億円|十億円|円)\s+(.+)", t)
@@ -783,9 +793,7 @@ def _cell_value(raw):
                           m.group(1))
         body = m.group(1)
         if prefix and prefix.group(1) and re.search(
-                _MODIFIER_WORD
-                + r"|approx|about|around|estimated?|est|forecast|"
-                r"projected|roughly|nearly", prefix.group(1),
+                _MODIFIER_WORD, prefix.group(1),
                 re.IGNORECASE):
             return ("bad", raw)
         if prefix and prefix.group(1):
@@ -1539,7 +1547,16 @@ _UNIT_FRONT_MODIFIER = (
 # 等価と確定できない修飾の語彙（前置修飾＋言い換え）。ラベル・
 # 金額セルの判定はこの語彙を共通に使う
 _MODIFIER_WORD = (r"(?:目安|凡そ|凡|アバウト|ラフ|だいたい|"
-                  r"おおよそ|あらかた|ざっと|"
+                  r"おおよそ|あらかた|ざっと|ざっくり|大まか|"
+                  r"おおまか|おおかた|あらまし|近似|推計|推算|"
+                  r"試算|見積もり|見積|仮定|見当|見通|予報|展望|"
+                  r"丸め|四捨五入|切り上げ|切り捨て|切捨て|"
+                  r"端数処理|目安値|概算値|近似値|推定値|"
+                  r"見込み額|想定内|予定額|目標額|"
+                  r"approx(?:imately)?|about|around|almost|"
+                  r"circa|ca|c(?=[^a-z])|near|close ?to|closeto|"
+                  r"of ?the ?order ?of|oftheorderof|in ?the ?region ?of|intheregionof|estimated?|estimate|est|"
+                  r"forecast|projected|roughly|nearly|"
                   + _UNIT_FRONT_MODIFIER[3:-1] + r")")
 _UNIT_FRONT_RE = re.compile(
     r"^(.*?)(" + _UNIT_CORE2 + r")(.*)$")
@@ -1743,7 +1760,9 @@ def _label_units(texts):
                 r"通貨)[:：=は](" + _UNIT_CORE_RE
                 + r"|¥[^、。）)］\]」』〉》〕｝}>]{1,6})"
                 r"(?=$|[、。）)］\]」』〉》〕｝}>]|です|であります|"
-                r"である|しております|しています|を|に|は|が)", t):
+                r"である|しております|しています|を|に|は|が|"
+                r"評価損|評価益|売上高|営業利益|経常利益|純利益|"
+                r"残高|金額)", t):
             v = _parse_unit_expr(m.group(1))
             if v is not None:
                 units.add(v)
@@ -2062,8 +2081,8 @@ def _label_units(texts):
                 r"通貨|金額)[:：=](?:(?:" + _UNIT_PREFIX
                 + r"|[・、,，;；:：=〜~—\-－/／|｜_→+＋*＊×&＃#@＠]+|(?:\d+(?:\.\d+)?|[MKGT])))*"
                 + core_re + _UNIT_SUFFIX
-                + r"(?:[一-龥ァ-ヶーぁ-ん]*(?:高|額|益|損|費|"
-                r"原価|価値|残高|金額|計))?",
+                + r"(?:評価損|評価益|売上高|営業利益|経常利益|"
+                r"純利益|残高|金額)?",
                 t, re.IGNORECASE) or re.fullmatch(
                 r"(?:[一-龥ァ-ヶーぁ-ん]*[0-9A-Za-z]+)?(?:"
                 + _UNIT_PREFIX
@@ -2075,11 +2094,11 @@ def _label_units(texts):
                 r"価値|残高|金額|計|率|比|積|度|離|量|数)"
                 + core_re + _UNIT_SUFFIX, t, re.IGNORECASE) or (
                 re.fullmatch(
-                    r".*?" + _BRACKET_OPEN + r"([^（）]+)"
+                    r"[^（）]*?" + _BRACKET_OPEN + r"([^（）]+)"
                     + _BRACKET_CLOSE, t)
                 and (isinstance(_parse_unit_expr(
                         re.fullmatch(
-                            r".*?" + _BRACKET_OPEN + r"([^（）]+)"
+                            r"[^（）]*?" + _BRACKET_OPEN + r"([^（）]+)"
                             + _BRACKET_CLOSE, t).group(1)), int)
                      or not re.search(
                     _UNIT_CORE2 + r"|" + _UNIT_DIMENSION
@@ -2088,16 +2107,26 @@ def _label_units(texts):
                     + _MODIFIER_WORD + r"|" + _MODIFIER_WORD
                     + r"(?i:ha|kg|km|cm|mm|ml|pt)",
                     re.fullmatch(
-                        r".*?" + _BRACKET_OPEN + r"([^（）]+)"
+                        r"[^（）]*?" + _BRACKET_OPEN + r"([^（）]+)"
                         + _BRACKET_CLOSE, t).group(1),
                     re.IGNORECASE)))
             if normal and (
-                    re.search(_UNIT_PREFIX + r"[0-9A-Za-z]", t)
+                    re.search(_MODIFIER_WORD, t, re.IGNORECASE)
+                    and "（" not in t and "(" not in t
                     or re.search(
-                        _MODIFIER_WORD + r"[0-9A-Za-z]+(?:"
+                        r"(?:表示単位|金額単位|通貨単位|表示通貨|"
+                        r"単位|通貨|金額)[:：=](?:"
+                        + _UNIT_DIMENSION + r"|" + _UNIT_FOREIGN
+                        + r")", t, re.IGNORECASE)
+                    or re.search(_UNIT_PREFIX + r"[0-9A-Za-z]", t)
+                    or re.search(
+                        _MODIFIER_WORD
+                        + r"(?:の|値|額|内|と|に|た|り)?"
+                        r"[0-9A-Za-z]+(?:"
                         + core_re + r"|" + _BRACKET_OPEN
-                        + r"[^（）]*" + core_re + r")", t,
-                        re.IGNORECASE)
+                        + r"[^（）]*" + core_re + r")|"
+                        + _MODIFIER_WORD + r"(?:の|値|額|内)?"
+                        + core_re + r"$", t, re.IGNORECASE)
                     or re.search(
                         core_re
                         + r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん"
@@ -2134,7 +2163,12 @@ def _label_units(texts):
                 if sep_between or (extra_word and
                                    (has_sep or alnum_between
                                     or re.search(_MODIFIER_WORD,
-                                                 t))):
+                                                 t, re.IGNORECASE))) \
+                        or has_sep and re.search(
+                            r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]",
+                            rest) and not re.fullmatch(
+                            r"[0-9A-Za-z]+", rest.strip(
+                                "・、,，;；:：=〜~—-－/／|｜_")):
                     units.add(f"unknown:{t}")
     return units
 
@@ -2405,9 +2439,17 @@ def _parse_grid_rows(rows, inherited_unit):
                      for u in label_units
                      if isinstance(u, str)
                      and u.startswith("unknown:")} - {None}
+        label_unit_mismatch = bool(
+            unit and any(isinstance(u, int) and u != unit
+                         for u in label_units)
+            and re.search(
+                r"(?:\d+(?:\.\d+)?|[MKGT])"
+                r"(?:百万円|千円|億円|十億円|円)", header_text)
+            and not re.search(r"相当|換算", header_text))
         yen_head = bool(any(isinstance(u, int) for u in label_units)
                         or any(c in tb.UNITS for c in header_cells)) \
-            and not ratio_leaf and not any(
+            and not ratio_leaf and not label_unit_mismatch \
+            and not any(
                 isinstance(u, str) and u.startswith("unknown:")
                 for u in label_units)
         # 次元名詞の見出しでも、円単位を明示する列（環境
@@ -2528,16 +2570,19 @@ def _parse_grid_rows(rows, inherited_unit):
             col_dim.append(noun_m.group(1) if noun_m else None)
         if j == 0 or note_col or not kinds or numeric * 2 < len(kinds):
             col_kind.append("label" if j == 0 else "text")
-        elif any(_dimension_unit(u[len("unknown:"):]) is None
-                 and not re.fullmatch(
+        elif (any(_dimension_unit(u[len("unknown:"):]) is None
+                 and (re.search(_MODIFIER_WORD,
+                                u[len("unknown:"):],
+                                re.IGNORECASE)
+                      or not re.fullmatch(
                      r"(?:百万円|千円|億円|十億円|円)"
                      r"[一-龥]*(?:高|額|益|損|費|原価|価値|残高|"
                      r"金額)",
-                     u[len("unknown:"):])
+                     u[len("unknown:"):]))
                  for u in label_units
                  if isinstance(u, str)
-                 and u.startswith("unknown:")) \
-                and not yen_head:
+                 and u.startswith("unknown:"))
+                or label_unit_mismatch) and not yen_head:
             # 見出し単位が等価と確定できない列（個別株程度・
             # 暫定百万円相当等）は表単位の金額列として読まない
             col_kind.append("decimal" if foreign_col or
