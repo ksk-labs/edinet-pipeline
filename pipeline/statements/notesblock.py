@@ -1494,13 +1494,14 @@ def _unit_declaration_value(expr):
     v = _modified_unit_value(core)
     if v is not None:
         return v
-    if re.fullmatch(
-            r"(?:連結|個別|合計|当期|前期|換算後|円換算後|調整後|"
-            r"消去後|控除後)(?:(?:" + _UNIT_MULTIPLIER + r")?(?:"
-            + _UNIT_CURRENCY + r"|" + _UNIT_FOREIGN + r"))", core):
-        # 等価と確定できる接頭つき単位は宣言として解釈しない
-        # （表単位との照合は通常の単位経路で行う）
-        return None
+    m = re.fullmatch(
+        r"(?:連結|個別|合計|当期|前期|換算後|円換算後|調整後|"
+        r"消去後|控除後)((?:" + _UNIT_MULTIPLIER + r")?(?:"
+        + _UNIT_CURRENCY + r"|" + _UNIT_FOREIGN + r"))", core)
+    if m:
+        # 等価と確定できる接頭は剥がし、単位核（倍率・通貨）を
+        # 表単位と照合する。接頭つきでも倍率が異なれば止める
+        return _parse_unit_expr(m.group(1))
     if core[0] in "¥$€£%" or re.match(
             r"^(?:表示単位|金額単位|通貨単位|表示通貨|単位|通貨|"
             r"金額)[:：=は]", t):
