@@ -1115,7 +1115,13 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                       "事業A（百万円ほど）", "事業A（ドル千）",
                       "事業A（豪ドル千）", "事業A（約百万円）",
                       "事業A（上限百万円）", "事業A百万円程度",
-                      "事業Aユーロ千"):
+                      "事業Aユーロ千",
+                      # 近似の前置・後置、期間換算の前置、前置修飾
+                      # の一般形（言い換えによらず止める）
+                      "事業A（概ね百万円）", "事業A（おおむね百万円）",
+                      "事業A（百万円概ね）", "事業A（年換算百万円）",
+                      "事業A（月換算百万円）", "事業A（日換算百万円）",
+                      "事業A年換算百万円", "事業A（推定百万円）"):
             body = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
                     "<p>（単位：百万円）</p>"
                     + _table([["", label, "事業B", "計", "連結"],
@@ -1127,7 +1133,10 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                 result["problems"], label)
         for label in ("事業A（百万円）", "事業A（百万円相当）",
                       "事業A（百万円換算後）", "事業A（円安）",
-                      "事業A（自己株式控除後）"):
+                      "事業A（自己株式控除後）",
+                      # 等価と確定できる接頭は素通しする
+                      "事業A（連結百万円）", "事業A（換算後百万円）",
+                      "事業A（調整後百万円）"):
             body = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
                     "<p>（単位：百万円）</p>"
                     + _table([["", label, "事業B", "計", "連結"],
@@ -1153,6 +1162,23 @@ class NotesBlockReviewFixTest(unittest.TestCase):
             self.assertTrue(any(
                 p.endswith(":strict_grammar")
                 for p in result["problems"]), result["problems"])
+
+    def test_notes_dimension_noun_sa_and_yield(self):
+        # 歩留まり（比率名詞）と「さ」語尾の物理量名詞（明るさ・
+        # 重さ・速さ）は、単位記号が無くても金額列として読まない
+        for head in ("歩留まり", "歩留り", "シェア", "明るさ", "重さ", "速さ"):
+            body = ("<p>1．注記</p><p>（単位：百万円）</p>"
+                    + _table([["", head], ["現金", "100"],
+                              ["合計", "100"]])
+                    + "<p>2．セグメント情報</p>"
+                    "<p>当社は単一セグメントであります。</p>")
+            result = _parse(body)
+            tables = self._tables(result)
+            self.assertEqual(len(tables), 1, (head, result["problems"]))
+            self.assertNotEqual(tables[0]["columns"][1]["kind"],
+                                "amount", head)
+            self.assertEqual(tables[0]["rows"][0]["cells"][1], 100,
+                             head)
 
     def test_notes_mixed_dimension_split_table_withheld(self):
         # 分割で次元見出しが落ちる混在次元表（株式数（株）／権利
