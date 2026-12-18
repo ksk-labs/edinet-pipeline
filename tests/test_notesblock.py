@@ -1197,9 +1197,13 @@ class NotesBlockReviewFixTest(unittest.TestCase):
         for label in ("事業A（百万円）", "事業A（百万円相当）",
                       "事業A（百万円換算後）", "事業A（円安）",
                       "事業A（自己株式控除後）",
-                      # 等価と確定できる接頭は素通しする
+                      # 等価と確定できる接頭は、単位核が表単位と
+                      # 一致する場合だけ素通しする
                       "事業A（連結百万円）", "事業A（換算後百万円）",
-                      "事業A（調整後百万円）"):
+                      "事業A（調整後百万円）", "事業A（個別百万円）",
+                      "事業A（円換算後百万円）",
+                      "事業A（個別百万円換算後）",
+                      "事業A（連結百万円相当）"):
             body = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
                     "<p>（単位：百万円）</p>"
                     + _table([["", label, "事業B", "計", "連結"],
@@ -1225,6 +1229,27 @@ class NotesBlockReviewFixTest(unittest.TestCase):
             self.assertTrue(any(
                 p.endswith(":strict_grammar")
                 for p in result["problems"]), result["problems"])
+
+    def test_segment_equivalent_prefix_different_multiplier(self):
+        # 等価接頭つきでも単位核の倍率が表単位と異なれば止める
+        # （接頭を剥がして照合しないと千円を百万円と誤換算する）
+        for prefix in ("連結", "個別", "合計", "当期", "前期",
+                       "換算後", "円換算後", "調整後", "消去後",
+                       "控除後"):
+            for unit in ("千円", "億円", "千円換算後", "千円相当",
+                         "億円相当", "千円建て", "千円ベース",
+                         "千円額", "千円単位", "千円表示"):
+                label = f"事業A（{prefix}{unit}）"
+                body = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
+                        "<p>（単位：百万円）</p>"
+                        + _table([["", label, "事業B", "計", "連結"],
+                                  ["売上高", "100", "50", "150",
+                                   "150"]]))
+                result = _parse(body)
+                self.assertEqual(result["segments"], [], label)
+                self.assertIn(
+                    "SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch",
+                    result["problems"], label)
 
     def test_notes_dimension_noun_sa_and_yield(self):
         # 歩留まり（比率名詞）と「さ」語尾の物理量名詞（明るさ・
