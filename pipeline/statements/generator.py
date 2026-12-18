@@ -416,11 +416,39 @@ def _tree_cache_ok(out, doc_id):
     return inst == insts[0]["filename"]
 
 
+def _tree_error(tree):
+    """抽出ツリーが DTS 不完全なら理由文字列を、正常なら None を返す。
+
+    分類済みロールのツリーが空の形は、タクソノミ取得の一時失敗や
+    壊れた webcache で arelle が例外なく返した不完全な読込である
+    （2019-07 の NO_STATEMENTS 143件・E_EXCEPTION 1件・旧 SE の
+    SE_SPLIT_FAILED 3件はいずれもこの形で、完全なタクソノミでは
+    同じ書類が生成できることを実測した）。空ツリーを「作成されて
+    いない表」として落とすと無音の欠けになるため、失敗にする。
+    """
+    if tree.get("error"):
+        return str(tree["error"])
+    for section in ("trees", "se_trees", "notes_trees",
+                    "segment_trees"):
+        for uri, tdata in (tree.get(section) or {}).items():
+            if not tdata.get("rows"):
+                return f"dts incomplete: empty tree {uri}"
+    return None
+
+
 def extract_tree(doc_id, instance=None):
     """arelle 抽出（pre_tree.py、1回の読込で全ツリー）。キャッシュが
     あれば再利用する。統合前の抽出器4本のキャッシュは
     extractor_version を持たないため再抽出する。instance を渡すと
-    複数インスタンス書類のそのセットを読み、事実も含める。"""
+    複数インスタンス書類のそのセットを読み、事実も含める。
+
+    抽出が失敗したら、webcache を使わない別キャッシュで1回だけ
+    再試行する。Actions のキャッシュはキー単位で不変であり、
+    不完全なタクソノミ取得のまま保存されたキャッシュは再実行でも
+    同じ空ツリーを返すため、同じキャッシュでの再試行では直らない。
+    再試行用キャッシュはワーカーごとに共有し、タクソノミの再取得
+    はワーカーあたり最初の失敗書類で済ませる。
+    """
     suffix = "" if instance is None else "-" + re.sub(
         r"[^A-Za-z0-9_-]", "_", instance["id"])
     out = os.path.join(BASE, "work", f"tree-{doc_id}{suffix}.json")
@@ -429,11 +457,12 @@ def extract_tree(doc_id, instance=None):
             cached = _load_json(out)
         except Exception:
             cached = {}
-        # 読込失敗（error）のキャッシュは再利用しない。タクソノミ
-        # 取得の一時失敗で空ツリーが固定されると、諸表のある書類が
-        # NO_STATEMENTS の partial として残る（2021-04 の94件）。
-        if not cached.get("error") \
-                and cached.get("extractor_version", 0) >= 4 and (
+        # 読込失敗（error）と DTS 不完全（空ツリー）のキャッシュは
+        # 再利用しない。タクソノミ取得の一時失敗で空ツリーが固定
+        # されると、諸表のある書類が NO_STATEMENTS として残る
+        # （2021-04 の94件、2019-07 の143件）。
+        if not _tree_error(cached) \
+                and cached.get("extractor_version", 0) >= 5 and (
                 cached.get("instance") == instance["filename"]
                 if instance is not None
                 else _tree_cache_ok(out, doc_id)):
@@ -441,19 +470,26 @@ def extract_tree(doc_id, instance=None):
     zip_path = os.path.join(BASE, "zips", f"{doc_id}.zip")
     if not os.path.exists(zip_path):
         raise FileNotFoundError(f"zip not found: {zip_path}")
-    cmd = [ARELLE_PY, os.path.join(EXTRACTOR_DIR, "pre_tree.py"),
-           zip_path, WEBCACHE, out]
-    if instance is not None:
-        cmd.append(instance["filename"])
-    r = subprocess.run(cmd, capture_output=True, text=True, timeout=1200)
-    print(f"  arelle: {r.stdout.strip()}")
-    if r.returncode != 0:
-        raise RuntimeError(f"arelle failed for {doc_id}: {r.stderr[-500:]}")
-    if _load_json(out).get("error"):
-        # 読込失敗は再試行可能な失敗にする（partial として確定
-        # させない）。台帳の failed は次巡で再処理される。
-        raise RuntimeError(f"arelle load failed for {doc_id}")
-    return out
+    last_error = None
+    for webcache in (WEBCACHE, WEBCACHE + "-retry"):
+        os.makedirs(webcache, exist_ok=True)
+        cmd = [ARELLE_PY, os.path.join(EXTRACTOR_DIR, "pre_tree.py"),
+               zip_path, webcache, out]
+        if instance is not None:
+            cmd.append(instance["filename"])
+        r = subprocess.run(cmd, capture_output=True, text=True,
+                           timeout=1200)
+        print(f"  arelle: {r.stdout.strip()}")
+        if r.returncode != 0:
+            last_error = r.stderr[-500:]
+            continue
+        last_error = _tree_error(_load_json(out))
+        if last_error is None:
+            return out
+    # 読込失敗は再試行可能な失敗にする（partial として確定
+    # させない）。台帳の failed は次巡で再処理される。
+    raise RuntimeError(
+        f"arelle extraction failed for {doc_id}: {last_error}")
 
 
 # 差異調整表（報告セグメント合計額と連結財務諸表計上額との差額及び
