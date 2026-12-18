@@ -1618,6 +1618,17 @@ def _label_units(texts):
             v = _unit_declaration_value(content)
             if v is not None:
                 units.add(v)
+        # 括弧書きの修飾＋単位核（日本（目安）百万円相当等）は
+        # 括弧内が等価接頭でない限り止める
+        m = re.search(
+            r"[（(]([^）)]*)[）)]" + _UNIT_CORE2
+            + r"(?:相当|換算後|換算|建て|ベース|額|単位|表示)",
+            t)
+        if m and not re.fullmatch(
+                r"(?:" + _UNIT_PREFIX
+                + r"|[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+)+",
+                m.group(1)):
+            units.add(f"unknown:{m.group(0)}")
         # 宣言語つきの形（金額単位：円・単位は円等）は位置を問うが、
         # 値は単位表現の範囲だけを取り、後続の文を混ぜない
         for m in re.finditer(
@@ -1712,15 +1723,16 @@ def _label_units(texts):
             # 場合だけ通す
             def _modifier_tail(seg):
                 seg = re.sub(
-                    r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+$", "", seg)
+                    r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "", seg)
+                seg = re.sub(r"[0-9]+$", "", seg)
                 wm = re.search(r"([一-龥ァ-ヶーぁ-ん]+)$", seg)
-                # 英数字ラベルの後の和語、または5文字以上の
-                # 和語列（売上高目安・国内事業目安等）は修飾と
-                # して扱う。短い和語だけのラベル名（売上高・
-                # 国内事業等）は修飾としない
+                # 英数字ラベルの後の和語、または4文字以上の
+                # 和語列（日本ラフ・売上高目安等）は修飾として
+                # 扱う。3文字以下の和語だけのラベル名（売上高・
+                # 日本等）は修飾としない
                 return bool(wm and (
                     re.search(r"[0-9A-Za-z]", seg[:wm.start()])
-                    or len(wm.group(1)) >= 5))
+                    or len(wm.group(1)) >= 4))
             if pm:
                 residue = re.sub(
                     r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "",
