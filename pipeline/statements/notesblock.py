@@ -1330,7 +1330,7 @@ _DIMENSION_NOUN_RE = re.compile(
     # 量・度・数・さで終わる見出しは数量・物理量・件数の宣言で
     # あり金額ではない（制度・年度・程度・限度は除く。明るさ・
     # 重さ・速さ等の物理量名詞、歩留まり等の比率名詞を含む）
-    r"子会社数|単位数|歩留まり|力|量|数|さ|"
+    r"子会社数|単位数|歩留ま?り|シェア|力|量|数|さ|"
     r"(?<![制年程限])度)$")
 
 
@@ -1494,6 +1494,13 @@ def _unit_declaration_value(expr):
     v = _modified_unit_value(core)
     if v is not None:
         return v
+    if re.fullmatch(
+            r"(?:連結|個別|合計|当期|前期|換算後|円換算後|調整後|"
+            r"消去後|控除後)(?:(?:" + _UNIT_MULTIPLIER + r")?(?:"
+            + _UNIT_CURRENCY + r"|" + _UNIT_FOREIGN + r"))", core):
+        # 等価と確定できる接頭つき単位は宣言として解釈しない
+        # （表単位との照合は通常の単位経路で行う）
+        return None
     if core[0] in "¥$€£%" or re.match(
             r"^(?:表示単位|金額単位|通貨単位|表示通貨|単位|通貨|"
             r"金額)[:：=は]", t):
@@ -1690,7 +1697,7 @@ def _row_unit(label):
     if re.search(r"1株当たり|行使価額|行使価格", t):
         return ("yen", 1)
     if re.search(r"比率|割合|構成比|増加率|減少率|税率|利率|利回り|"
-                 r"歩留まり",
+                 r"歩留ま?り|シェア",
                  t):
         return ("percent", 1)
     if _DIMENSION_NOUN_RE.search(

@@ -1229,7 +1229,7 @@ class NotesBlockReviewFixTest(unittest.TestCase):
     def test_notes_dimension_noun_sa_and_yield(self):
         # 歩留まり（比率名詞）と「さ」語尾の物理量名詞（明るさ・
         # 重さ・速さ）は、単位記号が無くても金額列として読まない
-        for head in ("歩留まり", "明るさ", "重さ", "速さ"):
+        for head in ("歩留まり", "歩留り", "シェア", "明るさ", "重さ", "速さ"):
             body = ("<p>1．注記</p><p>（単位：百万円）</p>"
                     + _table([["", head], ["現金", "100"],
                               ["合計", "100"]])
