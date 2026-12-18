@@ -1499,28 +1499,48 @@ def _prefixed_unit_value(core):
     """
     m = _UNIT_FRONT_EQ_RE.match(core) or \
         _UNIT_FRONT_RE.match(core)
-    if not m:
-        # 倍率なしの次元核（個別株程度・個別トン相当等）は、
-        # 後続に修飾・等価接尾の語を含む場合だけ単位核とする
-        # （子会社数・店舗数のような通常ラベルは対象にしない）
-        m = re.match(r"^(.*?)(" + _UNIT_DIMENSION + r")(.*)$",
-                     core)
-        if not m or not re.search(
+    if m:
+        front, unit, trailing = m.groups()
+        residue = re.sub(_UNIT_PREFIX, "", front)
+        residue = re.sub(r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "",
+                         residue)
+        if front or re.fullmatch(_UNIT_SUFFIX, trailing) \
+                or re.search(r"(?:千|百|十|兆|億|万)", unit) \
+                or re.search(_UNIT_CORE2 + r"|程度|相当|換算",
+                             trailing):
+            if not residue and re.fullmatch(_UNIT_SUFFIX,
+                                           trailing):
+                return _parse_unit_expr(unit)
+            return f"unknown:{core}"
+    # 倍率なしの次元核（個別株程度・個別km等）。子会社数・
+    # 店舗数のような件数名詞（次元＋数）は対象にしない
+    for dm in re.finditer(_UNIT_DIMENSION, core):
+        front, unit = core[:dm.start()], dm.group(0)
+        trailing = core[dm.end():]
+        if trailing.startswith("数") and not re.search(
                 r"程度|相当|換算|建て|ベース|弱|ほど|くらい|"
-                r"ぐらい|前後|概ね|おおむね|ほぼ|約", m.group(3)):
-            return None
-    front, unit, trailing = m.groups()
-    residue = re.sub(_UNIT_PREFIX, "", front)
-    residue = re.sub(r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "",
-                     residue)
-    if not front and not re.fullmatch(_UNIT_SUFFIX, trailing) \
-            and not re.search(r"(?:千|百|十|兆|億|万)", unit) \
-            and not re.search(_UNIT_CORE2 + r"|程度|相当|換算",
-                              trailing):
-        return None
-    if not residue and re.fullmatch(_UNIT_SUFFIX, trailing):
-        return _parse_unit_expr(unit)
-    return f"unknown:{core}"
+                r"ぐらい|前後|概ね|おおむね|ほぼ|約",
+                trailing[1:]):
+            continue
+        if not front and trailing and not re.match(
+                r"(?:程度|相当|換算|建て|ベース|水準|推定|弱|"
+                r"ほど|くらい|ぐらい|前後|概ね|おおむね|ほぼ|約)",
+                trailing):
+            continue
+        residue = re.sub(_UNIT_PREFIX, "", front)
+        residue = re.sub(r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "",
+                         residue)
+        if residue and trailing and not re.match(
+                r"(?:程度|相当|換算|建て|ベース|水準|推定|弱|"
+                r"ほど|くらい|ぐらい|前後|概ね|おおむね|ほぼ|約|"
+                r"数(?:程度|相当|換算|弱|ほど|くらい|前後))",
+                trailing):
+            # 自己株式控除後のような通常語は対象にしない
+            continue
+        if not residue and re.fullmatch(_UNIT_SUFFIX, trailing):
+            return _parse_unit_expr(unit)
+        return f"unknown:{core}"
+    return None
 
 
 def _unit_declaration_value(expr):
@@ -1684,6 +1704,16 @@ def _label_units(texts):
                 residue = re.sub(
                     r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "",
                     before[pm.end():])
+                if not residue and re.search(
+                        r"[ぁ-ん]{2,}$", before[:pm.start()]):
+                    # 修飾＋接頭（おおむね連結百万円相当等）
+                    residue = "modifier"
+            elif re.search(r"[ぁ-ん]{2,}$", before) or \
+                    re.search(r"(?:概ね|推定|実質|名目|約|ほぼ|"
+                              r"大体|近く|大凡|大方|略|想定)$",
+                              before):
+                # 修飾だけ（おおむね百万円相当等）
+                residue = "modifier"
             if residue:
                 units.add(f"unknown:{m.group(0)}")
             elif m.group(2):
@@ -1694,12 +1724,21 @@ def _label_units(texts):
                 else:
                     units.add(f"unknown:{m.group(0)}")
             elif re.search(r"(?:株|件|名|人|口|社|個|倍|トン|"
-                           r"台|店舗|%|ポイント)$", m.group(1)):
+                           r"台|店舗|世帯|戸|㎡|km|%|ポイント)$",
+                           m.group(1)):
                 # 後続なしの次元核（閉じ括弧で括弧外に残った
                 # 千株等）も表単位との照合へ渡す
                 v = _parse_unit_expr(m.group(1))
                 if v is not None:
                     units.add(v)
+        m = re.search(
+            r"(" + _UNIT_DIMENSION + r")"
+            r"(程度|相当|換算後|換算|建て|ベース|水準|推定|"
+            r"弱|ほど|くらい|ぐらい|前後|概ね|おおむね|ほぼ|"
+            r"約|大体|近く).*$", bare2)
+        if m and not m.group(1) in ("年", "月", "日", "週",
+                                    "時間", "分", "秒"):
+            units.add(f"unknown:{m.group(0)}")
     return units
 
 
