@@ -1638,7 +1638,7 @@ _SCALE_FACTOR_EN = {"ten": 10, "hundred": 100, "thousand": 1000,
              "myriad": 10000, "dozen": 12, "grand": 1000,
              "kilo": 1000, "mega": 10 ** 6, "giga": 10 ** 9,
              "tera": 10 ** 12, "peta": 10 ** 15, "exa": 10 ** 18,
-             "lakh": 100000, "crore": 10 ** 7, "kharab": 10 ** 11,
+             "lakh": 100000, "crore": 10 ** 7, "kharab": 10 ** 11, "arab": 10 ** 9,
              "zetta": 10 ** 21, "yotta": 10 ** 24,
              "ronna": 10 ** 27, "quetta": 10 ** 30,
              "undecillion": 10 ** 36, "duodecillion": 10 ** 39,
@@ -1653,57 +1653,52 @@ _SCALE_FACTOR_EN = {"ten": 10, "hundred": 100, "thousand": 1000,
              "trilliard": 10 ** 21,
              "mn": 10 ** 6, "mm": 10 ** 6, "bn": 10 ** 9,
              "tn": 10 ** 12}
-_CURRENCY_NAME_EN = {
-    "yen", "dollar", "euro", "pound", "yuan", "won", "franc",
-    "rupee", "peso", "real", "reais", "ruble", "rouble", "lira",
-    "rand", "krone", "krona", "kroner", "kronor", "zloty",
-    "forint", "koruna", "leu", "lei", "dinar", "dirham",
-    "riyal", "shekel", "baht", "ringgit", "rupiah", "dong",
-    "taka", "riel", "kyat", "tenge", "som", "manat", "dram",
-    "lev", "kuna", "denar", "lek", "lari", "hryvnia", "somoni",
-    "tugrik", "afghani", "birr", "shilling", "kwacha", "kwanza",
-    "naira", "cedi", "dalasi", "leone", "ouguiya", "ariary",
-    "metical", "pula", "lilangeni", "loti", "pataca", "ngultrum",
-    "rufiyaa", "sterling", "cent", "penny", "pence", "sen",
-    "fen", "florin", "guilder", "escudo", "peseta", "drachma",
-    "mark", "crown", "sol", "quetzal", "lempira", "cordoba",
-    "colon", "balboa", "guarani", "boliviano",
-    "renminbi", "kip", "kina", "tala", "vatu", "bolivar",
-    "nakfa", "dobra", "emalangeni", "maloti", "paanga",
-    "satang", "paisa", "jeon", "fils", "halala", "kopek",
-    "grosz", "marka", "rial", "lat", "litas", "tolar",
-    "kroon", "centavo", "centimo", "centime", "pfennig",
-    "rappen", "ore", "para", "bani", "stotinka", "stotinki",
-    "lipa", "filler", "haler", "santim", "tyiyn", "diram",
-    "pul", "tetri", "qapik", "kopeck", "kopiyka", "poisha",
-    "baisa", "baiza", "qirsh", "qurush", "chon", "jiao",
-    "tambala", "thebe", "lisente", "sente", "deni", "ban",
-    "leis", "dinari", "dirhami", "riyali", "sucre", "inti",
-    "austral", "cruzado", "cruzeiro", "reis", "milreis",
-    "conto", "patacon",
-    # 現行 ISO 4217（SIX List One、2026-12-19確認）の通貨名で
-    # 上に無いもの: gourde・sheqel・sum・gold（Zimbabwe Gold・
-    # 金）・silver・platinum・palladium・mvdol・unidad・
-    # fomento・valor・oro・uruguayo・soberano・wir・eurco・
-    # anga（Pa'anga）・cfa・cfp・bceao・beac・sdr・udi・
-    # inversion・unidades・indexadas・previsional。不規則複数形
-    # koruny・meticais・hryvni も同じ類として止める
-    "gourde", "sheqel", "sum", "gold", "silver", "platinum",
-    "palladium", "mvdol", "unidad", "fomento", "valor", "oro",
-    "uruguayo", "soberano", "wir", "eurco", "anga", "cfa",
-    "cfp", "bceao", "beac", "sdr", "udi", "inversion",
-    "unidades", "indexadas", "previsional", "koruny",
-    "meticais", "hryvni", "att", "toea", "sene", "seniti",
-    "pesewa", "kobo", "ngwee", "butut", "agora", "agorot",
-    "piaster", "piastre", "millieme", "millimes", "luma",
-    "avo", "centesimi", "khoums", "laari", "chetrum", "pya",
-    "hao", "mongo", "kurus", "qindarka", "qindarke",
-    "eyrir", "aurar", "iraimbilanja", "tiyin", "centesimo",
-    "khoum", "lepta", "ducat", "doubloon", "farthing",
-    "halfpenny", "sixpence", "threepence", "groschen",
-    "kreuzer", "stiver", "pistole", "rixdollar", "thaler",
-    "taler", "gulden", "sovereign", "heller", "kuruslar",
-}
+# 通貨名・補助単位名・廃止通貨名・慣用名の閉じた集合。
+# 出所: 現行名は ISO 4217 維持機関 SIX Financial Information
+# の List One（現行通貨・ファンド、2026-12-19確認）、廃止名は
+# 同 List Three（歴史的通貨、2026-12-20確認。markka・
+# schilling・ekwele・talonas・karbovanet・zaire等）と旧通貨名
+# （ducat・taler・gulden・guinea・groat・kreuzer等）、補助単位名
+# は現行通貨の補助単位（chetrum・laari・mongo・kurus・tiin・
+# tiyin・pya・iraimbilanja・lwei・qindarka・fening・millime・
+# centas・sent・penni・lepton等）、慣用名は greenback・buck・
+# quid・loonie・toonie・aussie・kiwi・randjie 等。集合は
+# 空白区切りの文字列として持ち、行数を抑える（データ分離は
+# 配布経路での読み込み失敗の危険が増えるため採らない）
+_CURRENCY_NAME_EN = set(
+    "afghani agora agorot andorran anga argentino ariary att aurar "
+    "aussie austral avo baht baisa baiza balboa ban bani batzen "
+    "bceao beac benjamin birr bolivar boliviano buck butut cedi "
+    "cent centai centas centavo centesimi centesimo centime centimo "
+    "cfa cfp chetrum chon colon conto cordoba crown cruzado "
+    "cruzeiro dalasi denar deni denier dime dinar dinari diram "
+    "dirham dirhami dobra doit dollar dong doubloon drachma dram "
+    "ducat ecu ekwele emalangeni escudo eurco euro eyrir farthing "
+    "fen fening feninga filler fils florin fomento forint franc "
+    "fuerte gold gourde greenback groat groschen grosz guarani "
+    "guilder guinea gulden halala haler halfpenny hao heller ho "
+    "hryvni hryvnia indexadas inti inversion iraimbilanja jeon jiao "
+    "karbovanet khoum khoums kina kip kiwi kobo kopeck kopek "
+    "kopiyka koruna koruny kreuzer krona krone kronen kroner kronor "
+    "kroon kuna kurus kuruslar kwacha kwanza kyat laari lari lat "
+    "lei leis lek lempira leone lepta lepton leu lev liard "
+    "lilangeni lipa lira lisente litas loonie loti luma lwei "
+    "malagasy maloti manat mark marka markka meticais metical "
+    "millieme millime millimes milreis moidore mongo mvdol naira "
+    "nakfa ngultrum ngwee nickel nuevo ore oro ouguiya paanga paisa "
+    "palladium para pataca patacon pence penni penny peseta pesewa "
+    "peso pfennig piaster piastre pistole platinum poisha pound "
+    "previsional pul pula pya qapik qindarka qindarke qirsh quetzal "
+    "quid qurush rand randjie rappen reais reajustado real reis "
+    "renminbi rhodesian rial riel ringgit rixdollar riyal riyali "
+    "rouble ruble rufiyaa rupee rupiah ryal santim santims satang "
+    "sawbuck schilling sdr sen sene seniti sent sente senti sentimo "
+    "sequin shekel sheqel shilling silver sixpence soberano sol som "
+    "somoni sou sovereign sterling stiver stotinka stotinki sucre "
+    "sum syli taka tala taler talonas tambala tenge testoon tetri "
+    "thaler thebe threepence tiin tiyin toea tolar toonie tugrik "
+    "twonie twoonie tyiyn udi unidad unidades uruguayo valor vatu "
+    "wir won xu yemeni yen yuan zaire zecchino zloty".split())
 # 次元名詞・補助単位。金額の単位ではないため、通常ラベル
 # としては通さず unknown で止める
 _DIMENSION_EN = {
@@ -1753,39 +1748,35 @@ _MULT_WORD_EN = {
 # 通貨コード。主要コードは大小文字によらず、それ以外は
 # 大文字・頭大文字の形だけをコードとして読む（英単語と紛れる
 # コードは含めない。大文字形は通常英字語の許可形外で止まる）
-# 現行 ISO 4217 コードを網羅する（出所: ISO 4217 維持機関
-# SIX Financial Information の List One（現行通貨・ファンド）、
-# 2026-12-19確認。ファンド・金属・新コード XAD・BOV・CLF・
-# COU・XCG・XDR・MXV・XUA・SLE・XSU・CHE・CHW・USN・UYI・
-# UYW・VED・ZWG・XBA〜XBD・XTS・XXX・XAU・XAG・XPT・XPD を
-# 含む。RMB・NTD は慣用コード、ANG・HRK・CUC・SLL・ZWL・
-# BGN 等の廃止済みコードは旧書類向けに残す）
-_CODE_EN = {
-    "AED", "AFN", "ALL", "AMD", "ANG", "AOA", "ARS", "AUD",
-    "AWG", "AZN", "BAM", "BBD", "BDT", "BGN", "BHD", "BIF",
-    "BMD", "BND", "BOB", "BRL", "BSD", "BTN", "BWP", "BYN",
-    "BZD", "CAD", "CDF", "CHF", "CLP", "CNY", "COP", "CRC",
-    "CUC", "CUP", "CVE", "CZK", "DJF", "DKK", "DOP", "DZD",
-    "EGP", "ERN", "ETB", "EUR", "FJD", "FKP", "GBP", "GEL",
-    "GHS", "GIP", "GMD", "GNF", "GTQ", "GYD", "HKD", "HNL",
-    "HRK", "HTG", "HUF", "IDR", "ILS", "INR", "IQD", "IRR",
-    "ISK", "JMD", "JOD", "JPY", "KES", "KGS", "KHR", "KMF",
-    "KPW", "KRW", "KWD", "KYD", "KZT", "LAK", "LBP", "LKR",
-    "LRD", "LSL", "LYD", "MAD", "MDL", "MGA", "MKD", "MMK",
-    "MNT", "MOP", "MRU", "MUR", "MVR", "MWK", "MXN", "MYR",
-    "MZN", "NAD", "NGN", "NIO", "NOK", "NPR", "NZD", "OMR",
-    "PAB", "PEN", "PGK", "PHP", "PKR", "PLN", "PYG", "QAR",
-    "RON", "RSD", "RUB", "RWF", "SAR", "SBD", "SCR", "SDG",
-    "SEK", "SGD", "SHP", "SLL", "SOS", "SRD", "SSP", "STN",
-    "SVC", "SYP", "SZL", "THB", "TJS", "TMT", "TND", "TOP",
-    "TRY", "TTD", "TWD", "TZS", "UAH", "UGX", "USD", "UYU",
-    "UZS", "VES", "VND", "VUV", "WST", "XAF", "XCD", "XOF",
-    "XPF", "YER", "ZAR", "ZMW", "ZWL", "RMB", "NTD",
-    "XAD", "BOV", "CLF", "COU", "XCG", "XDR", "MXV", "XUA",
-    "SLE", "XSU", "CHE", "CHW", "USN", "UYI", "UYW", "VED",
-    "ZWG", "XBA", "XBB", "XBC", "XBD", "XTS", "XXX", "XAU",
-    "XAG", "XPT", "XPD",
-}
+# 出所: ISO 4217 維持機関 SIX Financial Information の
+# List One（現行通貨・ファンド、2026-12-19確認）と List Three
+# （歴史的通貨、2026-12-20確認。DEM・FRF・ITL・ESP・NLG・
+# BEF・ATS・FIM・GRD・IEP・PTE・LUF・MTL・CYP・EEK・LVL・
+# LTL・SKK・SIT・TRL・ROL・RUR・MZM・GHC・SDD・VEB・PEI・
+# ARA・BRC 等の廃止コードを網羅）。RMB・NTD は慣用コード。
+# 集合は空白区切りの文字列として持ち、行数を抑える
+_CODE_EN = set(
+    "ADP AED AFA AFN ALK ALL AMD ANG AOA AOK AON AOR ARA ARP ARS "
+    "ARY ATS AUD AWG AYM AZM AZN BAD BAM BBD BDT BEC BEF BEL BGJ "
+    "BGK BGL BGN BHD BIF BMD BND BOB BOP BOV BRB BRC BRE BRL BRN "
+    "BRR BSD BTN BUK BWP BYB BYN BYR BZD CAD CDF CHC CHE CHF CHW "
+    "CLF CLP CNY COP COU CRC CSD CSJ CSK CUC CUP CVE CYP CZK DDM "
+    "DEM DJF DKK DOP DZD ECS ECV EEK EGP ERN ESA ESB ESP ETB EUR "
+    "FIM FJD FKP FRF GBP GEK GEL GHC GHP GHS GIP GMD GNE GNF GNS "
+    "GQE GRD GTQ GWE GWP GYD HKD HNL HRD HRK HTG HUF IDR IEP ILP "
+    "ILR ILS INR IQD IRR ISJ ISK ITL JMD JOD JPY KES KGS KHR KMF "
+    "KPW KRW KWD KYD KZT LAJ LAK LBP LKR LRD LSL LSM LTL LTT LUC "
+    "LUF LUL LVL LVR LYD MAD MDL MGA MGF MKD MLF MMK MNT MOP MRO "
+    "MRU MTL MTP MUR MVQ MVR MWK MXN MXP MXV MYR MZE MZM MZN NAD "
+    "NGN NIC NIO NLG NOK NPR NTD NZD OMR PAB PEH PEI PEN PES PGK "
+    "PHP PKR PLN PLZ PTE PYG QAR RHD RMB ROK ROL RON RSD RUB RUR "
+    "RWF SAR SBD SCR SDD SDG SDP SEK SGD SHP SIT SKK SLE SLL SOS SRD SRG "
+    "SSP STD STN SUR SVC SYP SZL THB TJR TJS TMM TMT TND TOP TPE "
+    "TRL TRY TTD TWD TZS UAH UAK UGS UGW UGX USD USN USS UYI UYN "
+    "UYP UYU UYW UZS VEB VED VEF VES VNC VND VUV WST XAD XAF XAG "
+    "XAU XBA XBB XBC XBD XCD XCG XDR XEU XFO XFU XOF XPD XPF XPT "
+    "XRE XSU XTS XUA XXX YDD YER YUD YUM YUN ZAL ZAR ZMK ZMW ZRN "
+    "ZRZ ZWC ZWD ZWG ZWL ZWN ZWR".split())
 _MAJOR_CODE_EN = {
     "usd", "eur", "jpy", "gbp", "cny", "krw", "aud", "cad",
     "hkd", "twd", "sgd", "chf", "nzd", "sek", "nok", "dkk",
@@ -1799,6 +1790,24 @@ _SI_EN = {"k": 1000, "K": 1000, "M": 10 ** 6, "m": 10 ** 6,
           "P": 10 ** 15, "p": 10 ** 15, "E": 10 ** 18,
           "e": 10 ** 18, "Z": 10 ** 21, "z": 10 ** 21,
           "Y": 10 ** 24, "y": 10 ** 24}
+# SI接頭辞の英字（係数表に無い q・r・h・d・c・n・f・a も
+# 接着形は等価と確定せず止める）と2文字接頭辞 da（デカ）
+_SI_LETTER_EN = set("kmgtbpezyqrhdcnfa")
+# 接着複合の要素集合。接頭辞＋通貨名・コードの接着形
+# （myen・mcop・dayen等）も要素として読む。all だけは
+# Mall・Ball等の通常語と同形のため除く（通常ラベル優先）
+_GLUE_UNIT_EN = (
+    set(_SCALE_FACTOR_EN) | _CURRENCY_NAME_EN | _DIMENSION_EN
+    | {c.lower() for c in _CODE_EN}
+    | {p + w for p in _SI_LETTER_EN | {"da"}
+       for w in _CURRENCY_NAME_EN | {c.lower() for c in _CODE_EN}
+       if w != "all"}
+    | {p + w for p in "abcdefghijklmnopqrstuvwxyz"
+       for w in _CURRENCY_NAME_EN})
+_GLUE_WORD_EN = _GLUE_UNIT_EN | {
+    "sales", "revenue", "profit", "income", "earnings",
+    "assets", "liabilities", "equity", "cash", "total",
+    "other", "segment", "business"}
 
 
 def _en_unit_kind(tok):
@@ -1834,13 +1843,8 @@ def _en_unit_kind(tok):
     # Copsales・Salesmillion・Milliondollarsales等）は、
     # 要素数・順序によらず等価と確定せず止める。語全体が
     # 単位語・コード・指標語の列に分割できる場合だけ読む
-    unit_words = (set(_SCALE_FACTOR_EN) | _CURRENCY_NAME_EN
-                  | _DIMENSION_EN
-                  | {c.lower() for c in _CODE_EN})
-    glue_words = unit_words | {
-        "sales", "revenue", "profit", "income", "earnings",
-        "assets", "liabilities", "equity", "cash", "total",
-        "other", "segment", "business"}
+    unit_words = _GLUE_UNIT_EN
+    glue_words = _GLUE_WORD_EN
 
     def _glue_base(part):
         cands = {part}
@@ -1868,12 +1872,23 @@ def _en_unit_kind(tok):
     if any(count >= 2 and has_unit
            for count, has_unit in reach.get(len(low), ())):
         return ("currency", None)
-    # 単一英字＋通貨語の接着形（Myen・Byen・Busd・Ayen等）。
-    # SI 接頭辞として読める円だけ係数を返し、それ以外は
-    # 等価と確定せず止める。複数形（Myens・Gourdes等）も
-    # 同じ類で読む
-    if len(tok) > 1:
-        rest = tok[1:].lower()
+    # 接頭辞＋通貨語・コードの接着形。単一英字（Myen・
+    # Busd・Ayen・Mcop・Mcops・Qcop等）と2文字 da
+    # （Dayen・Dajpy・Dacop等）を、複数形の残りも含め
+    # 同じ一般形で読む。SI係数で読める円だけ係数を返し
+    # （da は10倍）、それ以外は等価と確定せず止める。
+    # all だけは Mall・Ball等の通常語と同形のため除く
+    # （M+ALL の単位形は通常ラベルを優先する）
+    for prefix, coef in ((low[:2], 10), (low[:1],
+                                          _SI_EN.get(tok[0]))):
+        if prefix == "da":
+            rest = low[2:]
+        elif len(prefix) == 1 and prefix.isalpha():
+            rest = low[1:]
+        else:
+            continue
+        if not rest:
+            continue
         rests = {rest}
         if rest.endswith("ies"):
             rests.add(rest[:-3] + "y")
@@ -1881,19 +1896,13 @@ def _en_unit_kind(tok):
             rests.add(rest[:-2])
         if rest.endswith("s"):
             rests.add(rest[:-1])
-        if rests & _CURRENCY_NAME_EN or rests & _MAJOR_CODE_EN:
+        if "all" in rests:
+            continue
+        if rests & _CURRENCY_NAME_EN or rests & _MAJOR_CODE_EN \
+                or (prefix in _SI_LETTER_EN | {"da"}
+                    and {r.upper() for r in rests} & _CODE_EN):
             yen = bool(rests & {"yen", "jpy"})
-            return ("currency",
-                    _SI_EN.get(tok[0]) if yen else None)
-        # SI接頭辞＋通貨コードの接着形（Mcop・kCop等）は
-        # コードの大小文字によらず止める。all だけは Mall・
-        # Ball等の通常語と同形のため除く（M+ALL の単位形は
-        # 通常ラベルを優先する）
-        if tok[0] in _SI_EN and rest.upper() in _CODE_EN \
-                and rest != "all":
-            yen = rest == "jpy"
-            return ("currency",
-                    _SI_EN.get(tok[0]) if yen else None)
+            return ("currency", coef if yen else None)
     return None
 
 
