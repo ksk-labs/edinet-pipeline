@@ -2229,6 +2229,11 @@ def _label_units(texts):
                         r"[A-Za-z0-9]+[A-Za-z]" + _BRACKET_OPEN
                         + r"[^（）]*" + core_re, t,
                         re.IGNORECASE)
+                    or re.match(
+                        r"[A-Za-z]+[0-9]+[A-Za-z]+(?:" + core_re
+                        + r")", t, re.IGNORECASE)
+                    or re.search(
+                        r"[一-龥ァ-ヶーぁ-ん][A-Za-z]{2,}$", t)
                     or re.search(r"(?<=[A-Za-z])[0-9]+(?=[A-Za-z])",
                                  t) and re.search(
                         _MODIFIER_WORD,
