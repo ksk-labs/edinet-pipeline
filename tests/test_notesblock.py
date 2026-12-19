@@ -1916,7 +1916,15 @@ class NotesBlockRemainderTest(unittest.TestCase):
                       "Gourde sales", "Sheqel sales", "Gold sales",
                       "Xcg sales", "Sle sales", "Zwg sales",
                       "Xau sales", "Xdr sales", "Zloties sales",
-                      "Koruny sales", "Mcop sales"):
+                      "Koruny sales", "Mcop sales",
+                      "Byens sales", "Busds sales", "Cops sales",
+                      "Inches sales", "Gourde sales", "Toea sales",
+                      "Percentage sales", "Kilowatts sales",
+                      "Megabytes sales", "Zetta sales",
+                      "Undecillion sales",
+                      "Tenfold million yen sales",
+                      "Third million yen sales",
+                      "10 (million yen) sales"):
             for rows in (
                     [["", label, "事業B", "計", "連結"],
                      ["売上高", "100", "50", "150", "150"]],

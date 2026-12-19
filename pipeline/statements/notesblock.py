@@ -1638,7 +1638,13 @@ _SCALE_FACTOR_EN = {"ten": 10, "hundred": 100, "thousand": 1000,
              "myriad": 10000, "dozen": 12, "grand": 1000,
              "kilo": 1000, "mega": 10 ** 6, "giga": 10 ** 9,
              "tera": 10 ** 12, "peta": 10 ** 15, "exa": 10 ** 18,
-             "lakh": 100000, "crore": 10 ** 7,
+             "lakh": 100000, "crore": 10 ** 7, "kharab": 10 ** 11,
+             "zetta": 10 ** 21, "yotta": 10 ** 24,
+             "ronna": 10 ** 27, "quetta": 10 ** 30,
+             "undecillion": 10 ** 36, "duodecillion": 10 ** 39,
+             "tredecillion": 10 ** 42, "vigintillion": 10 ** 63,
+             "milliard": 10 ** 9, "billiard": 10 ** 15,
+             "trilliard": 10 ** 21,
              "mn": 10 ** 6, "mm": 10 ** 6, "bn": 10 ** 9,
              "tn": 10 ** 12}
 _CURRENCY_NAME_EN = {
@@ -1681,7 +1687,10 @@ _CURRENCY_NAME_EN = {
     "uruguayo", "soberano", "wir", "eurco", "anga", "cfa",
     "cfp", "bceao", "beac", "sdr", "udi", "inversion",
     "unidades", "indexadas", "previsional", "koruny",
-    "meticais", "hryvni",
+    "meticais", "hryvni", "att", "toea", "sene", "seniti",
+    "pesewa", "kobo", "ngwee", "butut", "agora", "agorot",
+    "piaster", "piastre", "millieme", "millimes", "luma",
+    "avo", "centesimi", "khoums",
 }
 # 次元名詞・補助単位。金額の単位ではないため、通常ラベル
 # としては通さず unknown で止める
@@ -1696,8 +1705,13 @@ _DIMENSION_EN = {
     "watt", "volt", "ampere", "ohm", "joule", "calorie",
     "hertz", "degree", "radian", "mole", "kelvin", "celsius",
     "fahrenheit", "milli", "centi", "deci", "deca", "hecto",
-    "micro", "nano", "pico", "femto", "atto", "bps", "ppt",
-    "ppm", "ppb", "pct",
+    "micro", "nano", "pico", "femto", "atto", "zepto",
+    "yocto", "ronto", "quecto", "bps", "ppt", "ppm", "ppb",
+    "pct", "percentage", "amp", "byte", "kilobyte",
+    "megabyte", "gigabyte", "terabyte", "petabyte",
+    "kilowatt", "megawatt", "gigawatt", "terawatt",
+    "mbps", "gbps", "kbps", "tbps", "zillion", "gazillion",
+    "bajillion", "jillion", "squillion", "googol",
 }
 # 単位句に隣接する数値倍率の英字数詞（Half million yen等）
 _MULT_WORD_EN = {
@@ -1707,6 +1721,11 @@ _MULT_WORD_EN = {
     "nineteen", "twenty", "thirty", "forty", "fifty", "sixty",
     "seventy", "eighty", "ninety", "half", "quarter",
     "double", "triple", "twice", "thrice", "single",
+    "doubled", "halved", "tripled", "quadrupled", "third",
+    "fourth", "fifth", "sixth", "seventh", "eighth",
+    "ninth", "tenth", "eleventh", "twelfth", "twentieth",
+    "thirtieth", "fortieth", "fiftieth", "hundredth",
+    "thousandth", "millionth", "times",
 }
 # 通貨コード。主要コードは大小文字によらず、それ以外は
 # 大文字・頭大文字の形だけをコードとして読む（英単語と紛れる
@@ -1783,10 +1802,28 @@ def _en_unit_kind(tok):
         return ("currency", 1 if "yen" in bases else None)
     if bases & _DIMENSION_EN:
         return ("currency", None)
-    code = tok.upper()
-    if code in _CODE_EN and (tok == code or tok == code.title()
-                             or low in _MAJOR_CODE_EN):
-        return ("currency", 1 if code == "JPY" else None)
+    # 通貨コードの複数形（Cops・Usds・Jpys等）も同じ類で読む
+    for base in bases:
+        if base.upper() in _CODE_EN and (
+                tok[0].isupper() or base in _MAJOR_CODE_EN):
+            return ("currency", 1 if base == "jpy" else None)
+    # 単位語どうし・単位語と指標語の接着複合（Dollarsales・
+    # Millionyens・Kilowatts等）は等価と確定せず止める
+    unit_words = (set(_SCALE_FACTOR_EN) | _CURRENCY_NAME_EN
+                  | _DIMENSION_EN | _MAJOR_CODE_EN)
+    for i in range(2, len(low) - 1):
+        left, right = low[:i], low[i:]
+        rights = {right}
+        if right.endswith("ies"):
+            rights.add(right[:-3] + "y")
+        if right.endswith("es"):
+            rights.add(right[:-2])
+        if right.endswith("s"):
+            rights.add(right[:-1])
+        if left in unit_words and rights & (
+                unit_words | {"sales", "revenue", "profit",
+                              "income"}):
+            return ("currency", None)
     # 単一英字＋通貨語の接着形（Myen・Byen・Busd・Ayen等）。
     # SI 接頭辞として読める円だけ係数を返し、それ以外は
     # 等価と確定せず止める。複数形（Myens・Gourdes等）も
@@ -1887,21 +1924,25 @@ def _english_unit_phrase(text):
     # Half million yen等）は倍率を落として表単位と一致扱いに
     # せず止める。倍率1だけは換算が正しいため通す
     def _num_adjacent(text, before):
+        # 括弧・ピリオド区切り（10 (million yen)・10. million
+        # yen等）でも倍率の隣接として読む
+        sep = r"[\s\-/().]*"
         if before:
             m = re.search(
-                r"([0-9][0-9,]*(?:\.[0-9]+)?)[\s\-/]*$", text)
-            w = re.search(r"([A-Za-z]+)[\s\-/]*$", text)
-            frac = re.search(r"[½¼¾⅓⅔⅛][\s\-/]*$", text)
+                r"([0-9][0-9,]*(?:\.[0-9]+)?)" + sep + r"$", text)
+            w = re.search(r"([A-Za-z]+)" + sep + r"$", text)
+            frac = re.search(r"[½¼¾⅓⅔⅛]" + sep + r"$", text)
         else:
             m = re.match(
-                r"[\s\-/]*([0-9][0-9,]*(?:\.[0-9]+)?)(?![0-9])",
+                sep + r"([0-9][0-9,]*(?:\.[0-9]+)?)(?![0-9])",
                 text)
-            w = re.match(r"[\s\-/]*([A-Za-z]+)", text)
-            frac = re.match(r"[\s\-/]*[½¼¾⅓⅔⅛]", text)
+            w = re.match(sep + r"([A-Za-z]+)", text)
+            frac = re.match(sep + r"[½¼¾⅓⅔⅛]", text)
         if m:
             return float(m.group(1).replace(",", "")) != 1
-        return bool(frac) or bool(
-            w and w.group(1).lower() in _MULT_WORD_EN)
+        return bool(frac) or bool(w and (
+            w.group(1).lower() in _MULT_WORD_EN
+            or w.group(1).lower().endswith("fold")))
 
     if _num_adjacent(pre, True) or _num_adjacent(post, False):
         valid = False
