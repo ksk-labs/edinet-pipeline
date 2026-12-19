@@ -1912,7 +1912,11 @@ class NotesBlockRemainderTest(unittest.TestCase):
                       "10 million yen sales", "Half million yen sales",
                       "Double million yen sales",
                       "million yen 10 sales",
-                      "sales in 10 millions of yen"):
+                      "sales in 10 millions of yen",
+                      "Gourde sales", "Sheqel sales", "Gold sales",
+                      "Xcg sales", "Sle sales", "Zwg sales",
+                      "Xau sales", "Xdr sales", "Zloties sales",
+                      "Koruny sales", "Mcop sales"):
             for rows in (
                     [["", label, "事業B", "計", "連結"],
                      ["売上高", "100", "50", "150", "150"]],
@@ -1943,7 +1947,8 @@ class NotesBlockRemainderTest(unittest.TestCase):
                       "United States", "sales", "revenue", "Sales",
                       "Real Estate", "million-yen sales",
                       "¥ million sales", "M yen sales",
-                      "sales in Myen", "myen sales", "mJPY sales"):
+                      "sales in Myen", "myen sales", "mJPY sales",
+                      "Myens sales", "EBITDA sales"):
             rows = [["", label, "事業B", "計", "連結"],
                     ["売上高", "100", "50", "150", "150"]]
             result = _parse(seg_head + _table(rows))

@@ -1669,6 +1669,19 @@ _CURRENCY_NAME_EN = {
     "leis", "dinari", "dirhami", "riyali", "sucre", "inti",
     "austral", "cruzado", "cruzeiro", "reis", "milreis",
     "conto", "patacon",
+    # 現行 ISO 4217（SIX List One、2026-12-19確認）の通貨名で
+    # 上に無いもの: gourde・sheqel・sum・gold（Zimbabwe Gold・
+    # 金）・silver・platinum・palladium・mvdol・unidad・
+    # fomento・valor・oro・uruguayo・soberano・wir・eurco・
+    # anga（Pa'anga）・cfa・cfp・bceao・beac・sdr・udi・
+    # inversion・unidades・indexadas・previsional。不規則複数形
+    # koruny・meticais・hryvni も同じ類として止める
+    "gourde", "sheqel", "sum", "gold", "silver", "platinum",
+    "palladium", "mvdol", "unidad", "fomento", "valor", "oro",
+    "uruguayo", "soberano", "wir", "eurco", "anga", "cfa",
+    "cfp", "bceao", "beac", "sdr", "udi", "inversion",
+    "unidades", "indexadas", "previsional", "koruny",
+    "meticais", "hryvni",
 }
 # 次元名詞・補助単位。金額の単位ではないため、通常ラベル
 # としては通さず unknown で止める
@@ -1698,7 +1711,13 @@ _MULT_WORD_EN = {
 # 通貨コード。主要コードは大小文字によらず、それ以外は
 # 大文字・頭大文字の形だけをコードとして読む（英単語と紛れる
 # コードは含めない。大文字形は通常英字語の許可形外で止まる）
-# 現行 ISO 4217 コードを網羅する（RMB・NTD は慣用コード）
+# 現行 ISO 4217 コードを網羅する（出所: ISO 4217 維持機関
+# SIX Financial Information の List One（現行通貨・ファンド）、
+# 2026-12-19確認。ファンド・金属・新コード XAD・BOV・CLF・
+# COU・XCG・XDR・MXV・XUA・SLE・XSU・CHE・CHW・USN・UYI・
+# UYW・VED・ZWG・XBA〜XBD・XTS・XXX・XAU・XAG・XPT・XPD を
+# 含む。RMB・NTD は慣用コード、ANG・HRK・CUC・SLL・ZWL・
+# BGN 等の廃止済みコードは旧書類向けに残す）
 _CODE_EN = {
     "AED", "AFN", "ALL", "AMD", "ANG", "AOA", "ARS", "AUD",
     "AWG", "AZN", "BAM", "BBD", "BDT", "BGN", "BHD", "BIF",
@@ -1720,6 +1739,10 @@ _CODE_EN = {
     "TRY", "TTD", "TWD", "TZS", "UAH", "UGX", "USD", "UYU",
     "UZS", "VES", "VND", "VUV", "WST", "XAF", "XCD", "XOF",
     "XPF", "YER", "ZAR", "ZMW", "ZWL", "RMB", "NTD",
+    "XAD", "BOV", "CLF", "COU", "XCG", "XDR", "MXV", "XUA",
+    "SLE", "XSU", "CHE", "CHW", "USN", "UYI", "UYW", "VED",
+    "ZWG", "XBA", "XBB", "XBC", "XBD", "XTS", "XXX", "XAU",
+    "XAG", "XPT", "XPD",
 }
 _MAJOR_CODE_EN = {
     "usd", "eur", "jpy", "gbp", "cny", "krw", "aud", "cad",
@@ -1743,12 +1766,22 @@ def _en_unit_kind(tok):
     （Myen・kJPYのような SI 接頭辞つきも同じ類で読む）。
     """
     low = tok.lower()
-    base = low[:-1] if low.endswith("s") else low
-    if base in _SCALE_FACTOR_EN:
-        return ("scale", _SCALE_FACTOR_EN[base])
-    if low in _CURRENCY_NAME_EN or base in _CURRENCY_NAME_EN:
-        return ("currency", 1 if base == "yen" else None)
-    if low in _DIMENSION_EN or base in _DIMENSION_EN:
+    # 複数形の候補（francs・zloties・quetzales・soles等）を
+    # 同じ類で読む。頭大文字の複数形が通常名として素通し
+    # しないための一般形
+    bases = {low}
+    if low.endswith("ies"):
+        bases.add(low[:-3] + "y")
+    if low.endswith("es"):
+        bases.add(low[:-2])
+    if low.endswith("s"):
+        bases.add(low[:-1])
+    for base in bases:
+        if base in _SCALE_FACTOR_EN:
+            return ("scale", _SCALE_FACTOR_EN[base])
+    if bases & _CURRENCY_NAME_EN:
+        return ("currency", 1 if "yen" in bases else None)
+    if bases & _DIMENSION_EN:
         return ("currency", None)
     code = tok.upper()
     if code in _CODE_EN and (tok == code or tok == code.title()
@@ -1756,12 +1789,30 @@ def _en_unit_kind(tok):
         return ("currency", 1 if code == "JPY" else None)
     # 単一英字＋通貨語の接着形（Myen・Byen・Busd・Ayen等）。
     # SI 接頭辞として読める円だけ係数を返し、それ以外は
-    # 等価と確定せず止める
-    if len(tok) > 1 and (tok[1:].lower() in _CURRENCY_NAME_EN
-                         or tok[1:].lower() in _MAJOR_CODE_EN):
-        yen = tok[1:].lower() in ("yen", "jpy")
-        return ("currency",
-                _SI_EN.get(tok[0]) if yen else None)
+    # 等価と確定せず止める。複数形（Myens・Gourdes等）も
+    # 同じ類で読む
+    if len(tok) > 1:
+        rest = tok[1:].lower()
+        rests = {rest}
+        if rest.endswith("ies"):
+            rests.add(rest[:-3] + "y")
+        if rest.endswith("es"):
+            rests.add(rest[:-2])
+        if rest.endswith("s"):
+            rests.add(rest[:-1])
+        if rests & _CURRENCY_NAME_EN or rests & _MAJOR_CODE_EN:
+            yen = bool(rests & {"yen", "jpy"})
+            return ("currency",
+                    _SI_EN.get(tok[0]) if yen else None)
+        # SI接頭辞＋通貨コードの接着形（Mcop・kCop等）は
+        # コードの大小文字によらず止める。all だけは Mall・
+        # Ball等の通常語と同形のため除く（M+ALL の単位形は
+        # 通常ラベルを優先する）
+        if tok[0] in _SI_EN and rest.upper() in _CODE_EN \
+                and rest != "all":
+            yen = rest == "jpy"
+            return ("currency",
+                    _SI_EN.get(tok[0]) if yen else None)
     return None
 
 
