@@ -1698,6 +1698,27 @@ for _j, _pre in enumerate(
 _SCALE_FACTOR_EN["duomillinillion"] = 10 ** 6003
 _SCALE_FACTOR_EN["unvigintilliard"] = 10 ** 129
 _SCALE_FACTOR_EN["millinilliard"] = 10 ** 3006
+for _j, _pre in enumerate(
+        ("un", "duo", "tre", "tres", "quattuor", "quin", "sex",
+         "ses", "septen", "septem", "octo", "novem")):
+    for _i, _stem in enumerate(
+            ("quadragint", "quinquagint", "sexagint",
+             "septuagint", "octogint", "nonagint")):
+        _SCALE_FACTOR_EN[_pre + _stem + "illion"] = \
+            10 ** (126 + 30 * _i + 3 * _j)
+    for _i, _stem in enumerate(
+            ("trecent", "quadringent", "quingent", "sescent",
+             "septingent", "octingent", "nongent")):
+        _SCALE_FACTOR_EN[_pre + _stem + "illion"] = \
+            10 ** (906 + 300 * _i + 3 * _j)
+    _SCALE_FACTOR_EN[_pre + "vigintilliard"] = 10 ** (66 + 3 * _j)
+    _SCALE_FACTOR_EN[_pre + "trigintilliard"] = 10 ** (96 + 3 * _j)
+for _i, _stem in enumerate(
+        ("quadragint", "quinquagint", "sexagint", "septuagint",
+         "octogint", "nonagint", "duocent", "trecent")):
+    _SCALE_FACTOR_EN[_stem + "illiard"] = 10 ** (126 + 30 * _i)
+_SCALE_FACTOR_EN["unmillinilliard"] = 10 ** 3009
+_SCALE_FACTOR_EN["duomillinilliard"] = 10 ** 6006
 # 通貨名・補助単位名・廃止通貨名・慣用名の閉じた集合。
 # 出所: 現行名は ISO 4217 維持機関 SIX Financial Information
 # の List One（現行通貨・ファンド、2026-12-19確認）、廃止名は
@@ -1783,7 +1804,23 @@ _CURRENCY_NAME_EN = set(
     "dobla vintem vintens pataco akce akche kurush gurush "
     "nasri kharub buqsha buksha zalat hwan grivna grivnya "
     "sapeca fiver tenner simoleon smacker tanner dosh wonga "
-    "satoshi lamport lovelace dai qnt".split())
+    "satoshi lamport lovelace dai qnt lire carlini "
+    "fiorini ducatti testoni doppie daalder oortje "
+    "runstycken pfennige rentenmark reichsmark "
+    "papiermark duro vellon blanca cuartillo ochavo "
+    "macuquina louisdor tournois assignat groszy grosze "
+    "korona koronak pengok leke tolara didrachm "
+    "hemidrachm fals mithqal qirat habba ashrafi tanka "
+    "manilla mitako momme catty picul liang shaku koku "
+    "ryo mon shu kan binancecoin cronos fantom zilliqa "
+    "kaspa sats aave synthetix decentraland enjin chiliz "
+    "theta elrond multiversx raydium wormhole lido "
+    "balancer injective immutable stacks pepe floki bonk "
+    "wif pyth sui sei strk ethfi eigenlayer etherfi "
+    "notcoin taproot ordinals bch bsv dash dcr egld xec "
+    "zil icx ont kava celo ftm gmx dydx ldo rndr inj imx "
+    "stx kas jup ray tia dym xai nfp meme pol tfuel hnt "
+    "iotx cfx".split())
 # 次元名詞・補助単位。金額の単位ではないため、通常ラベル
 # としては通さず unknown で止める
 _DIMENSION_EN = {
@@ -1842,6 +1879,35 @@ _DIMENSION_EN = {
     "rps", "iops", "pflops", "osmolality", "normality",
     "rankine", "reaumur", "googolplexiplex",
 }
+# 次元基部へのSI接頭辞形（Decipascal・Millinewton・
+# Kilodalton等）と面積体積の接頭辞形は一般形で生成する
+_DIMENSION_EN |= {
+    "pascal", "newton", "atmosphere", "dalton", "roentgen",
+    "curie", "siemens", "bar", "barn", "rad", "rem", "var",
+    "nox", "skot", "bril", "talbot", "candlepower",
+    "newtonmeter", "kilopond", "kilogramforce", "wattpeak",
+    "brakehorsepower", "deciare", "mips", "bogomips",
+    "dotsperinch", "wordsperminute", "pagesperminute",
+    "osmole", "milliosmole", "milliequivalent",
+    "microequivalent", "partspermillion", "partsperbillion",
+    "partspertrillion", "percapita", "peremployee",
+    "perworker", "percustomer", "delisle", "romer",
+    "centigrade", "annum", "perannum", "svedberg",
+    "plancktime", "googolquadruplex", "googolquintuplex",
+    "googolplexplex", "googolplexianth", "percentile",
+    "quartile", "quintile", "decile", "tercile", "sextile",
+    "septile", "octile", "nonile", "ventile"}
+_DIMENSION_EN |= {
+    p + b for p in ("deci", "centi", "milli", "micro", "nano",
+                    "pico", "femto", "atto", "zepto", "yocto",
+                    "deca", "hecto", "kilo", "mega", "giga",
+                    "tera", "peta", "exa", "zetta", "yotta")
+    for b in list(_DIMENSION_EN)}
+_DIMENSION_EN |= {
+    a + p + b for a in ("square", "cubic")
+    for p in ("deci", "centi", "milli", "micro", "nano",
+              "hecto", "kilo")
+    for b in ("meter", "metre")}
 # 単位句に隣接する数値倍率の英字数詞（Half million yen等）
 _MULT_WORD_EN = {
     "zero", "two", "three", "four", "five", "six", "seven",
@@ -1868,6 +1934,21 @@ _MULT_WORD_EN = {
     "eighths", "tenths", "thirds", "fourths", "sixths",
     "sevenths", "ninths", "billionths", "trillionths",
 }
+# 倍率語の序数・複数・-tuple/-tupling形は一般形で生成する
+_MULT_WORD_EN |= {
+    w + "th" for w in list(_SCALE_FACTOR_EN)
+    if w.endswith("illion") or w.endswith("illiard")}
+_MULT_WORD_EN |= {w + "s" for w in list(_MULT_WORD_EN)
+                  if w.endswith("th")}
+_MULT_WORD_EN |= {
+    "thirteenth", "fourteenth", "fifteenth", "sixteenth",
+    "seventeenth", "eighteenth", "nineteenth", "sixtieth",
+    "seventieth", "ninetieth", "sextupling", "septupling",
+    "octupling", "nonupling", "decupling", "centupling",
+    "trebling", "trigintuple", "quadragintuple",
+    "undecupled", "duodecupled", "vigintupled"}
+_MULT_WORD_EN |= {w + "s" for w in list(_MULT_WORD_EN)
+                  if w.endswith("th")}
 # 通貨コード。主要コードは大小文字によらず、それ以外は
 # 大文字・頭大文字の形だけをコードとして読む（英単語と紛れる
 # コードは含めない。大文字形は通常英字語の許可形外で止まる）
@@ -1958,7 +2039,33 @@ _GLUE_WORD_EN = _GLUE_UNIT_EN | {
     "benefits", "wages", "bonuses", "leases",
     "subscriptions", "research", "overhead",
     "interestexpense", "operatingincome", "pretax",
-    "aftertax"}
+    "aftertax", "impairments", "salary", "workforce",
+    "freecashflow", "grossmargin", "interestincome",
+    "interestrate", "servicerevenue", "productrevenue",
+    "subscriptionrevenue", "advertisingrevenue",
+    "licenserevenue", "commissionincome", "feeincome",
+    "rentalincome", "leaseincome", "investmentincome",
+    "creditlosses", "creditcosts", "fundingcosts",
+    "borrowingcosts", "laborcosts", "personnelcosts",
+    "materialcosts", "energycosts", "fuelcosts",
+    "logisticscosts", "shippingcosts", "maintenancecosts",
+    "insurancecosts", "rentexpense", "leaseexpense",
+    "capitalexpenditure", "bookvalue", "marketvalue",
+    "enterprisevalue", "currentassets", "fixedassets",
+    "tangibleassets", "intangibleassets",
+    "currentliabilities", "longtermliabilities",
+    "retainedearnings", "treasurystock", "commonstock",
+    "preferredstock", "operatingcashflow",
+    "investingcashflow", "financingcashflow",
+    "operatingmargin", "netmargin", "currentratio",
+    "quickratio", "interestcoverage", "payoutratio",
+    "bookvaluepershare", "cashflowpershare"}
+_GLUE_WORD_EN |= {w[:-1] for w in list(_GLUE_WORD_EN)
+                  if w.endswith("s") and len(w) > 3}
+_GLUE_WORD_EN |= {w[:-3] + "y" for w in list(_GLUE_WORD_EN)
+                  if w.endswith("ies")}
+_GLUE_WORD_EN |= {w[:-2] for w in list(_GLUE_WORD_EN)
+                  if w.endswith("es") and len(w) > 4}
 
 
 def _en_unit_kind(tok):
