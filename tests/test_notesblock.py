@@ -1924,11 +1924,19 @@ class NotesBlockRemainderTest(unittest.TestCase):
                 or tables[0]["columns"][1]["kind"] != "amount"
                 or tables[0]["rows"][0]["cells"][1] != 100_000_000,
                 label)
+        # 桁が重なる複合は等価と確定せず止める
+        for label in ("百万Myen sales", "M million yen sales"):
+            rows = [["", label, "事業B", "計", "連結"],
+                    ["売上高", "100", "50", "150", "150"]]
+            result = _parse(seg_head + _table(rows))
+            self.assertEqual(result["segments"], [], label)
         # 完全な単位句は表単位と照合して通し、食い違えば止める
         for label in ("sales in millions of yen", "millions of yen",
                       "million yen sales", "North America",
                       "United States", "sales", "revenue", "Sales",
-                      "Real Estate"):
+                      "Real Estate", "million-yen sales",
+                      "¥ million sales", "M yen sales",
+                      "sales in Myen"):
             rows = [["", label, "事業B", "計", "連結"],
                     ["売上高", "100", "50", "150", "150"]]
             result = _parse(seg_head + _table(rows))

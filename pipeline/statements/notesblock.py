@@ -1144,10 +1144,6 @@ _CURR_EN = (r"(?:yen|jpy|dollars?|usd|euros?|eur|pounds?|gbp|"
             r"shekels?|ils|dinars?|dirhams?|aed|riyals?|sar|"
             r"hkd|twd|sgd|aud|cad|nzd|pln|huf|czk|php|sterling|"
             r"renminbi)")
-_EN_UNIT_PHRASE_RE = re.compile(
-    r"\b(?:in[\s-]+)?(?:" + _SCALE_EN + r"[\s-]+(?:of[\s-]+)?"
-    + _CURR_EN + r"|" + _CURR_EN + r"[\s-]+" + _SCALE_EN
-    + r"|in[\s-]+" + _CURR_EN + r")\b", re.IGNORECASE)
 _UNIT_MARKER_RE = re.compile(
     r"円|jpy|¥|%|件|株|名|人|社|個|口|倍|トン|ドル|ユーロ|"
     r"ポンド|ウォン|バーツ|ルピー|フラン|ペソ|レアル|ルーブル|"
@@ -1627,32 +1623,201 @@ _NORMAL_EN = {
     "Inc", "Ltd", "Corp", "GmbH", "AG", "SA", "BV", "NV",
     "PLC", "LLC", "Co", "VaR", "IoT",
 }
-# 桁語・通貨名・通貨コードは完全な単位句の中でのみ通し、
-# 単独・句内位置によらず通常ラベルとしては止める
-# （sales in thousands・USD sales・dollar sales等）。
-# in・of 自体は通常の前置詞として通す
-_UNIT_WORD_EN = {
-    "hundred", "hundreds", "thousand", "thousands", "million",
-    "millions", "billion", "billions", "trillion", "trillions",
-    "quadrillion", "quadrillions", "lakh", "lakhs", "crore",
-    "crores", "mn", "bn", "tn", "mm", "yen", "dollar",
-    "dollars", "euro", "euros", "pound", "pounds", "yuan",
-    "won", "rupee", "rupees", "franc", "francs", "peso",
-    "pesos", "real", "reals", "reais", "ruble", "rubles",
-    "rouble", "roubles", "krona", "kronor", "krone", "kroner",
-    "ringgit", "baht", "rupiah", "dong", "lira", "rand",
-    "shekel", "shekels", "dinar", "dinars", "dirham",
-    "dirhams", "riyal", "riyals", "sterling", "renminbi",
-    "usd", "eur", "jpy", "gbp", "cny", "rmb", "krw", "inr",
-    "chf", "mxn", "brl", "rub", "sek", "nok", "dkk", "myr",
-    "thb", "idr", "vnd", "try", "zar", "ils", "aed", "sar",
-    "hkd", "twd", "sgd", "aud", "cad", "nzd", "pln", "huf",
-    "czk", "php", "qar", "kwd", "uah", "ron", "bgn", "isk",
-    "rsd", "mkd", "bam", "mdl", "gel", "amd", "azn", "kzt",
-    "uzs", "tjs", "tmt", "afn", "pkr", "bdt", "lkr", "npr",
-    "mmk", "khr", "lak", "bnd", "fjd", "pgk", "sbd", "vuv",
-    "wst", "ntd",
+# 英字の単位・通貨語は有限で閉じた類（桁語・通貨名・通貨
+# コード）として扱う。これらを含む句は、円の単位表記として
+# 厳密に解釈できる形（in millions of yen・million yen・
+# JPY million等）だけをその係数で通し、それ以外（裸の
+# thousands・USD sales・dollar sales等）は前置・後置・句内
+# の位置によらず unknown で止める
+_SCALE_FACTOR_EN = {"ten": 10, "hundred": 100, "thousand": 1000,
+             "million": 10 ** 6, "billion": 10 ** 9,
+             "trillion": 10 ** 12, "quadrillion": 10 ** 15,
+             "lakh": 100000, "crore": 10 ** 7,
+             "mn": 10 ** 6, "mm": 10 ** 6, "bn": 10 ** 9,
+             "tn": 10 ** 12}
+_CURRENCY_NAME_EN = {
+    "yen", "dollar", "euro", "pound", "yuan", "won", "franc",
+    "rupee", "peso", "real", "reais", "ruble", "rouble", "lira",
+    "rand", "krone", "krona", "kroner", "kronor", "zloty",
+    "forint", "koruna", "leu", "lei", "dinar", "dirham",
+    "riyal", "shekel", "baht", "ringgit", "rupiah", "dong",
+    "taka", "riel", "kyat", "tenge", "som", "manat", "dram",
+    "lev", "kuna", "denar", "lek", "lari", "hryvnia", "somoni",
+    "tugrik", "afghani", "birr", "shilling", "kwacha", "kwanza",
+    "naira", "cedi", "dalasi", "leone", "ouguiya", "ariary",
+    "metical", "pula", "lilangeni", "loti", "pataca", "ngultrum",
+    "rufiyaa", "sterling", "cent", "penny", "pence", "sen",
+    "fen", "florin", "guilder", "escudo", "peseta", "drachma",
+    "mark", "crown", "sol", "quetzal", "lempira", "cordoba",
+    "colon", "balboa", "guarani", "boliviano",
+    "renminbi",
 }
+# 通貨コード。主要コードは大小文字によらず、それ以外は
+# 大文字・頭大文字の形だけをコードとして読む（英単語と紛れる
+# コードは含めない。大文字形は通常英字語の許可形外で止まる）
+_CODE_EN = {
+    "USD", "EUR", "JPY", "GBP", "CNY", "KRW", "AUD", "CAD",
+    "HKD", "TWD", "SGD", "CHF", "NZD", "SEK", "NOK", "DKK",
+    "PLN", "THB", "INR", "BRL", "MXN", "ZAR", "RMB", "VND",
+    "PHP", "IDR", "MYR", "AED", "SAR", "QAR", "KWD", "OMR",
+    "BHD", "ILS", "EGP", "NGN", "KES", "GHS", "TND", "DZD",
+    "IQD", "IRR", "PKR", "BDT", "LKR", "NPR", "MMK", "KHR",
+    "LAK", "BND", "FJD", "PGK", "CZK", "HUF", "BGN", "HRK",
+    "ISK", "UAH", "BYN", "KZT", "UZS", "AZN", "MDL", "MKD",
+    "RSD", "ARS", "CLP", "UYU", "PYG", "GTQ", "HNL", "NIO",
+    "CRC", "PAB", "DOP", "JMD", "TTD", "BBD", "BSD", "BZD",
+    "XCD", "AWG", "ANG", "SRD", "GYD", "QAR", "UAH", "RON",
+    "TRY", "RUB", "BAM", "GEL", "AMD", "TJS", "TMT", "AFN",
+    "SBD", "VUV", "WST", "NTD",
+}
+_MAJOR_CODE_EN = {
+    "usd", "eur", "jpy", "gbp", "cny", "krw", "aud", "cad",
+    "hkd", "twd", "sgd", "chf", "nzd", "sek", "nok", "dkk",
+    "pln", "thb", "inr", "brl", "mxn", "zar", "rmb",
+}
+
+
+_SI_EN = {"k": 1000, "K": 1000, "M": 10 ** 6,
+          "G": 10 ** 9, "T": 10 ** 12}
+
+
+def _en_unit_kind(tok):
+    """英字語が桁語・通貨語なら (種別, 係数) を返す。
+
+    通貨語の係数は円の場合だけ数値で、外貨は None とする
+    （Myen・kJPYのような SI 接頭辞つきも同じ類で読む）。
+    """
+    low = tok.lower()
+    base = low[:-1] if low.endswith("s") else low
+    if base in _SCALE_FACTOR_EN:
+        return ("scale", _SCALE_FACTOR_EN[base])
+    if low in _CURRENCY_NAME_EN or base in _CURRENCY_NAME_EN:
+        return ("currency", 1 if base == "yen" else None)
+    code = tok.upper()
+    if code in _CODE_EN and (tok == code or tok == code.title()
+                             or low in _MAJOR_CODE_EN):
+        return ("currency", 1 if code == "JPY" else None)
+    m = re.fullmatch(r"([kKMGT])(yen|jpy|usd|eur|gbp)",
+                     tok, re.IGNORECASE)
+    if m:
+        yen = m.group(2).lower() in ("yen", "jpy")
+        return ("currency", _SI_EN[m.group(1)] if yen else None)
+    return None
+
+
+def _english_unit_phrase(text):
+    """英字単位句を (単位値, 句を除いた残り) で返す。無ければ None。
+
+    句は桁語・通貨語と接続語 in・of の隣接列として位置に
+    よらず切り出す。円の単位表記として厳密に解釈できる形
+    だけ係数を返し、裸の桁語・外貨・文法外の並びは unknown
+    とする。百万JPY・million円のような和語倍率・円との
+    複合も同じ句として読む。
+    """
+    s = unicodedata.normalize("NFKC", text or "")
+    toks = list(re.finditer(r"[A-Za-z]+", s))
+    kinds = [_en_unit_kind(m.group(0)) for m in toks]
+    for i, m in enumerate(toks):
+        if m.group(0).lower() == "real" and i + 1 < len(toks) \
+                and toks[i + 1].group(0).lower() == "estate":
+            kinds[i] = None
+    first = [i for i, k in enumerate(kinds) if k]
+    if not first:
+        return None
+
+    def adjacent(x, y):
+        return re.fullmatch(r"[\s\-/]*",
+                            s[toks[x].end():toks[y].start()])
+
+    def connector(i):
+        return toks[i].group(0).lower() in ("in", "of")
+
+    a = b = first[0]
+    while a > 0 and (kinds[a - 1] or connector(a - 1)) \
+            and adjacent(a - 1, a):
+        a -= 1
+    while b + 1 < len(toks) and (kinds[b + 1]
+                                 or connector(b + 1)) \
+            and adjacent(b, b + 1):
+        b += 1
+    seq = [(toks[i].group(0).lower(), kinds[i])
+           for i in range(a, b + 1)]
+    if seq and seq[0] == ("in", None):
+        seq = seq[1:]
+    core = [k for _w, k in seq if k]
+    valid = bool(core)
+    if any(k is None for _w, k in seq):
+        # 接続語は桁語列と通貨語の間に1つだけ置ける
+        at = [i for i, (_w, k) in enumerate(seq) if k is None]
+        left = [k for _w, k in seq[:at[0]]] if len(at) == 1 else []
+        right = [k for _w, k in seq[at[0] + 1:]] \
+            if len(at) == 1 else []
+        valid = len(at) == 1 and bool(left) and bool(right) and (
+            all(k[0] == "scale" for k in left)
+            and len(right) == 1 and right[0][0] == "currency"
+            or len(left) == 1 and left[0][0] == "currency"
+            and all(k[0] == "scale" for k in right))
+    scales = [k[1] for k in core if k[0] == "scale"]
+    currencies = [k[1] for k in core if k[0] == "currency"]
+    valid = valid and len(currencies) <= 1 and core in (
+        [k for k in core if k[0] == "scale"]
+        + [k for k in core if k[0] == "currency"],
+        [k for k in core if k[0] == "currency"]
+        + [k for k in core if k[0] == "scale"])
+    factor = 1
+    for scale in scales:
+        factor *= scale
+    is_yen = bool(currencies and currencies[0])
+    if is_yen:
+        factor *= currencies[0]
+    start, end = toks[a].start(), toks[b].end()
+    pre, post = s[:start], s[end:]
+    # 和語倍率・円・¥・SI 接頭辞が隣接する複合（百万JPY・
+    # million円・M yen等）も同じ句として読む。桁語や通貨語と
+    # 重なる複合は等価と確定せず止める
+    composites = []
+    mult = re.search(r"([一二三四五六七八九十百千万億兆]+)$", pre)
+    si = re.search(r"(?:^|[\s\-/（(])([kKMGT])[\s\-/]*$", pre)
+    if mult:
+        composites.append(_multiplier_value(mult.group(1)))
+        pre = pre[:mult.start(1)]
+    elif si:
+        composites.append(_SI_EN[si.group(1)])
+        pre = pre[:si.start(1)]
+    elif re.search(r"[円¥][\s\-/]*$", pre):
+        composites.append(None)
+        pre = re.sub(r"[円¥][\s\-/]*$", "", pre)
+    mult = re.match(r"([一二三四五六七八九十百千万億兆]+)"
+                    r"(?=$|[\s\-/（）()])", post)
+    si = re.match(r"[\s\-/]*([kKMGT])(?=$|[\s\-/）)])", post)
+    if mult:
+        composites.append(_multiplier_value(mult.group(1)))
+        post = post[mult.end(1):]
+    elif si:
+        composites.append(_SI_EN[si.group(1)])
+        post = post[si.end(1):]
+    elif re.match(r"[\s\-/]*[円¥]", post):
+        composites.append(None)
+        post = re.sub(r"^[\s\-/]*[円¥]", "", post)
+    for composite in composites:
+        if composite is None:
+            if not currencies:
+                is_yen = True
+            else:
+                valid = False
+        elif currencies and not scales and currencies[0] == 1 \
+                and len(composites) == 1:
+            factor *= composite
+        elif scales or currencies:
+            valid = False
+    value = factor if valid and is_yen else \
+        "unknown:" + _norm_unit_text(s[start:end])
+    # 句を囲んでいた括弧の残骸はラベル名の一部ではない
+    rest = re.sub(r"[（(][\s・,，;；:：\-/]*[）)]", " ",
+                  pre + " " + post)
+    return value, rest
+
+
 # 小文字のみの英字語は、通常の指標・区分語だけを通す。未知の
 # 小文字語（salesva・abar・amw等）は次元核を含む形と区別
 # できないため止める（foobar等の未知小文字ラベルは誤停止）
@@ -1678,8 +1843,6 @@ def _english_ok(s):
     if re.search(r"(?<![0-9])0{3,}(?![0-9])", s) and \
             re.search(r"[A-Za-z]", s):
         return False
-    phrases = [(m.start(), m.end())
-               for m in _EN_UNIT_PHRASE_RE.finditer(s)]
     for m in re.finditer(r"[A-Za-z]+", s):
         tok = m.group(0)
         before = s[:m.start()].rstrip()
@@ -1699,14 +1862,12 @@ def _english_ok(s):
                          before_core)
             or re.match(r"(?i)" + _METRIC_EN + r"(?:$|[^A-Za-z])",
                         after_core))
-        # 完全な単位句の中の桁語・通貨語だけを通す。その値の
-        # 照合は _label_units が句を取り出して行う
-        if any(a <= m.start() and m.end() <= b
-               for a, b in phrases):
+        if tok in ("in", "of", "In", "Of"):
             continue
-        if tok.lower() in ("in", "of"):
-            continue
-        if tok.lower() in _UNIT_WORD_EN and not (
+        # 桁語・通貨語は通常ラベルの一部として通さない。単位句
+        # として切り出された残りだけがここへ来る。Real Estate
+        # の real は通貨名ではない
+        if _en_unit_kind(tok) and not (
                 tok.lower() == "real"
                 and re.match(r"(?i)estate\b", after)):
             return False
@@ -1924,23 +2085,22 @@ def _label_units_uncached(texts):
     """ラベル群に明示された単位の集合（係数または別次元文字列）。"""
     units = set()
     for text in texts:
+        # 英字単位句は位置によらず切り出して単位として照合し、
+        # 残りのラベルは通常の判定へ回す（句と括弧単位が競合
+        # すれば単位集合に両方が入り不一致で止まる）
+        phrase = _english_unit_phrase(text)
+        if phrase is not None:
+            value, rest = phrase
+            units.add(value)
+            units |= _label_units_uncached([rest])
+            continue
         t = _norm_unit_text(text).rstrip("。")
-        # 英語の完全な単位句は位置によらず取り出して表単位と
-        # 照合する（million yen sales・thousands of dollars
-        # sales等。括弧書き単位と食い違う形もここで拾う）
-        phrase_units = set()
-        for m in _EN_UNIT_PHRASE_RE.finditer(
-                unicodedata.normalize("NFKC", text or "")):
-            v = _parse_unit_expr(re.sub(r"[\s-]+", "", m.group(0)))
-            phrase_units.add(
-                v if v is not None else f"unknown:{m.group(0)}")
         # 通常宣言形・通常ラベル形の許可形だけをそのまま通し、
         # 許可形外のラベルは修飾・次元核の言い換えによらず止める
         white = _whitelist_label_units(t, text)
         if white is not None:
-            units |= white | phrase_units
+            units |= white
             continue
-        units |= phrase_units
         if not _normal_label(text):
             units.add(f"unknown:{t}")
         # 括弧書き: 単位宣言の位置にある括弧だけを解釈する
@@ -2313,6 +2473,9 @@ def _label_units_uncached(texts):
             r"([一-龥ァ-ヶーぁ-ん]+)$", t)
         if m and not re.fullmatch(_UNIT_SUFFIX, m.group(1)):
             units.add(f"unknown:{m.group(0)}")
+    # 円係数が複数競合するラベルは一方を選ばず止める
+    if len({u for u in units if isinstance(u, int)}) > 1:
+        units.add("unknown:unit-conflict")
     return units
 
 
