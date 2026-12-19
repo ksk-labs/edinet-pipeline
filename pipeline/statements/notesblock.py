@@ -1732,6 +1732,26 @@ for _j, _pre in enumerate(
     _SCALE_FACTOR_EN[_pre + "trecentilliard"] = \
         10 ** (906 + 3 * _j)
 _SCALE_FACTOR_EN["vigintimillinillion"] = 10 ** 60003
+for _i, _stem in enumerate(
+        ("quadringent", "quingent", "sescent", "septingent",
+         "octingent", "nongent")):
+    _SCALE_FACTOR_EN[_stem + "illiard"] = 10 ** (1206 + 300 * _i)
+    _SCALE_FACTOR_EN["un" + _stem + "illiard"] = \
+        10 ** (1209 + 300 * _i)
+_SCALE_FACTOR_EN["uncentilliard"] = 10 ** 309
+for _j, _pre in enumerate(
+        ("tre", "quattuor", "quin", "sex", "septen", "octo",
+         "novem", "viginti", "triginti", "quadraginti",
+         "quinquaginti", "sexaginti", "septuaginti",
+         "octoginti", "nonaginti", "ducenti", "trecenti")):
+    _SCALE_FACTOR_EN[_pre + "millinillion"] = 10 ** (9003 + 3 * _j)
+    _SCALE_FACTOR_EN[_pre + "millinilliard"] = 10 ** (9006 + 3 * _j)
+for _w in ("billinillion", "trillinillion", "quadrillinillion",
+           "micrillion", "nanillion", "picillion", "femtillion",
+           "attillion", "zeptillion", "neel", "padam",
+           "shankha", "mahashankha", "miliard", "biliard",
+           "triliard", "quadriliard"):
+    _SCALE_FACTOR_EN[_w] = 10 ** 9
 # 通貨名・補助単位名・廃止通貨名・慣用名の閉じた集合。
 # 出所: 現行名は ISO 4217 維持機関 SIX Financial Information
 # の List One（現行通貨・ファンド、2026-12-19確認）、廃止名は
@@ -1867,7 +1887,28 @@ _CURRENCY_NAME_EN = set(
     "speciestaler vereinstaler joachimstaler "
     "conventionstaler kronentaler kwei mwei microether "
     "milliether kether mether gether tron quickswap "
-    "velodrome aerodrome jito kamino meteora axie".split())
+    "velodrome aerodrome jito kamino meteora axie livre "
+    "dirhem florijnen octadrachm tridrachm chhatak "
+    "silbermark ostmark notgeld santimo dukats talars "
+    "fiorin penninge hyperliquid morpho layerzero renzo "
+    "puffer lombard solv stakestone dinero pxeth wbeth "
+    "sfrxeth frxeth ankreth ethx lseth stmatic stsol "
+    "sanctum marinade storj siacoin livepeer audius "
+    "vechain hashgraph kusama osmosis thorchain "
+    "chainflip zetachain axelar stargate synapse connext "
+    "berachain initia hype jto kmno zro rseth lpt ksm "
+    "osmo axl stg acx popcat neiro spx fartcoin pnut "
+    "aixbt zerebro griffain usdy usdm usdb usdx crvusd "
+    "dola paxos paxg xaut usdp hexobol heptobol enneobol "
+    "obolos drachme didrachmon tetradrachmon octadrachmon "
+    "nummi miliaresia histamena tetartera stavrata "
+    "shekelim dupondii victoriatus quinarius "
+    "antoninianus argenteus tremisses nomisma hyperpyron "
+    "aspron trachy follaro libella sembella teruncius "
+    "burgthaler kruisdaalder statendaalder "
+    "provintiedaalder traderjoe pangolin spookyswap "
+    "spiritswap biswap apeswap babyswap waultswap "
+    "jetswap julswap hyperjump elkfinance".split())
 # 次元名詞・補助単位。金額の単位ではないため、通常ラベル
 # としては通さず unknown で止める
 _DIMENSION_EN = {
@@ -1946,7 +1987,26 @@ _DIMENSION_EN |= {
     "pertransaction", "perday", "perweek", "permonth",
     "peryear", "partsperthousand", "googolsextuplex",
     "googolseptuplex", "googoloctuplex", "googolnonuplex",
-    "googoldecuplex",
+    "googoldecuplex", "poundal", "tonforce", "rhe",
+    "abmho", "statmho", "boardfoot", "stere", "hogshead",
+    "bushel", "peck", "fluidounce", "tablespoon",
+    "teaspoon", "firkin", "kilderkin", "hundredweight",
+    "longhundredweight", "shorthundredweight", "lustrum",
+    "indiction", "olympiad", "siderealday", "solarday",
+    "perbranch", "perfactory", "perplant", "pervehicle",
+    "perflight", "perpassenger", "perroom", "perbed",
+    "perpatient", "perstudent", "perteacher", "perdoctor",
+    "pernurse", "perresident", "perfamily", "perperson",
+    "perindividual", "permember", "persubscriber",
+    "peruser", "peraccount", "perdevice", "perphone",
+    "percomputer", "partspergoogol", "electronvolt",
+    "chevalvapeur", "hefnerkerze", "rutherford",
+    "gilbert", "cps", "bpm", "robibyte", "quebibyte",
+    "characterspersecond", "framespersecond",
+    "revolutionsperminute", "pieze",
+    "technicalatmosphere", "hartree", "rydberg",
+    "minilot", "standardlot", "roundlot", "oddlot",
+    "boardlot", "contractsize",
     "googolplexplex", "googolplexianth", "percentile",
     "quartile", "quintile", "decile", "tercile", "sextile",
     "septile", "octile", "nonile", "ventile"}
@@ -1959,9 +2019,18 @@ _DIMENSION_EN |= {
 _DIMENSION_EN |= {
     a + p + b for a in ("square", "cubic")
     for p in ("deci", "centi", "milli", "micro", "nano",
-              "deca", "hecto", "kilo", "mega", "giga", "tera")
+              "pico", "femto", "atto", "zepto", "yocto",
+              "deca", "hecto", "kilo", "mega", "giga", "tera",
+              "peta", "exa", "zetta", "yotta", "ronto",
+              "quecto")
     for b in ("meter", "metre")}
 _DIMENSION_EN |= {"partsper" + w for w in _SCALE_FACTOR_EN}
+_DIMENSION_EN |= {"googol" + w + "plex" for w in
+                  ("undecuple", "duodecuple", "tredecuple",
+                   "quattuordecuple", "quindecuple",
+                   "sexdecuple", "septendecuple",
+                   "octodecuple", "novemdecuple",
+                   "vigintuple", "centuple")}
 # 単位句に隣接する数値倍率の英字数詞（Half million yen等）
 _MULT_WORD_EN = {
     "zero", "two", "three", "four", "five", "six", "seven",
@@ -2013,6 +2082,28 @@ _MULT_WORD_EN |= {"onehundredth", "onethousandth",
 _MULT_WORD_EN |= {w + "s" for w in list(_MULT_WORD_EN)
                   if w.endswith(("ing", "fold", "uple",
                                  "upled"))}
+_MULT_WORD_EN |= {"googol" + w + "plex" for w in _MULT_WORD_EN
+                  if w.endswith("uple")}
+_MULT_WORD_EN |= {w + "s" for w in list(_MULT_WORD_EN)}
+_MULT_WORD_EN |= {"one" + w for w in list(_MULT_WORD_EN)
+                  if w.endswith(("th", "half", "quarter",
+                                 "third"))}
+_MULT_WORD_EN |= {w + "thing" for w in
+                  ("fif", "six", "seven", "eigh", "nin", "ten")}
+_MULT_WORD_EN |= {a + "fold" for a in
+                  ("twenty", "thirty", "forty", "fifty",
+                   "sixty", "seventy", "eighty", "ninety",
+                   "double", "triple", "quadruple", "twelve")}
+_MULT_WORD_EN |= {a + "folds" for a in
+                  ("twenty", "thirty", "forty", "fifty",
+                   "sixty", "seventy", "eighty", "ninety",
+                   "double", "triple", "quadruple", "twelve")}
+for _stem in ("quinquagint", "sexagint", "septuagint",
+              "octogint", "nonagint", "trigint", "quadragint",
+              "vigint", "undec", "duodec"):
+    _MULT_WORD_EN |= {_stem + "uple", _stem + "uples",
+                      _stem + "upled", _stem + "upleds",
+                      _stem + "upling"}
 _MULT_WORD_EN |= {w + "fold" for w in _SCALE_FACTOR_EN}
 _MULT_WORD_EN |= {w + "folds" for w in _SCALE_FACTOR_EN}
 # 通貨コード。主要コードは大小文字によらず、それ以外は
@@ -2133,7 +2224,19 @@ _GLUE_WORD_EN = _GLUE_UNIT_EN | {
     "currencytranslation", "hedginggains",
     "nonoperatingincome", "extraordinaryitems",
     "discontinuedoperations", "sellingexpenses",
-    "administrativeexpenses", "marketingexpenses"}
+    "administrativeexpenses", "marketingexpenses",
+    "operatingexpenses", "generaladministrative",
+    "sellinggeneraladministrative", "netassets",
+    "shareholderequity", "stockholdersequity",
+    "marketcapitalization", "netassetvalue",
+    "tangiblebookvalue", "returnonequity",
+    "returnonassets", "returnonsales", "netloss",
+    "operatingloss", "grossloss", "foreigncurrency",
+    "exchangerate", "effectivetaxrate", "discountrate",
+    "dilutedshares", "basicshares", "outstandingshares",
+    "weightedaverageshares", "transactionvolume",
+    "grossmerchandisevolume", "underwritingincome",
+    "tradingincome", "commissionexpense", "feeexpense"}
 _GLUE_WORD_EN |= {w[:-1] for w in list(_GLUE_WORD_EN)
                   if w.endswith("s") and len(w) > 3}
 _GLUE_WORD_EN |= {w[:-3] + "y" for w in list(_GLUE_WORD_EN)
@@ -2198,6 +2301,13 @@ def _en_unit_kind(tok):
         return ("currency", 1 if "yen" in bases else None)
     if bases & _DIMENSION_EN:
         return ("currency", None)
+    # 二重以上のSI接頭辞形（Mkmkmillion・Kkkyen等）も
+    # 等価と確定せず止める
+    for base in bases:
+        for i in range(2, len(base)):
+            if (all(c in _SI_LETTER_EN for c in base[:i])
+                    and base[i:] in _UNIT_WORD_EN):
+                return ("currency", None)
     # 通貨コードの複数形（Cops・Usds・Jpys等）も同じ類で読む
     for base in bases:
         if base.upper() in _CODE_EN and (
