@@ -1856,6 +1856,58 @@ class NotesBlockRemainderTest(unittest.TestCase):
         self.assertEqual(len(tables), 1, result["problems"])
         self.assertEqual(tables[0]["rows"][1]["cells"][1], 10_000)
 
+    def test_whitelist_general_form_fault_cases(self):
+        # 許可形外は修飾の言い換え・区切り・括弧種・次元核・
+        # 通貨の種類によらず止める（語彙列挙で受けない）
+        seg_head = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
+                    "<p>（単位：百万円）</p>")
+        for label in ("ab10a百万円", "SALESVA", "abVA", "売上ABCD"):
+            for rows in (
+                    [["", label, "事業B", "計", "連結"],
+                     ["売上高", "100", "50", "150", "150"]],
+                    [["", "事業A", "事業B", "計", "連結"],
+                     [label, "100", "50", "150", "150"]]):
+                result = _parse(seg_head + _table(rows))
+                self.assertEqual(result["segments"], [], label)
+        for cell in ("百万円backxofxenvelope", "USD100", "EUR100",
+                     "100JPY", "^様子100百万円", "100&lt;&lt;估计&gt;&gt;",
+                     "100&lt;&lt;估测&gt;&gt;", "ざ）っくり100百万円",
+                     "100（ざ1っくり）", "100（估1量）",
+                     "から欄補い100百万円", "空欄つめ100百万円",
+                     "空欄詰め100百万円", "通算中位100百万円",
+                     "中位個数100百万円", "100（空1欄補い）",
+                     "100(空欄補い&gt;&gt;"):
+            rows = [["", "事業A", "事業B", "計", "連結"],
+                    ["売上高", cell, "50", "150", "150"]]
+            result = _parse(seg_head + _table(rows))
+            self.assertEqual(result["segments"], [], cell)
+            body = ("<p>1．注記</p><p>（単位：百万円）</p>"
+                    + _table([["", "金額（百万円）"], ["現金", cell],
+                              ["合計", "100"]])
+                    + "<p>2．セグメント情報</p>"
+                    "<p>当社は単一セグメントであります。</p>")
+            tables = self._tables(_parse(body))
+            self.assertTrue(
+                not tables
+                or tables[0]["columns"][1]["kind"] != "amount"
+                or tables[0]["rows"][0]["cells"][1] != 100_000_000,
+                cell)
+        # 通常形は通す（列見出し単位後置形を含む）
+        for label in ("事業A（百万円）", "営業利益（百万円）",
+                      "その他及び修正消去（百万円）",
+                      "前連結会計年度（百万円）", "EBITDA", "SALES",
+                      "事業A（連結・百万円相当）"):
+            rows = [["", label, "事業B", "計", "連結"],
+                    ["売上高", "100", "50", "150", "150"]]
+            result = _parse(seg_head + _table(rows))
+            self.assertEqual(len(result["segments"]), 1,
+                             (label, result["problems"]))
+        rows = [["", "事業A", "事業B", "計", "連結"],
+                ["売上高", "100百万円（注）", "50", "150", "150"]]
+        result = _parse(seg_head + _table(rows))
+        self.assertEqual(len(result["segments"]), 1,
+                         result["problems"])
+
 
 if __name__ == "__main__":
     unittest.main()
