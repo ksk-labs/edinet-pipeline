@@ -3184,9 +3184,79 @@ def _whitelist_label_units(t, original=None):
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
-    if not s or len(s) > 40 or "。" in s or \
-            re.search(r"とおり|です|ます|である|しております", s):
+    if not s:
         return True
+    # 長いラベル・句点後置・文体でも未知単位語の判定は
+    # 省略しない（許可語の長い挟み込み・句点後置の迂回防止）
+    s = s.rstrip("。")
+    # 未知の英字語は指標語の有無・位置によらず止める
+    # （Dodrans単独・Dodrans。・長い挟み込み等）
+    for _tok in re.findall(r"[A-Z][a-z]+", s):
+        _low = _tok.lower()
+        _sing = {_low, _low.removesuffix("s"),
+                 _low.removesuffix("es")}
+        if _low.endswith("ies"):
+            _sing.add(_low[:-3] + "y")
+        if not _sing & _NORMAL_WORD_EN \
+                and not re.fullmatch(r"[a-z]all", _low) \
+                and not re.fullmatch(r"(?i)" + _METRIC_EN, _tok) \
+                and _tok not in _NORMAL_EN \
+                and not (_low == "real"
+                         and "Estate" in s):
+            return False
+    # 空白・ピリオド区切りの通貨コード（U S D・U.S.D.等）
+    if re.search(r"(?:^|[^A-Za-z])(?:[A-Z][ .]){2}[A-Z]"
+                 r"(?:$|[^A-Za-z])", s):
+        return False
+    # カタカナ未知単位語＋建て/換算/相当/表示/単位/ベースと
+    # 括弧内カタカナ単独は、通常事業名の許可語以外止める
+    _kata_ok = {
+        "セグメント", "ビジネス", "グループ", "エネルギー",
+        "テクノロジー", "サービス", "ソリューション",
+        "システム", "ネットワーク", "デジタル", "グローバル",
+        "ローカル", "リージョナル", "コーポレート",
+        "マーケティング", "エンジニアリング",
+        "コンサルティング", "アウトソーシング",
+        "ライフサイエンス", "ヘルスケア", "モビリティ",
+        "インフラ", "プラットフォーム", "コンテンツ",
+        "メディア", "リテール", "ホールセール",
+        "ファイナンス", "インシュアランス", "リース",
+        "レンタル", "ホテル", "レストラン", "フード",
+        "アパレル", "コスメティクス", "ファーマ", "バイオ",
+        "ケミカル", "マテリアル", "エレクトロニクス",
+        "セミコンダクター", "オートモーティブ",
+        "アエロスペース", "ディフェンス", "マリン",
+        "アビエーション", "レールウェイ", "ロジスティクス",
+        "トランスポート", "コンストラクション",
+        "リアルエステート", "プロパティ", "デベロップメント",
+        "マネジメント", "オペレーション", "プロダクション",
+        "セールス", "マーケット", "カスタマー", "プロダクト",
+        "ブランド", "チャネル", "オンライン", "オフライン",
+        "モバイル", "クラウド", "データ", "セキュリティ",
+        "ソフトウェア", "ハードウェア", "デバイス",
+        "コンポーネント", "モジュール", "ベース", "その他"}
+    for _m in re.finditer(
+            r"([ァ-ヶー]{2,})(?:建て|換算|相当|表示|単位|"
+            r"ベース)", s):
+        if _m.group(1) not in _kata_ok:
+            return False
+    for _m in re.finditer(r"\(([ァ-ヶー]{2,})"
+                          r"(?:建て|換算|相当|表示|単位|"
+                          r"ベース)?\)", s):
+        if _m.group(1) not in _kata_ok:
+            return False
+    # 漢字伝統単位の次点（斤・勺・畝・里・間・尺・寸・朱・
+    # 才・毛・糸・忽・尋・丈・町・石・両・分・厘・反・歩等）
+    # の表示/単位/額/括弧/数詞接頭形は金額ラベルで通さない
+    _kanji_unit = "斤勺畝里間尺寸朱才毛糸忽尋丈町石両分厘反歩貫匁俵升合斗坪畳名人社個口倍台戸本枚頭羽匹回席室棟筆店校園床機隻基組式点票通部冊巻着足丁張面筋束箱袋缶瓶"
+    if re.search(r"店舗(?:表示|単位|額)", s) or \
+            re.search(r"[" + _kanji_unit + r"]"
+                 r"(?:表示|単位|額|建て|換算|相当)", s) or \
+            re.search(r"\([" + _kanji_unit + r"]"
+                      r"(?:表示|単位|額)?\)", s) or \
+            re.search(r"(?:千|万|百|十|億)[" + _kanji_unit + r"]",
+                      s):
+        return False
     if re.fullmatch(r"(?:平成|令和|昭和)?\d+年(?:\d+月(?:\d+日)?)?"
                     r"(?:期|度|末|現在)?|\d{4}/\d{1,2}/\d{1,2}", s):
         return True
@@ -3236,9 +3306,9 @@ def _normal_label(text):
                 (re.fullmatch(r"[A-Za-z]+", content.strip())
                  and (content.strip().lower()
                       in _NORMAL_WORD_EN
-                      or _sing_en(content.strip().lower())
-                      & (_METRIC_WORD_EN
-                         | _AMOUNT_WORD_EN))):
+                      or re.fullmatch(
+                          r"(?i)" + _METRIC_EN,
+                          content.strip()))):
             return False
     name = re.sub(r"\([^()]*\)", "", s)
     if name and not _normal_name(name.rstrip("：:")):
