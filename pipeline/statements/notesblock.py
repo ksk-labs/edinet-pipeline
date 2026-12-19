@@ -1632,6 +1632,12 @@ _NORMAL_EN = {
 _SCALE_FACTOR_EN = {"ten": 10, "hundred": 100, "thousand": 1000,
              "million": 10 ** 6, "billion": 10 ** 9,
              "trillion": 10 ** 12, "quadrillion": 10 ** 15,
+             "quintillion": 10 ** 18, "sextillion": 10 ** 21,
+             "septillion": 10 ** 24, "octillion": 10 ** 27,
+             "nonillion": 10 ** 30, "decillion": 10 ** 33,
+             "myriad": 10000, "dozen": 12, "grand": 1000,
+             "kilo": 1000, "mega": 10 ** 6, "giga": 10 ** 9,
+             "tera": 10 ** 12, "peta": 10 ** 15, "exa": 10 ** 18,
              "lakh": 100000, "crore": 10 ** 7,
              "mn": 10 ** 6, "mm": 10 ** 6, "bn": 10 ** 9,
              "tn": 10 ** 12}
@@ -1650,25 +1656,70 @@ _CURRENCY_NAME_EN = {
     "fen", "florin", "guilder", "escudo", "peseta", "drachma",
     "mark", "crown", "sol", "quetzal", "lempira", "cordoba",
     "colon", "balboa", "guarani", "boliviano",
-    "renminbi",
+    "renminbi", "kip", "kina", "tala", "vatu", "bolivar",
+    "nakfa", "dobra", "emalangeni", "maloti", "paanga",
+    "satang", "paisa", "jeon", "fils", "halala", "kopek",
+    "grosz", "marka", "rial", "lat", "litas", "tolar",
+    "kroon", "centavo", "centimo", "centime", "pfennig",
+    "rappen", "ore", "para", "bani", "stotinka", "stotinki",
+    "lipa", "filler", "haler", "santim", "tyiyn", "diram",
+    "pul", "tetri", "qapik", "kopeck", "kopiyka", "poisha",
+    "baisa", "baiza", "qirsh", "qurush", "chon", "jiao",
+    "tambala", "thebe", "lisente", "sente", "deni", "ban",
+    "leis", "dinari", "dirhami", "riyali", "sucre", "inti",
+    "austral", "cruzado", "cruzeiro", "reis", "milreis",
+    "conto", "patacon",
+}
+# 次元名詞・補助単位。金額の単位ではないため、通常ラベル
+# としては通さず unknown で止める
+_DIMENSION_EN = {
+    "percent", "permille", "permyriad", "point", "share",
+    "ton", "tonne", "kilogram", "gram", "milligram", "liter",
+    "litre", "milliliter", "millilitre", "meter", "metre",
+    "centimeter", "centimetre", "millimeter", "millimetre",
+    "kilometer", "kilometre", "hour", "minute", "second",
+    "unit", "head", "barrel", "gallon", "ounce", "inch",
+    "foot", "feet", "yard", "mile", "acre", "hectare",
+    "watt", "volt", "ampere", "ohm", "joule", "calorie",
+    "hertz", "degree", "radian", "mole", "kelvin", "celsius",
+    "fahrenheit", "milli", "centi", "deci", "deca", "hecto",
+    "micro", "nano", "pico", "femto", "atto", "bps", "ppt",
+    "ppm", "ppb", "pct",
+}
+# 単位句に隣接する数値倍率の英字数詞（Half million yen等）
+_MULT_WORD_EN = {
+    "zero", "two", "three", "four", "five", "six", "seven",
+    "eight", "nine", "eleven", "twelve", "thirteen",
+    "fourteen", "fifteen", "sixteen", "seventeen", "eighteen",
+    "nineteen", "twenty", "thirty", "forty", "fifty", "sixty",
+    "seventy", "eighty", "ninety", "half", "quarter",
+    "double", "triple", "twice", "thrice", "single",
 }
 # 通貨コード。主要コードは大小文字によらず、それ以外は
 # 大文字・頭大文字の形だけをコードとして読む（英単語と紛れる
 # コードは含めない。大文字形は通常英字語の許可形外で止まる）
+# 現行 ISO 4217 コードを網羅する（RMB・NTD は慣用コード）
 _CODE_EN = {
-    "USD", "EUR", "JPY", "GBP", "CNY", "KRW", "AUD", "CAD",
-    "HKD", "TWD", "SGD", "CHF", "NZD", "SEK", "NOK", "DKK",
-    "PLN", "THB", "INR", "BRL", "MXN", "ZAR", "RMB", "VND",
-    "PHP", "IDR", "MYR", "AED", "SAR", "QAR", "KWD", "OMR",
-    "BHD", "ILS", "EGP", "NGN", "KES", "GHS", "TND", "DZD",
-    "IQD", "IRR", "PKR", "BDT", "LKR", "NPR", "MMK", "KHR",
-    "LAK", "BND", "FJD", "PGK", "CZK", "HUF", "BGN", "HRK",
-    "ISK", "UAH", "BYN", "KZT", "UZS", "AZN", "MDL", "MKD",
-    "RSD", "ARS", "CLP", "UYU", "PYG", "GTQ", "HNL", "NIO",
-    "CRC", "PAB", "DOP", "JMD", "TTD", "BBD", "BSD", "BZD",
-    "XCD", "AWG", "ANG", "SRD", "GYD", "QAR", "UAH", "RON",
-    "TRY", "RUB", "BAM", "GEL", "AMD", "TJS", "TMT", "AFN",
-    "SBD", "VUV", "WST", "NTD",
+    "AED", "AFN", "ALL", "AMD", "ANG", "AOA", "ARS", "AUD",
+    "AWG", "AZN", "BAM", "BBD", "BDT", "BGN", "BHD", "BIF",
+    "BMD", "BND", "BOB", "BRL", "BSD", "BTN", "BWP", "BYN",
+    "BZD", "CAD", "CDF", "CHF", "CLP", "CNY", "COP", "CRC",
+    "CUC", "CUP", "CVE", "CZK", "DJF", "DKK", "DOP", "DZD",
+    "EGP", "ERN", "ETB", "EUR", "FJD", "FKP", "GBP", "GEL",
+    "GHS", "GIP", "GMD", "GNF", "GTQ", "GYD", "HKD", "HNL",
+    "HRK", "HTG", "HUF", "IDR", "ILS", "INR", "IQD", "IRR",
+    "ISK", "JMD", "JOD", "JPY", "KES", "KGS", "KHR", "KMF",
+    "KPW", "KRW", "KWD", "KYD", "KZT", "LAK", "LBP", "LKR",
+    "LRD", "LSL", "LYD", "MAD", "MDL", "MGA", "MKD", "MMK",
+    "MNT", "MOP", "MRU", "MUR", "MVR", "MWK", "MXN", "MYR",
+    "MZN", "NAD", "NGN", "NIO", "NOK", "NPR", "NZD", "OMR",
+    "PAB", "PEN", "PGK", "PHP", "PKR", "PLN", "PYG", "QAR",
+    "RON", "RSD", "RUB", "RWF", "SAR", "SBD", "SCR", "SDG",
+    "SEK", "SGD", "SHP", "SLL", "SOS", "SRD", "SSP", "STN",
+    "SVC", "SYP", "SZL", "THB", "TJS", "TMT", "TND", "TOP",
+    "TRY", "TTD", "TWD", "TZS", "UAH", "UGX", "USD", "UYU",
+    "UZS", "VES", "VND", "VUV", "WST", "XAF", "XCD", "XOF",
+    "XPF", "YER", "ZAR", "ZMW", "ZWL", "RMB", "NTD",
 }
 _MAJOR_CODE_EN = {
     "usd", "eur", "jpy", "gbp", "cny", "krw", "aud", "cad",
@@ -1677,8 +1728,12 @@ _MAJOR_CODE_EN = {
 }
 
 
-_SI_EN = {"k": 1000, "K": 1000, "M": 10 ** 6,
-          "G": 10 ** 9, "T": 10 ** 12}
+_SI_EN = {"k": 1000, "K": 1000, "M": 10 ** 6, "m": 10 ** 6,
+          "G": 10 ** 9, "g": 10 ** 9, "T": 10 ** 12,
+          "t": 10 ** 12, "B": 10 ** 9, "b": 10 ** 9,
+          "P": 10 ** 15, "p": 10 ** 15, "E": 10 ** 18,
+          "e": 10 ** 18, "Z": 10 ** 21, "z": 10 ** 21,
+          "Y": 10 ** 24, "y": 10 ** 24}
 
 
 def _en_unit_kind(tok):
@@ -1693,15 +1748,20 @@ def _en_unit_kind(tok):
         return ("scale", _SCALE_FACTOR_EN[base])
     if low in _CURRENCY_NAME_EN or base in _CURRENCY_NAME_EN:
         return ("currency", 1 if base == "yen" else None)
+    if low in _DIMENSION_EN or base in _DIMENSION_EN:
+        return ("currency", None)
     code = tok.upper()
     if code in _CODE_EN and (tok == code or tok == code.title()
                              or low in _MAJOR_CODE_EN):
         return ("currency", 1 if code == "JPY" else None)
-    m = re.fullmatch(r"([kKMGT])(yen|jpy|usd|eur|gbp)",
-                     tok, re.IGNORECASE)
-    if m:
-        yen = m.group(2).lower() in ("yen", "jpy")
-        return ("currency", _SI_EN[m.group(1)] if yen else None)
+    # 単一英字＋通貨語の接着形（Myen・Byen・Busd・Ayen等）。
+    # SI 接頭辞として読める円だけ係数を返し、それ以外は
+    # 等価と確定せず止める
+    if len(tok) > 1 and (tok[1:].lower() in _CURRENCY_NAME_EN
+                         or tok[1:].lower() in _MAJOR_CODE_EN):
+        yen = tok[1:].lower() in ("yen", "jpy")
+        return ("currency",
+                _SI_EN.get(tok[0]) if yen else None)
     return None
 
 
@@ -1772,12 +1832,34 @@ def _english_unit_phrase(text):
         factor *= currencies[0]
     start, end = toks[a].start(), toks[b].end()
     pre, post = s[:start], s[end:]
+    # 数値倍率が隣接する形（10 million yen・million yen 10・
+    # Half million yen等）は倍率を落として表単位と一致扱いに
+    # せず止める。倍率1だけは換算が正しいため通す
+    def _num_adjacent(text, before):
+        if before:
+            m = re.search(
+                r"([0-9][0-9,]*(?:\.[0-9]+)?)[\s\-/]*$", text)
+            w = re.search(r"([A-Za-z]+)[\s\-/]*$", text)
+            frac = re.search(r"[½¼¾⅓⅔⅛][\s\-/]*$", text)
+        else:
+            m = re.match(
+                r"[\s\-/]*([0-9][0-9,]*(?:\.[0-9]+)?)(?![0-9])",
+                text)
+            w = re.match(r"[\s\-/]*([A-Za-z]+)", text)
+            frac = re.match(r"[\s\-/]*[½¼¾⅓⅔⅛]", text)
+        if m:
+            return float(m.group(1).replace(",", "")) != 1
+        return bool(frac) or bool(
+            w and w.group(1).lower() in _MULT_WORD_EN)
+
+    if _num_adjacent(pre, True) or _num_adjacent(post, False):
+        valid = False
     # 和語倍率・円・¥・SI 接頭辞が隣接する複合（百万JPY・
     # million円・M yen等）も同じ句として読む。桁語や通貨語と
     # 重なる複合は等価と確定せず止める
     composites = []
     mult = re.search(r"([一二三四五六七八九十百千万億兆]+)$", pre)
-    si = re.search(r"(?:^|[\s\-/（(])([kKMGT])[\s\-/]*$", pre)
+    si = re.search(r"(?:^|[\s\-/（(])([kKmMgGtTbBpPeEzZyY])[\s\-/]*$", pre)
     if mult:
         composites.append(_multiplier_value(mult.group(1)))
         pre = pre[:mult.start(1)]
@@ -1789,7 +1871,7 @@ def _english_unit_phrase(text):
         pre = re.sub(r"[円¥][\s\-/]*$", "", pre)
     mult = re.match(r"([一二三四五六七八九十百千万億兆]+)"
                     r"(?=$|[\s\-/（）()])", post)
-    si = re.match(r"[\s\-/]*([kKMGT])(?=$|[\s\-/）)])", post)
+    si = re.match(r"[\s\-/]*([kKmMgGtTbBpPeEzZyY])(?=$|[\s\-/）)])", post)
     if mult:
         composites.append(_multiplier_value(mult.group(1)))
         post = post[mult.end(1):]
@@ -1873,7 +1955,7 @@ def _english_ok(s):
             return False
         if len(tok) == 1:
             # in K・in M等の桁略記は単位宣言として止める
-            if tok in "KMBT" and re.search(
+            if tok in "KMBTPEZY" and re.search(
                     r"(?i)(?:^|[^A-Za-z])in$|\$$", before):
                 return False
             # 事業A・売上X・M&Aは通す。指標名詞に付くSI記号
