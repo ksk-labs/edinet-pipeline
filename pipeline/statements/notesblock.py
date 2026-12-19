@@ -1653,6 +1653,28 @@ _SCALE_FACTOR_EN = {"ten": 10, "hundred": 100, "thousand": 1000,
              "trilliard": 10 ** 21,
              "mn": 10 ** 6, "mm": 10 ** 6, "bn": 10 ** 9,
              "tn": 10 ** 12}
+# -illion/-illiard 列は語幹の組み合わせで生成する
+# （unvigintillion〜novemnonagintillion、ducentillion〜
+# nongentillion、millinillion、quadrilliard〜undecilliard）
+for _i, _stem in enumerate(
+        ("vigint", "trigint", "quadragint", "quinquagint",
+         "sexagint", "septuagint", "octogint", "nonagint")):
+    _base = 63 + 30 * _i
+    _SCALE_FACTOR_EN[_stem + "illion"] = 10 ** _base
+    for _j, _pre in enumerate(
+            ("un", "duo", "tre", "quattuor", "quin", "sex",
+             "septen", "octo", "novem")):
+        _SCALE_FACTOR_EN[_pre + _stem + "illion"] = \
+            10 ** (_base + 3 * (_j + 1))
+for _i, _stem in enumerate(
+        ("cent", "ducent", "trecent", "quadringent", "quingent",
+         "sescent", "septingent", "octingent", "nongent")):
+    _SCALE_FACTOR_EN[_stem + "illion"] = 10 ** (303 + 300 * _i)
+_SCALE_FACTOR_EN["millinillion"] = 10 ** 3003
+for _i, _stem in enumerate(
+        ("quadr", "quint", "sext", "sept", "oct", "non", "dec",
+         "undec")):
+    _SCALE_FACTOR_EN[_stem + "illiard"] = 10 ** (18 + 6 * _i)
 # 通貨名・補助単位名・廃止通貨名・慣用名の閉じた集合。
 # 出所: 現行名は ISO 4217 維持機関 SIX Financial Information
 # の List One（現行通貨・ファンド、2026-12-19確認）、廃止名は
@@ -1698,7 +1720,15 @@ _CURRENCY_NAME_EN = set(
     "sum syli taka tala taler talonas tambala tenge testoon tetri "
     "thaler thebe threepence tiin tiyin toea tolar toonie tugrik "
     "twonie twoonie tyiyn udi unidad unidades uruguayo valor vatu "
-    "wir won xu yemeni yen yuan zaire zecchino zloty".split())
+    "wir won xu yemeni yen yuan zaire zecchino zloty "
+    "halfpence santeem kapiejka tenne tiyn halere haleru "
+    "kopeyka grosh groshe tyiyndar denarius denarii "
+    "sestertius sestertii aureus aurei solidus solidi "
+    "bezant maravedi obol tetradrachm stater drachm "
+    "follis folles tremissis siliqua siliquae zecchini "
+    "doppia scudo scudi testone grosso grossi bitcoin "
+    "ethereum btc eth xbt usdt usdc xrp ada doge ltc bnb "
+    "matic shib trx avax xlm".split())
 # 次元名詞・補助単位。金額の単位ではないため、通常ラベル
 # としては通さず unknown で止める
 _DIMENSION_EN = {
@@ -1729,7 +1759,19 @@ _DIMENSION_EN = {
     "lightyear", "lumen", "parsec", "angstrom", "knot",
     "farad", "becquerel", "sievert", "katal", "lux",
     "candela", "steradian", "radian", "hertz", "joule",
-    "volt", "ohm", "henry", "gray",
+    "volt", "ohm", "henry", "gray", "exbibyte", "zebibyte",
+    "yobibyte", "nibble", "octet", "dyne", "erg", "poise",
+    "nit", "stilb", "phot", "gal", "barye", "torr", "psi",
+    "mmhg", "btu", "therm", "furlong", "nauticalmile",
+    "micron", "astronomicalunit", "squarecentimeter",
+    "squaremillimeter", "cubiccentimeter",
+    "cubicmillimeter", "cubicyard", "centiare",
+    "metricton", "longton", "shortton", "carat",
+    "troyounce", "fortnight", "kilohm", "megohm",
+    "gradian", "arcminute", "arcsecond", "molarity",
+    "molality", "fps", "pph", "googolplexian", "myria",
+    "myriameter", "stokes", "gauss", "oersted",
+    "maxwell", "lambert", "nanovolt",
 }
 # 単位句に隣接する数値倍率の英字数詞（Half million yen等）
 _MULT_WORD_EN = {
@@ -1743,7 +1785,10 @@ _MULT_WORD_EN = {
     "fourth", "fifth", "sixth", "seventh", "eighth",
     "ninth", "tenth", "eleventh", "twelfth", "twentieth",
     "thirtieth", "fortieth", "fiftieth", "hundredth",
-    "thousandth", "millionth", "times",
+    "thousandth", "millionth", "times", "quadruple",
+    "quintuple", "sextuple", "septuple", "octuple",
+    "nonuple", "decuple", "centuple", "treble", "trebled",
+    "quintupled", "sextupled", "septupled", "octupled",
 }
 # 通貨コード。主要コードは大小文字によらず、それ以外は
 # 大文字・頭大文字の形だけをコードとして読む（英単語と紛れる
@@ -1807,7 +1852,16 @@ _GLUE_UNIT_EN = (
 _GLUE_WORD_EN = _GLUE_UNIT_EN | {
     "sales", "revenue", "profit", "income", "earnings",
     "assets", "liabilities", "equity", "cash", "total",
-    "other", "segment", "business"}
+    "other", "segment", "business", "ebitda", "margin",
+    "growth", "orders", "bookings", "billings", "volume",
+    "price", "expense", "expenses", "tax", "dividend",
+    "dividends", "capex", "turnover", "receipts",
+    "proceeds", "shipments", "inventory", "loans",
+    "deposits", "reserves", "depreciation", "amortization",
+    "goodwill", "backlog", "subscribers", "users",
+    "customers", "stores", "balance", "capital", "debt",
+    "loss", "losses", "gain", "gains", "cost", "costs",
+    "value", "amount", "payments", "borrowings", "funds"}
 
 
 def _en_unit_kind(tok):
