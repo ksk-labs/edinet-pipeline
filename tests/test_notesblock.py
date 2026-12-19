@@ -1993,7 +1993,10 @@ class NotesBlockRemainderTest(unittest.TestCase):
                       "Babbage sales", "Mkmillion sales",
                       "Bushel sales", "Hyperpyron sales",
                       "Optimism sales",
-                      "Mkkmillion sales"):
+                      "Mkkmillion sales",
+                      "Mancus total sales",
+                      "Bracteate Japan sales",
+                      "Mancussales", "売上高Mancus"):
             for rows in (
                     [["", label, "事業B", "計", "連結"],
                      ["売上高", "100", "50", "150", "150"]],
@@ -2028,7 +2031,11 @@ class NotesBlockRemainderTest(unittest.TestCase):
                       "Myens sales", "EBITDA sales", "Brazil", "Egypt",
                       "Denmark", "Canada", "Brazil sales",
                       "Accounting sales", "Caribbean sales",
-                      "Bond sales", "Grant sales"):
+                      "Bond sales", "Grant sales",
+                      "Grant Japan sales", "Grant total sales",
+                      "Accounting Japan sales",
+                      "Japan total sales", "Hong Kong",
+                      "Middle East"):
             rows = [["", label, "事業B", "計", "連結"],
                     ["売上高", "100", "50", "150", "150"]]
             result = _parse(seg_head + _table(rows))

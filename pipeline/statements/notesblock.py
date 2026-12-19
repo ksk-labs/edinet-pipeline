@@ -1810,7 +1810,17 @@ _NORMAL_WORD_EN = set(
     "saopaulo riodejaneiro caracas georgetown "
     "paramaribo cayenne kingston nassau domingo juan "
     "salesforce millionaire dollhouse estate "
-    "city addis ababa salaam phnom port santo san".split())
+    "city addis ababa salaam phnom port santo san "
+    "comprehensive retained current noncurrent fixed tangible "
+    "intangible long short term shareholder shareholders "
+    "stockholder stockholders same free flow after high low "
+    "nonprofit profitability and the for with without "
+    "including excluding selling administrative annual "
+    "quarterly monthly daily yearly fiscal calendar prior "
+    "previous following initial final average weighted "
+    "diluted outstanding issued common preferred cashier "
+    "cashless funding costume stakeholder username name "
+    "holder rational".split())
 
 # 英字の単位・通貨語は有限で閉じた類（桁語・通貨名・通貨
 # コード）として扱う。これらを含む句は、円の単位表記として
@@ -2886,6 +2896,73 @@ _METRIC_EN = (r"(?:sales|sale|revenue|revenues|profit|income|"
               r"reserves|depreciation|amortization|premiums|"
               r"pensions|royalties|provisions|buybacks|"
               r"headcount|workers|staff|capacity|rate|stake)")
+# 指標語を含むラベルでは、許可語彙・指標語・通常略語以外の
+# 英字語は位置によらず（許可修飾語の挿入・接着・和語指標の
+# 前後）fail-closed で止める一般形。金額指標語は通常名と
+# して通し、数量・比率の指標語は金額指標と同居すれば止める
+_METRIC_WORD_EN = set(
+    "sale sales revenue profit income earning earnings asset "
+    "assets liability liabilities equity dividend dividends "
+    "order orders booking bookings billing billings shipment "
+    "shipments production".split())
+_AMOUNT_WORD_EN = set(
+    "margin growth expense cost amount balance value turnover "
+    "receipt proceed inventory backlog capex depreciation "
+    "amortization goodwill reserve premium claim pension "
+    "borrowing receivable payable fund loss gain wage salary "
+    "research overhead impairment lease contribution "
+    "distribution repurchase allowance accrual prepayment "
+    "provision buyback royalty loan deposit debt capital tax "
+    "interest rent subscription payment cash ebitda ebit "
+    "business segment total other cashflow".split())
+_COUNT_WORD_EN = set(
+    "volume capacity headcount subscriber user worker staff "
+    "workforce yield stake stock share employee ratio rate "
+    "person people case square cubic unit quantity count "
+    "number area size weight length height width depth "
+    "distance speed temperature percent percentage point "
+    "index".split())
+_JP_AMOUNT = (r"(?:売上|収益|利益|資産|負債|資本|金額|残高|"
+              r"総額|純額|損益|合計|総計|小計|原価|費用|配当|"
+              r"受注|出荷|生産|販売|営業|経常|経費|管理費|"
+              r"人件費)")
+_JP_COUNT = (r"(?:従業員|店舗数|数量|件数|株数|人数|台数|"
+             r"世帯|戸数|面積|容量|比率|割合|構成比|利回り|"
+             r"稼働率|回転率|シェア|歩留)")
+_ALL_WORD_EN = _METRIC_WORD_EN | _AMOUNT_WORD_EN \
+    | _COUNT_WORD_EN
+_GLUE_PIECES_EN = _NORMAL_WORD_EN | _METRIC_WORD_EN \
+    | _AMOUNT_WORD_EN | _LOWER_EN | {"in", "of"}
+
+
+def _sing_en(low):
+    cands = {low, low.removesuffix("s"),
+             low.removesuffix("es")}
+    if low.endswith("ies"):
+        cands.add(low[:-3] + "y")
+    return cands
+
+
+def _glued_trigger(low, words):
+    return any(len(w) >= 4 and len(low) > len(w) + 2
+               and (low.startswith(w) or low.endswith(w))
+               for w in words)
+
+
+def _glued_ok(low):
+    # 接着形（Mancussales・Salesmancus等）は、許可語彙・
+    # 指標語・金額指標語の列に全体を分割できる場合だけ通す
+    pieces = _GLUE_PIECES_EN
+    reach = {0}
+    for i in range(len(low)):
+        if i not in reach:
+            continue
+        for j in range(i + 2, len(low) + 1):
+            if low[i:j] in pieces:
+                reach.add(j)
+    return len(low) in reach
+
+
 # SI単位記号の単一英字。事業Aのような区分名は通すが、指標
 # 名詞に付く形（売上A・A売上・sales-A等）は次元核として止める
 _SI_SINGLE = set("ABCFG HJKLM NSTVW".replace(" ", ""))
@@ -2899,6 +2976,29 @@ def _english_ok(s):
     if re.search(r"(?<![0-9])0{3,}(?![0-9])", s) and \
             re.search(r"[A-Za-z]", s):
         return False
+    _toks = [t.lower() for t in re.findall(r"[A-Za-z]+", s)]
+    _all_words = _ALL_WORD_EN
+    has_metric = bool(re.search(_JP_AMOUNT, s)) or any(
+        _sing_en(t) & _METRIC_WORD_EN
+        or _glued_trigger(t, _METRIC_WORD_EN) for t in _toks)
+    has_trigger = has_metric or bool(
+        re.search(_JP_COUNT, s)) or any(
+        _sing_en(t) & _all_words
+        or _glued_trigger(t, _all_words) for t in _toks)
+
+    def _allowed(tok, after):
+        low = tok.lower()
+        if _sing_en(low) & (_NORMAL_WORD_EN | _METRIC_WORD_EN
+                            | _AMOUNT_WORD_EN):
+            return True
+        if re.fullmatch(r"[a-z]alls?", low):
+            return True
+        if low == "real" and re.match(r"(?i)estate\b", after):
+            return True
+        # 数量・比率の指標語は、金額指標と同居しなければ通す
+        return bool(_sing_en(low) & _COUNT_WORD_EN) \
+            and not has_metric
+
     for m in re.finditer(r"[A-Za-z]+", s):
         tok = m.group(0)
         before = s[:m.start()].rstrip()
@@ -2954,24 +3054,29 @@ def _english_ok(s):
             continue
         if tok in _NORMAL_EN:
             continue
-        if re.fullmatch(r"[A-Z][a-z]", tok) and (jp_adj
-                                                  or metric_adj):
-            return False
+        if re.fullmatch(r"[A-Z][a-z]", tok):
+            if (jp_adj or metric_adj or has_trigger) \
+                    and not _allowed(tok, after):
+                return False
+            continue
         if re.fullmatch(r"[A-Z][a-z]+", tok):
             # 未知の英字語＋指標語（Bushel sales・sales in
             # Bushel・Optimism sales等）は、通常名許可語彙に
             # 無い限り fail-closed で止める一般形。地理名・
             # 事業名・通常固有名詞は許可語彙で通す
-            _sing = {tok.lower(), tok.lower().removesuffix("s"),
-                     tok.lower().removesuffix("es")}
-            if tok.lower().endswith("ies"):
-                _sing.add(tok.lower()[:-3] + "y")
-            if not _sing & _NORMAL_WORD_EN \
-                    and not (tok.lower() == "real" and re.match(
-                        r"(?i)estate\b", after)) \
-                    and not re.fullmatch(r"[a-z]all", tok.lower()) \
-                    and not re.fullmatch(
-                        r"(?i)" + _METRIC_EN, tok):
+            # 未知の英字語は位置によらず（Mancus total sales・
+            # Mancus Japan sales・Mancussales・売上高Mancus・
+            # 負債合計Mancus等）、通常名許可語彙・指標語・
+            # 金額指標語に無い限り fail-closed で止める一般形。
+            # 地理名・事業名・通常固有名詞は許可語彙で通す
+            # （Grant Japan sales・Accounting Japan sales・
+            # Japan total sales等）。接着形は許可語彙・指標語・
+            # 金額指標語の列に分割できる場合だけ通す
+            low = tok.lower()
+            if (has_trigger
+                    or _glued_trigger(low, _all_words)) \
+                    and not _allowed(tok, after) \
+                    and not _glued_ok(low):
                 return False
             # Sales・Automotive等。売上Salesのような指標名詞＋
             # 英字語と、Salesmwのような指標語＋小文字接尾は
@@ -3131,9 +3236,9 @@ def _normal_label(text):
                 (re.fullmatch(r"[A-Za-z]+", content.strip())
                  and (content.strip().lower()
                       in _NORMAL_WORD_EN
-                      or re.fullmatch(
-                          r"(?i)" + _METRIC_EN,
-                          content.strip()))):
+                      or _sing_en(content.strip().lower())
+                      & (_METRIC_WORD_EN
+                         | _AMOUNT_WORD_EN))):
             return False
     name = re.sub(r"\([^()]*\)", "", s)
     if name and not _normal_name(name.rstrip("：:")):
@@ -3179,7 +3284,8 @@ def _label_units_uncached(texts):
                         or t.lower().removesuffix("s")
                         in _NORMAL_WORD_EN
                         or t.lower() in ("in", "of", "and", "the")
-                        or re.fullmatch(r"(?i)" + _METRIC_EN, t)
+                        or _sing_en(t.lower())
+                        & (_METRIC_WORD_EN | _AMOUNT_WORD_EN)
                         or t in _NORMAL_EN for t in _toks):
             continue
         # 英字単位句は位置によらず切り出して単位として照合し、
