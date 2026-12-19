@@ -994,9 +994,10 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                               ["売上高", "100", "50", "150", "150"]]))
             result = _parse(body)
             self.assertEqual(result["segments"], [], label)
-            self.assertIn(
-                "SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch",
-                result["problems"], label)
+            self.assertTrue(
+                {"SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch",
+                 "SEGMENT_TEXTBLOCK_VERIFY_FAILED:strict_grammar"}
+                & set(result["problems"]), label)
 
     def test_label_unit_equivalent_suffix_controls(self):
         # 等価と厳密に確定できる接尾は素通しする
@@ -1066,9 +1067,10 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                               ["売上高", "100", "50", "150", "150"]]))
             result = _parse(body)
             self.assertEqual(result["segments"], [], label)
-            self.assertIn(
-                "SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch",
-                result["problems"], label)
+            self.assertTrue(
+                {"SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch",
+                 "SEGMENT_TEXTBLOCK_VERIFY_FAILED:strict_grammar"}
+                & set(result["problems"]), label)
         for label in ("事業A（M円）", "事業A（100万円）",
                       "事業A（1000千円）", "事業A（百万円・税込）",
                       "事業A（in millions of yen）",
@@ -1191,9 +1193,10 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                               ["売上高", "100", "50", "150", "150"]]))
             result = _parse(body)
             self.assertEqual(result["segments"], [], label)
-            self.assertIn(
-                "SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch",
-                result["problems"], label)
+            self.assertTrue(
+                {"SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch",
+                 "SEGMENT_TEXTBLOCK_VERIFY_FAILED:strict_grammar"}
+                & set(result["problems"]), label)
         for label in ("事業A（百万円）", "事業A（百万円相当）",
                       "事業A（百万円換算後）", "事業A（円安）",
                       "事業A（自己株式控除後）",
@@ -1238,7 +1241,10 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                        "控除後"):
             for unit in ("千円", "億円", "千円換算後", "千円相当",
                          "億円相当", "千円建て", "千円ベース",
-                         "千円額", "千円単位", "千円表示"):
+                         "千円額", "千円単位", "千円表示",
+                         # 等価接尾の文法外の後置修飾も止める
+                         "千円程度", "百万円程度", "千円換算済み",
+                         "千円に相当する額", "百万円弱"):
                 label = f"事業A（{prefix}{unit}）"
                 body = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
                         "<p>（単位：百万円）</p>"
@@ -1250,11 +1256,189 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                 self.assertIn(
                     "SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch",
                     result["problems"], label)
+        for label in ("事業A（連結個別千円相当）",
+                      "事業A（連結個別千円）",
+                      # 次元核・区切り・修飾挟み込みも止める
+                      "事業A（個別千株程度）", "事業A（個別千件程度）",
+                      "事業A（連結千件相当）", "事業A（個別%程度）",
+                      "事業A（個別・千円程度）",
+                      "事業A（連結・千円相当）",
+                      "事業A（連結、個別千円相当）",
+                      "事業A（個別-千円程度）",
+                      "事業A（連結概ね千円程度）",
+                      "事業A（個別概ね千円相当）",
+                      "事業A（概ね個別千円程度）",
+                      "事業A（約個別千円程度）",
+                      "事業A（概ね千円程度）",
+                      "事業A（概ね千円相当）",
+                      "事業A（個別；千円程度）",
+                      "事業A（個別=千円程度）",
+                      "事業A（個別〜千円程度）",
+                      "事業A（連結推定千円程度）",
+                      "事業A（連結実質千円相当）",
+                      "事業A個別千株程度",
+                      "事業A（連結大体千円程度）",
+                      "事業A（連結近く千円程度）",
+                      "事業A（連結おおむね百万円相当）",
+                      "事業A（ほぼ個別百万円相当）",
+                      "事業A（個別」千株程度）",
+                      "事業A（個別】千件相当）",
+                      "事業A（個別株程度）", "事業A（個別トン程度）",
+                      "事業A（個別〉千トン程度）",
+                      "事業A（個別」千株）",
+                      "事業A連結おおむね百万円相当",
+                      "事業A連結大体百万円相当",
+                      "事業A（個別株水準）", "事業A（個別km）",
+                      "事業A個別株程度",
+                      "事業A（個別」株程度）",
+                      "事業A（個別」千世帯）",
+                      "事業Aおおむね百万円相当",
+                      "事業Aおおむね連結百万円相当",
+                      "事業A個別株見込み", "事業A個別株",
+                      "事業A（個別」株）", "事業A（個別」km）",
+                      "事業A大体連結百万円相当",
+                      "事業A暫定百万円相当",
+                      "事業A（個別]株）", "事業A（個別）株）",
+                      "事業A水準連結百万円相当",
+                      "事業A暫定・百万円相当",
+                      "事業A見込百万円相当",
+                      "事業A目安百万円相当",
+                      "事業A目安連結百万円相当",
+                      "事業Aアバウト百万円相当",
+                      "売上高目安百万円相当",
+                      "国内事業目安百万円相当",
+                      "事業A切り上げ前百万円相当",
+                      "日本ラフ百万円相当",
+                      "日本（目安）百万円相当",
+                      "日本目安1百万円相当",
+                      "日目安百万円相当",
+                      "日本凡百万円相当",
+                      "目安百万円相当",
+                      "日本目安（百万円相当）",
+                      "売上高目安（百万円相当）",
+                      "日本米ドル相当",
+                      "売上高米ドル相当",
+                      "日目安百万円",
+                      "日本凡百万円",
+                      "日本目安（百万円）",
+                      "日目安（百万円相当）",
+                      "日本米ドル",
+                      "日本株表示",
+                      "日本円程度",
+                      "目安（百万円相当）",
+                      "日目安（百万円）",
+                      "日目安：百万円相当",
+                      "日目安株",
+                      "日本目安トン",
+                      "日凡（百万円）",
+                      "日約株",
+                      "目安株",
+                      "日（目安株表示）",
+                      "事業A（目安）百万円",
+                      "凡（百万円）",
+                      "ラフドル",
+                      "事業A（目安）連結百万円",
+                      "日ほぼ株弱",
+                      "事業A百万円目安",
+                      "株目安",
+                      "事業A（百万円）ほぼ",
+                      "事業A（仮）-百万円",
+                      "ほぼ割",
+                      "目安社",
+                      "個別百万円目安",
+                      "日本株目安",
+                      "円仮",
+                      "百分目安",
+                      "日目安",
+                      "百万円-目安",
+                      "百万円（目安）",
+                      "千円目安A",
+                      "千円数",
+                      "百万円[目安]",
+                      "百万円（目安）相当",
+                      "金額割およそ",
+                      "金額割仮",
+                      "ha仮",
+                      "トン-目安",
+                      "百万円【目安】",
+                      "(円仮)",
+                      "[百万円]目安",
+                      "ha(目安)表示",
+                      "日haおよそ",
+                      "ha【目安】",
+                      "事業A（百万円）-目安",
+                      "ほぼ［百万円］",
+                      "事業A［目安］連結百万円",
+                      "ha・【目安】",
+                      "“百万円”目安",
+                      "ha【目安】・相当",
+                      "ha【【目安】】",
+                      "ＨＡ【目安】",
+                      "ほぼ【百万円】",
+                      "%(アバウト)-相当",
+                      "“百万円目安”",
+                      "ha“目安”",
+                      "事業A（百万円）+目安",
+                      "ha【目安】+相当",
+                      "ha‚目安’",
+                      "ha“目安”・相当",
+                      "ＨＡ“目安”",
+                      "事業A（百万円）×目安",
+                      "｟百万円｠目安",
+                      "ha｟目安｠",
+                      "ha×相当",
+                      'ha"目安"',
+                      "ha❛目安❜",
+                      "„百万円“目安",
+                      "千円%目安相当",
+                      "ha＜目安",
+                      "百万円X目安",
+                      "千円X相当",
+                      "目安X百万円",
+                      "事業A（個別」千円）",
+                      "百万円【目安】",
+                      "ha¥相当",
+                      "事業A（連結百万円相当）X目安",
+                      "Ha✕目安",
+                      '"目安ha"',
+                      "金額：USD目安",
+                      "だいたいX百万円",
+                      "h\u200da目安",
+                      "事業A（百万円）（目安）",
+                      "ざっくりX百万円",
+                      "金額：USD目安損",
+                      "金額：Ha目安損",
+                      "程度Ha",
+                      "月額Ha",
+                      "「ざっくりHa」",
+                      "百万円APPROX",
+                      "売上額Ha", "売上Ha", "評価Ha", "時価Ha",
+                      "総額kG", "ざっくり感X（百万円）",
+                      "近似的X（百万円）", "丸い数字X百万円",
+                      "補間X百万円", "売上cM", "売上Kw", "売上（Ha）", "売上XHa"):
+            body = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
+                    "<p>（単位：百万円）</p>"
+                    + _table([["", label, "事業B", "計", "連結"],
+                              ["売上高", "100", "50", "150", "150"]]))
+            result = _parse(body)
+            self.assertEqual(result["segments"], [], label)
+            self.assertTrue(
+                {"SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch",
+                 "SEGMENT_TEXTBLOCK_VERIFY_FAILED:strict_grammar"}
+                & set(result["problems"]), label)
 
     def test_notes_dimension_noun_sa_and_yield(self):
         # 歩留まり（比率名詞）と「さ」語尾の物理量名詞（明るさ・
         # 重さ・速さ）は、単位記号が無くても金額列として読まない
-        for head in ("歩留まり", "歩留り", "シェア", "明るさ", "重さ", "速さ"):
+        for head in ("歩留まり", "歩留り", "シェア", "明るさ", "重さ", "速さ",
+                     'ha"目安"', "ha❛目安❜", "千円%目安相当",
+                     "事業A（個別」千円）", "百万円【目安】",
+                     "ha¥相当",
+                     "事業A（連結百万円相当）X目安",
+                     "Ha✕目安", "金額：USD目安",
+                     "だいたいX百万円", "金額：千円目安損",
+                     "金額：百万円目安損", "事業A（10百万円）",
+                     "事業A（K円）"):
             body = ("<p>1．注記</p><p>（単位：百万円）</p>"
                     + _table([["", head], ["現金", "100"],
                               ["合計", "100"]])
@@ -1671,6 +1855,206 @@ class NotesBlockRemainderTest(unittest.TestCase):
         tables = self._tables(result)
         self.assertEqual(len(tables), 1, result["problems"])
         self.assertEqual(tables[0]["rows"][1]["cells"][1], 10_000)
+
+    def test_whitelist_general_form_fault_cases(self):
+        # 許可形外は修飾の言い換え・区切り・括弧種・次元核・
+        # 通貨の種類によらず止める（語彙列挙で受けない）
+        seg_head = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
+                    "<p>（単位：百万円）</p>")
+        for label in ("ab10a百万円", "SALESVA", "abVA", "売上ABCD"):
+            for rows in (
+                    [["", label, "事業B", "計", "連結"],
+                     ["売上高", "100", "50", "150", "150"]],
+                    [["", "事業A", "事業B", "計", "連結"],
+                     [label, "100", "50", "150", "150"]]):
+                result = _parse(seg_head + _table(rows))
+                self.assertEqual(result["segments"], [], label)
+        for cell in ("百万円backxofxenvelope", "USD100", "EUR100",
+                     "100JPY", "^様子100百万円", "100&lt;&lt;估计&gt;&gt;",
+                     "100&lt;&lt;估测&gt;&gt;", "ざ）っくり100百万円",
+                     "100（ざ1っくり）", "100（估1量）",
+                     "から欄補い100百万円", "空欄つめ100百万円",
+                     "空欄詰め100百万円", "通算中位100百万円",
+                     "中位個数100百万円", "100（空1欄補い）",
+                     "100(空欄補い&gt;&gt;"):
+            rows = [["", "事業A", "事業B", "計", "連結"],
+                    ["売上高", cell, "50", "150", "150"]]
+            result = _parse(seg_head + _table(rows))
+            self.assertEqual(result["segments"], [], cell)
+            body = ("<p>1．注記</p><p>（単位：百万円）</p>"
+                    + _table([["", "金額（百万円）"], ["現金", cell],
+                              ["合計", "100"]])
+                    + "<p>2．セグメント情報</p>"
+                    "<p>当社は単一セグメントであります。</p>")
+            tables = self._tables(_parse(body))
+            self.assertTrue(
+                not tables
+                or tables[0]["columns"][1]["kind"] != "amount"
+                or tables[0]["rows"][0]["cells"][1] != 100_000_000,
+                cell)
+        # 英字の桁語・通貨語は完全な単位句でない限り位置・
+        # 大小文字によらず止める（列見出し・行ラベル・注記）
+        for label in ("sales in thousands", "sales in billions",
+                      "revenue in thousands", "事業A in thousands",
+                      "thousands sales", "sales thousands",
+                      "in thousands", "thousand yen sales",
+                      "USD sales", "EUR sales", "JPY sales",
+                      "dollar sales", "US dollar sales",
+                      "euro sales", "pound sales", "won sales",
+                      "yuan sales", "sales in pounds",
+                      "Sales in Thousands", "Dollar Sales",
+                      "Usd Sales", "Rupee Sales", "sales in millions",
+                      "sales in K", "sales in 000",
+                      "thousands of dollars sales",
+                      "Kip sales", "Bolivar sales", "Cop sales",
+                      "Zloty sales", "Yens sales", "Myriad sales",
+                      "Percent sales", "Shares sales", "gyen sales",
+                      "10 million yen sales", "Half million yen sales",
+                      "Double million yen sales",
+                      "million yen 10 sales",
+                      "sales in 10 millions of yen",
+                      "Gourde sales", "Sheqel sales", "Gold sales",
+                      "Xcg sales", "Sle sales", "Zwg sales",
+                      "Xau sales", "Xdr sales", "Zloties sales",
+                      "Koruny sales", "Mcop sales",
+                      "Byens sales", "Busds sales", "Cops sales",
+                      "Inches sales", "Gourde sales", "Toea sales",
+                      "Percentage sales", "Kilowatts sales",
+                      "Megabytes sales", "Zetta sales",
+                      "Undecillion sales",
+                      "Tenfold million yen sales",
+                      "Third million yen sales",
+                      "10 (million yen) sales",
+                      "Laari sales", "Chetrum sales",
+                      "Centesimo sales", "Copsales",
+                      "Milliondollarsales", "Dollarassets",
+                      "Horsepower sales", "Squaremeters sales",
+                      "Megapixels sales",
+                      "Quattuordecillion sales",
+                      "Centillion sales", "Santeem sales",
+                      "Denarius sales", "Dollarebitda",
+                      "Exbibytes sales",
+                      "Unvigintillion sales",
+                      "Quadruple million yen sales",
+                      "Btc sales", "Bitcoin sales",
+                      "Soldo sales", "Litecoin sales",
+                      "Dollarreceivables",
+                      "Kilopascal sales",
+                      "Tresvigintillion sales",
+                      "Billionth million yen sales",
+                      "Lire sales", "Binancecoin sales",
+                      "Dollarreceivable",
+                      "Decipascal sales",
+                      "Tresquadragintillion sales",
+                      "Quintillionth million yen sales",
+                      "Toncoin sales", "Dollarfairvalue",
+                      "Poundforce sales",
+                      "Unquadragintilliard sales",
+                      "Twentyfirst million yen sales",
+                      "Livre sales", "Hyperliquid sales",
+                      "Dollaroperatingexpenses",
+                      "Poundal sales",
+                      "Quadringentilliard sales",
+                      "Twentyfirsts million yen sales",
+                      "Mkmkmillion sales",
+                      "Googolundecuplex sales",
+                      "Render sales", "Dollarcostofsales",
+                      "Britishthermalunit sales",
+                      "Quadringentimillinillion sales",
+                      "Halves million yen sales",
+                      "Dodrans Turnover",
+                      "Turnover in Dodrans",
+                      "Dodrans Japan sales", "Dodranssales",
+                      "Dollarcostofgoods",
+                      "Dollarcontractassets",
+                      "Mcops sales",
+                      "Kcops sales", "Gcops sales",
+                      "sales in Mcops", "Dayen sales",
+                      "Dajpy sales", "Ducat sales",
+                      "Dem sales", "Buck sales",
+                      "Tiin sales", "Lwei sales",
+                      "Fening sales", "Millime sales",
+                      "Schilling sales", "Markka sales",
+                      "Penni sales", "Lepton sales",
+                      "Guinea sales", "Groat sales",
+                      "Centas sales", "Sent sales",
+                      "Greenback sales", "Quid sales",
+                      "Loonie sales", "Toonie sales",
+                      "Aussie sales", "Kiwi sales",
+                      "Randjie sales", "Arab sales",
+                      "sales in Arab", "Frf sales",
+                      "Itl sales", "Esp sales",
+                      "Mmillion sales", "Marab sales",
+                      "Mpercent sales", "Mdouble sales",
+                      "Halier sales", "Oyra sales",
+                      "Fiver sales", "Solana sales",
+                      "Nil sales", "Pip sales",
+                      "Chalkos sales", "Ether sales",
+                      "Babbage sales", "Mkmillion sales",
+                      "Bushel sales", "Hyperpyron sales",
+                      "Optimism sales",
+                      "Mkkmillion sales"):
+            for rows in (
+                    [["", label, "事業B", "計", "連結"],
+                     ["売上高", "100", "50", "150", "150"]],
+                    [["", "事業A", "事業B", "計", "連結"],
+                     [label, "100", "50", "150", "150"]]):
+                result = _parse(seg_head + _table(rows))
+                self.assertEqual(result["segments"], [], label)
+            body = ("<p>1．注記</p><p>（単位：百万円）</p>"
+                    + _table([["", label], ["現金", "100"],
+                              ["合計", "100"]])
+                    + "<p>2．セグメント情報</p>"
+                    "<p>当社は単一セグメントであります。</p>")
+            tables = self._tables(_parse(body))
+            self.assertTrue(
+                not tables
+                or tables[0]["columns"][1]["kind"] != "amount"
+                or tables[0]["rows"][0]["cells"][1] != 100_000_000,
+                label)
+        # 桁が重なる複合は等価と確定せず止める
+        for label in ("百万Myen sales", "M million yen sales"):
+            rows = [["", label, "事業B", "計", "連結"],
+                    ["売上高", "100", "50", "150", "150"]]
+            result = _parse(seg_head + _table(rows))
+            self.assertEqual(result["segments"], [], label)
+        # 完全な単位句は表単位と照合して通し、食い違えば止める
+        for label in ("sales in millions of yen", "millions of yen",
+                      "million yen sales", "North America",
+                      "United States", "sales", "revenue", "Sales",
+                      "Real Estate", "million-yen sales",
+                      "¥ million sales", "M yen sales",
+                      "sales in Myen", "myen sales", "mJPY sales",
+                      "Myens sales", "EBITDA sales", "Brazil", "Egypt",
+                      "Denmark", "Canada", "Brazil sales",
+                      "Accounting sales", "Caribbean sales",
+                      "Bond sales", "Grant sales"):
+            rows = [["", label, "事業B", "計", "連結"],
+                    ["売上高", "100", "50", "150", "150"]]
+            result = _parse(seg_head + _table(rows))
+            self.assertEqual(len(result["segments"]), 1,
+                             (label, result["problems"]))
+        rows = [["", "million yen sales", "事業B", "計", "連結"],
+                ["売上高", "100", "50", "150", "150"]]
+        result = _parse(
+            "<p>1．セグメント情報</p><p>当連結会計年度</p>"
+            "<p>（単位：千円）</p>" + _table(rows))
+        self.assertEqual(result["segments"], [])
+        # 通常形は通す（列見出し単位後置形を含む）
+        for label in ("事業A（百万円）", "営業利益（百万円）",
+                      "その他及び修正消去（百万円）",
+                      "前連結会計年度（百万円）", "EBITDA", "SALES",
+                      "事業A（連結・百万円相当）"):
+            rows = [["", label, "事業B", "計", "連結"],
+                    ["売上高", "100", "50", "150", "150"]]
+            result = _parse(seg_head + _table(rows))
+            self.assertEqual(len(result["segments"]), 1,
+                             (label, result["problems"]))
+        rows = [["", "事業A", "事業B", "計", "連結"],
+                ["売上高", "100百万円（注）", "50", "150", "150"]]
+        result = _parse(seg_head + _table(rows))
+        self.assertEqual(len(result["segments"]), 1,
+                         result["problems"])
 
 
 if __name__ == "__main__":

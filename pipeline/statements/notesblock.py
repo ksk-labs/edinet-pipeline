@@ -690,44 +690,57 @@ def _cell_value(raw):
     """セル文字列を型付き値にする。
 
     戻り値: (kind, value)。kind は amount（表示単位の整数）/ percent /
-    decimal / count / text / empty。金額として読めない数値らしい
-    セルは ("bad", raw) を返し、呼び出し側で表を不合格にする。
-    範囲・括弧付き割合・注記参照・日付は単一数値ではないため
-    文字列として保持する（符号を推測しない）。
+    decimal / count / text / empty。金額として読めるのは通常の
+    金額セル形（素の数値・単位つき数値・注記参照つき等）の
+    許可形だけとし、数字や単位核を含む許可形外のセルは
+    修飾の言い換え・区切り・括弧種・通貨の種類によらず
+    ("bad", raw) で止める（fail-closed）。日付・期間・範囲・
+    見出し形は単一数値ではないため文字列として保持する。
     """
-    t = tb.norm(raw or "")
-    if t in ("", "―", "—", "-", "–", "‐", "－", "−", "ー"):
+    t = unicodedata.normalize("NFKC", tb.norm(raw or ""))
+    t = re.sub(r"[\u200b-\u200d\ufeff\u2060\u00ad\ufe00-\ufe0f]",
+               "", t)
+    if t in ("", "―", "—", "-", "–", "‐", "−", "ー"):
         return ("empty", None)
-    # 注記参照が金額の前に置かれる形（（注3）229,941等）
-    t = re.sub(r"^[（(](?:注|※)[^）)]*[）)]\s*"
-               r"(?=[△▲-]?[\d,]{4,}|[△▲-]?[\d,]+\.\d)", "", t)
-    # 注記参照列の値（(1）・10）・(6),(9) 等、2桁まで）は金額では
-    # ない。3桁以上の括弧数値は括弧負数として下で読む
-    if re.fullmatch(r"[（(]\d{1,2}[）)](?:[,、][（(]\d{1,2}[）)])*",
-                    t) or \
-            re.fullmatch(r"\d+[）)]", t) or \
-            re.fullmatch(r"[（(]\d{1,2}(?:[,、]\d{1,2})+[）)]", t):
+    # 金額の前の注記参照（(注3)229,941・※3 1,234等）は落とす
+    t = re.sub(r"^(?:\(注\d*\)|※\d*)\s*(?=[△▲-]?\d)", "", t)
+    # 単一数値でない通常形（注記参照・範囲・括弧付き割合・
+    # 日付・期間・見出し）は文字列として保持する
+    if re.fullmatch(r"\(\d{1,2}\)(?:[,、]\(\d{1,2}\))?|\d+\)|"
+                    r"\(\d{1,2}(?:,\d{1,2})+\)", t) or \
+            re.fullmatch(r"[△▲-]?\s*[\d,]+(?:\.\d+)?\s*[%円倍]?\s*"
+                         r"[-~]\s*[\d,]+(?:\.\d+)?\s*[%円倍]?|"
+                         r"[~]\s*[\d,]+(?:\.\d+)?\s*[%円]?|"
+                         r"[\d,]+(?:\.\d+)?\s*[%円]?\s*[~]", t) or \
+            re.fullmatch(r"\(\s*[\d,]+(?:\.\d+)?\s*[%倍]\s*\)|"
+                         r"\([\d,]+\.\d+\)", t) or \
+            re.fullmatch(r"(?:平成|令和|昭和)?\d+年(?:\d+月"
+                         r"(?:\d+日)?)?(?:期|度|末|現在)?|"
+                         r"\d{4}/\d{1,2}/\d{1,2}|第\d+(?:期|四半期)|"
+                         r"\d+(?:ヶ月|ヵ月|カ月|週間|四半期)(?:間)?|"
+                         r"(?:IFRS|IAS|IFRIC)第\d+号|第\d+号", t) or \
+            re.fullmatch(r"\d+株当たり[一-龥ぁ-んァ-ヶー]*"
+                         r"(?:\([^()]*\))?", t) or \
+            re.fullmatch(r"[^\d()]+(?:\([^()]*\))?", t) and \
+            not re.search(r"百万円|千円|億円|十億円", t):
         return ("text", t)
-    # 範囲表記（20％-50％・2.0～2.6・100.54円－120.75円）は
-    # 単一数値として読まず文字列で保持する
-    if re.fullmatch(r"[△▲-]?\s*[\d,]+(?:\.\d+)?\s*[%％円倍]?\s*"
-                    r"[-－−～〜]\s*[\d,]+(?:\.\d+)?\s*[%％円倍]?", t) or \
-            re.fullmatch(r"[～〜]\s*[\d,]+(?:\.\d+)?\s*[%％円]?", t) or \
-            re.fullmatch(r"[\d,]+(?:\.\d+)?\s*[%％円]?\s*[～〜]", t):
+    if re.fullmatch(r"[^\d()]+\([^()]*\)|\([^()]*\)", t) or \
+            re.fullmatch(r"(?:単位|金額単位|表示単位|金額)[:：].+|"
+                         r".*\(自.*至.*\)", t):
+        # 見出し形（金額（百万円）・面積（㎡）・期間括弧等）
         return ("text", t)
-    # 括弧付き割合・倍率（加重平均の表示等）は負号と断定できない
-    if re.fullmatch(r"[（(]\s*[\d,]+(?:\.\d+)?\s*[%％倍]\s*[）)]", t):
-        return ("text", t)
-    # 括弧付き小数は負数か内数表示か列の性質で決める
-    if re.fullmatch(r"[（(][\d,]+\.\d+[）)]", t):
-        return ("text", t)
-    # 外貨表示は円換算を推測せず文字列で保持する
-    if re.search(r"\d", t) and re.search(
-            r"米ドル|加ドル|豪ドル|ドル|ユーロ|ポンド|人民元|"
-            r"タイバーツ|バーツ|ウォン|ルピー|フラン|USD|EUR", t):
-        return ("text", t)
+    # 主値＋括弧注記（100(注)・100(間接所有)・40,000 (40,000)等）。
+    # 括弧内は注記参照・内数・単一かなの許可形だけを通す
+    m = re.fullmatch(r"(.+?)\s*\((注\d*|※\d*|間接所有|"
+                     r"[\d,]+(?:\.\d+)?%?|[ぁ-んァ-ヶ])\)", t)
+    if m and not t.startswith("("):
+        inner = _cell_value(m.group(1))
+        if inner[0] in ("amount", "amount_unit", "percent",
+                        "decimal", "count"):
+            return inner
+        return ("bad", raw)
     # 1株当たり金額・円銭表記
-    m = re.fullmatch(r"([△▲-]?[\d,]+(?:\.\d+)?)\s*円\s*[/／]\s*株", t)
+    m = re.fullmatch(r"([△▲-]?[\d,]+(?:\.\d+)?)\s*円\s*/\s*株", t)
     if m:
         neg = m.group(1)[0] in "△▲-"
         num = float(re.sub(r"[^\d.]", "", m.group(1)))
@@ -738,62 +751,28 @@ def _cell_value(raw):
         num = int(m.group(1).lstrip("△▲-").replace(",", "")) \
             + int(m.group(2)) / 100
         return ("decimal", -num if neg else num)
-    # 主値＋括弧注記（40,000 (40,000)・100.00 (100.00)・
-    # 40.20％ (間接所有)）は主値だけを数値として読む
-    m = re.fullmatch(r"(.+?)\s*[（(\[][^）)\]]*[）)\]]", t)
-    if m and not t.startswith(("（", "(")):
-        inner = _cell_value(m.group(1))
-        if inner[0] in ("amount", "amount_unit", "percent",
-                        "decimal", "count"):
-            return inner
     # 単位が前に置かれる形（百万円 460）
-    m = re.fullmatch(r"(百万円|千円|億円|十億円|円)\s+(.+)", t)
+    m = re.fullmatch(r"(百万円|千円|億円|十億円|円)\s+"
+                     r"([△▲-]?[\d,]+)", t)
     if m:
-        try:
-            return ("amount_unit",
-                    (tb.parse_amount(m.group(2)), tb.UNITS[m.group(1)]))
-        except ValueError:
-            return ("bad", raw)
-    m = _UNIT_SUFFIX_RE.match(t)
-    if m and re.search(r"\d", m.group(1)):
-        # ラベル＋金額単位（資本金 70百万円・普通配当 6円）。
-        # 約・およそ等の概数表示は正確な数値として読まない
-        prefix = re.match(r"^([^\d△▲(（-]*?)\s*"
-                          r"([△▲(（-]?[\d,]+(?:\.\d+)?)$",
-                          m.group(1))
-        body = m.group(1)
-        if prefix and prefix.group(1) and \
-                not re.search(r"約|およそ|概ね", prefix.group(1)):
-            body = prefix.group(2)
-        try:
-            return ("amount_unit", (tb.parse_amount(body),
-                                    tb.UNITS[m.group(2)]))
-        except ValueError:
-            pass
-        # 小数＋単位（「165.53円」「1.5百万円」）は小数として読む
-        dm = re.fullmatch(r"([△▲(（-]?[\d,]+\.\d+)\s*[)）]?", body)
-        if dm:
-            neg = dm.group(1)[0] in "△▲(（-"
-            num = float(re.sub(r"[^\d.]", "", dm.group(1)))
+        return ("amount_unit",
+                (tb.parse_amount(m.group(2)), tb.UNITS[m.group(1)]))
+    # 単位つき金額。ラベル前置は通常の金額名詞だけを通す
+    m = re.fullmatch(r"(?:資本金|売上高|現金|普通配当)?\s*"
+                     r"([△▲]?[\d,]+(?:\.\d+)?)"
+                     r"(百万円|千円|億円|十億円|円)", t)
+    if m:
+        body, unit = m.group(1), tb.UNITS[m.group(2)]
+        if "." in body:
+            neg = body[0] in "△▲"
+            num = float(re.sub(r"[^\d.]", "", body))
             num = -num if neg else num
-            if tb.UNITS[m.group(2)] == 1:
-                return ("decimal", num)
-            return ("amount_unit", (num, tb.UNITS[m.group(2)]))
-        return ("bad", raw)
-    # 括弧の左右が混ざる負数（（2,140) 等）
-    if len(t) >= 2 and t[0] in "(（" and t[-1] in ")）":
-        try:
-            return ("amount", -abs(tb.parse_amount(t[1:-1])))
-        except (ValueError, TypeError):
-            pass
-    try:
+            return ("decimal", num) if unit == 1 else \
+                ("amount_unit", (num, unit))
+        return ("amount_unit", (tb.parse_amount(body), unit))
+    # 素の数値・割合・小数・件数
+    if re.fullmatch(r"[△▲-]?[\d,]+|\([\d,]+\)", t):
         v = tb.parse_amount(t)
-    except ValueError:
-        v = None
-        bad = True
-    else:
-        bad = False
-    if not bad:
         return ("amount", v) if v is not None else ("empty", None)
     if _PERCENT_RE.match(t):
         neg = t[0] in "△▲-"
@@ -806,32 +785,18 @@ def _cell_value(raw):
     m = re.fullmatch(r"([△▲-]?[\d,]+(?:\.\d+)?)\s*"
                      r"(千株|株|名|件|人|社|個|倍|年)", t)
     if m:
-        try:
+        if "." not in m.group(1):
             v = tb.parse_amount(m.group(1))
-        except ValueError:
-            v = None
-        if v is not None:
-            if m.group(2) == "千株":
-                v *= 1000
-            return ("count", v)
+            return ("count", v * 1000 if m.group(2) == "千株" else v)
         neg = t[0] in "△▲-"
         num = float(re.sub(r"[^\d.]", "", m.group(1)))
         return ("decimal", -num if neg else num)
-    # 数値らしいのに厳格文法を通らないセル（連結した金額等）は
-    # 推測で読まず不合格の根拠にする。日付・期間区分・名称は文字列。
-    if "," in t or "，" in t:
-        if re.fullmatch(r"[△▲(（+\-－−]?\s*[\d,，]+\s*[)）]?", t):
-            return ("bad", raw)
-    if re.search(r"\d", t) and re.fullmatch(
-            r"[△▲(（+\-－−]?\s*[\d,，.．]+\s*[%％円株名件倍]?\s*[)）]?", t):
-        return ("bad", raw)
-    # 連結・破損した数値らしいセル（「23,099-」「100 50」等）は
-    # 文字列として素通しせず不合格の根拠にする
-    if re.search(r"\d", t) and re.fullmatch(
-            r"[△▲(（+\-－−]?\s*[\d,，.．\s]+[%％円株名件倍]?"
-            r"\s*[)）\-－−]?", t):
+    # 許可形外で数字・単位核を含むセルは推測で読まず止める。
+    # 通貨セル・修飾セル・区切りや括弧を挟んだ形もここで止まる
+    if re.search(r"\d|百万円|千円|億円|十億円", t):
         return ("bad", raw)
     return ("text", t)
+
 
 
 def _cell_lines(cell):
@@ -968,11 +933,15 @@ def _is_data_row(row):
         if vals and all(k == "amount" and 1900 <= v <= 2099
                         for k, v in vals):
             return False
-    if any(_cell_value(c)[0] in ("amount", "amount_unit", "percent",
-                                  "decimal", "bad")
-           or (_cell_value(c)[0] == "count" and not re.fullmatch(
+    kinds = [_cell_value(c)[0] for c in row[1:]]
+    # ラベルなし行の bad セルだけではデータ行にしない（単位修飾
+    # 見出し行を見出しとして扱い、列側の判定で止めるため）。
+    # ラベルつき行の bad セルは金額行の厳格文法で止める
+    if any(k in ("amount", "amount_unit", "percent", "decimal")
+           or (k == "bad" and row[0])
+           or (k == "count" and not re.fullmatch(
                r"(?:19|20)\d{2}年", c or ""))
-           for c in row[1:]):
+           for k, c in zip(kinds, row[1:])):
         # 件数セル（5件等）の行はデータ行。ただし「2015年」の
         # ような4桁年の見出しセルは件数ではない
         return True
@@ -1162,6 +1131,19 @@ _UNIT_SUFFIX = (
     r"で(?:表示|表記)|単位|通貨|表示|表記|額|金額|"
     r"[・、,，;；]?(?:税込|税別|税抜)|"
     r"・スターリング|圏通貨)*")
+# 英語の桁語と通貨語（名詞・コード）。桁語だけ・通貨語だけの
+# 句は単位宣言として確定できないため、完全な単位句（桁＋通貨、
+# 通貨＋桁、in＋通貨）でない限り通常ラベルとして通さない
+_SCALE_EN = (r"(?:hundreds?|thousands?|millions?|billions?|"
+             r"trillions?|quadrillions?|lakhs?|crores?)")
+_CURR_EN = (r"(?:yen|jpy|dollars?|usd|euros?|eur|pounds?|gbp|"
+            r"yuan|cny|rmb|won|krw|rupees?|inr|francs?|chf|"
+            r"pesos?|mxn|reals?|reais|brl|rubles?|roubles?|rub|"
+            r"krona|kronor|krone|kroner|sek|nok|dkk|ringgit|myr|"
+            r"baht|thb|rupiah|idr|dong|vnd|lira|try|rand|zar|"
+            r"shekels?|ils|dinars?|dirhams?|aed|riyals?|sar|"
+            r"hkd|twd|sgd|aud|cad|nzd|pln|huf|czk|php|sterling|"
+            r"renminbi)")
 _UNIT_MARKER_RE = re.compile(
     r"円|jpy|¥|%|件|株|名|人|社|個|口|倍|トン|ドル|ユーロ|"
     r"ポンド|ウォン|バーツ|ルピー|フラン|ペソ|レアル|ルーブル|"
@@ -1174,9 +1156,10 @@ _UNIT_MARKER_RE = re.compile(
     r"[Uu][Ss][Dd]|[Ee][Uu][Rr]|[Gg][Bb][Pp]|[Cc][Hh][Ff]|"
     r"[Cc][Nn][Yy]|[Kk][Rr][Ww]|[Aa][Uu][Dd]|[Cc][Aa][Dd]|"
     r"[Hh][Kk][Dd]|[Tt][Ww][Dd]|[Ss][Gg][Dd]|"
-    r"yen|Yen|YEN|dollars?|Dollars?|euros?|Euros?|"
-    r"thousands?|millions?|billions?|trillions?|"
-    r"Thousands?|Millions?|Billions?|Trillions?|\$|€|£")
+    r"(?i:yen|dollars?|euros?|pounds?|yuan|won|rupees?|"
+    r"francs?|pesos?|reals?|rubles?|hundreds?|thousands?|"
+    r"millions?|billions?|trillions?|quadrillions?|lakhs?|"
+    r"crores?)|\$|€|£")
 _KANJI_DIGIT = {"一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
                 "六": 6, "七": 7, "八": 8, "九": 9}
 _KANJI_PLACE = {"十": 10, "百": 100, "千": 1000}
@@ -1186,7 +1169,34 @@ _KANJI_SECTION = {"万": 10000, "億": 100000000,
 
 def _norm_unit_text(text):
     t = unicodedata.normalize("NFKC", text or "")
-    return t.replace("￥", "¥").replace(" ", "")
+    # 英字への結合記号（ha+結合アクセント等）は核の判定を
+    # すり抜けるため落とす。和語の濁点等は保持する
+    decomposed = unicodedata.normalize("NFD", t)
+    t = unicodedata.normalize("NFC", "".join(
+        ch for i, ch in enumerate(decomposed)
+        if not (unicodedata.category(ch) == "Mn" and i
+                and decomposed[i - 1].isascii()
+                and decomposed[i - 1].isalnum())))
+    t = t.replace("￥", "¥").replace(" ", "")
+    # 括弧・引用符・区切り記号の変形を一般形へ寄せる。
+    # 開き括弧類は（、閉じ括弧類は）、その他の記号は・とし、
+    # 単位判定が文字の列挙に依存しないようにする
+    keep = set("%¥$€£：:=（）［］｛｝【】〔〕〈〉《》「」『』<>＜＞"
+               "・、,，;；〜~—-－/／|｜_→+＋*＊×&＃#@＠。"
+               "㎡㎥℃℉°Ωµ²³")
+    out = []
+    for ch in t:
+        if ch.isalnum() or ch in keep or \
+                "一" <= ch <= "龥" or "ァ" <= ch <= "ヶ" or \
+                ch == "ー" or "ぁ" <= ch <= "ん":
+            out.append(ch)
+        elif unicodedata.category(ch) in ("Ps", "Pi"):
+            out.append("（")
+        elif unicodedata.category(ch) in ("Pe", "Pf"):
+            out.append("）")
+        else:
+            out.append("・")
+    return "".join(out)
 
 
 def _multiplier_value(token):
@@ -1262,17 +1272,16 @@ def _parse_unit_expr(expr):
     # JPY million等。倍率と通貨の順序によらず、円だけ係数を返す。
     # 外貨は unknown 側に倒す）
     m = re.fullmatch(
-        r"(?:in)?(thousands?|millions?|billions?|trillions?)?"
-        r"(?:of)?(yen|jpy|dollars?|usd|euros?|eur|pounds?|gbp|"
-        r"yuan|cny|won|krw)"
-        r"|(yen|jpy|dollars?|usd|euros?|eur|pounds?|gbp|yuan|cny|"
-        r"won|krw)(thousands?|millions?|billions?|trillions?)",
+        r"(?:in)?(" + _SCALE_EN + r")?(?:of)?(" + _CURR_EN + r")"
+        r"|(" + _CURR_EN + r")(" + _SCALE_EN + r")",
         t, re.IGNORECASE)
     if m:
         scale = (m.group(1) or m.group(4) or "").lower().rstrip("s")
-        factor = {"thousand": 1000, "million": 1000000,
-                  "billion": 1000000000,
-                  "trillion": 1000000000000}.get(scale, 1)
+        factor = {"hundred": 100, "thousand": 1000,
+                  "million": 1000000, "billion": 1000000000,
+                  "trillion": 1000000000000,
+                  "quadrillion": 1000000000000000,
+                  "lakh": 100000, "crore": 10000000}.get(scale, 1)
         currency = (m.group(2) or m.group(3)).lower()
         if currency in ("yen", "jpy"):
             return factor
@@ -1346,13 +1355,8 @@ _UNIT_CORE_RE = (
     + _UNIT_FOREIGN + r"|"
     + _UNIT_DIMENSION + r")"
     r"|[kKmMGT](?:円|[Jj][Pp][Yy]|[Yy][Ee][Nn])"
-    r"|(?:in)?(?:thousands?|millions?|billions?|trillions?)?"
-    r"(?:of)?(?:yen|jpy|dollars?|usd|euros?|eur|pounds?|gbp|"
-    r"yuan|cny|won|krw)"
-    r"|(?:yen|jpy|dollars?|usd|euros?|eur|pounds?|gbp|yuan|cny|"
-    r"won|krw)(?:thousands?|millions?|billions?|trillions?)"
-    r"|(?:Thousands?|Millions?|Billions?|Trillions?)?"
-    r"(?:Yen|JPY|Dollars?|USD|Euros?|EUR|Pounds?|GBP))"
+    r"|(?i:(?:in)?" + _SCALE_EN + r"?(?:of)?" + _CURR_EN
+    + r"|" + _CURR_EN + _SCALE_EN + r"))"
     + _UNIT_SUFFIX)
 _UNIT_CORE_FULL_RE = re.compile(r"^" + _UNIT_CORE_RE + r"$",
                                 re.IGNORECASE)
@@ -1367,10 +1371,8 @@ _UNIT_TAIL_RE = re.compile(
     # 入れない（括弧書きの次元判定では単位文法で見る）
     r"リットル|kWh|lx|dB|lm|cd|Pa|Hz|mol|坪|畳)"
     r"|[kKMGT](?:円|[Jj][Pp][Yy])"
-    r"|(?:in)?(?:thousands?|millions?|billions?|trillions?)?"
-    r"(?:of)?(?:yen|jpy|dollars?|usd|euros?|eur)"
-    r"|(?:yen|jpy|dollars?|usd|euros?|eur)"
-    r"(?:thousands?|millions?|billions?|trillions?))"
+    r"|(?i:(?:in)?" + _SCALE_EN + r"?(?:of)?" + _CURR_EN
+    + r"|" + _CURR_EN + _SCALE_EN + r"))"
     + _UNIT_SUFFIX
     + r"(?:で(?:表示|表記))?"
     r"(?:しております|しています|いたしております|"
@@ -1466,6 +1468,89 @@ def _modified_unit_value(core):
     return None
 
 
+_UNIT_PREFIX = (r"(?:連結|個別|合計|当期|前期|円換算後|換算後|"
+                r"調整後|消去後|控除後)")
+# 倍率つき単位核（千円・百万円・千株等。倍率は千・万等の
+# 位取りを含む形だけとし、日付の年月日は単位核にしない）と
+# 倍率なしの通貨・外貨核、%核
+_UNIT_CORE2 = (
+    r"(?:(?:\d+(?:\.\d+)?(?:千|百|十)(?:兆|億|万)?|"
+    r"(?:\d+(?:\.\d+)?)?(?:兆|億|万)|"
+    r"[一二三四五六七八九十百千]+(?:兆|億|万)?)(?:"
+    + _UNIT_CURRENCY + r"|" + _UNIT_FOREIGN + r"|"
+    + _UNIT_DIMENSION + r")|"
+    + _UNIT_CURRENCY + r"|" + _UNIT_FOREIGN + r"|%|ポイント)")
+_UNIT_FRONT_MODIFIER = (
+    r"(?:推定|実質|名目|年換算|月換算|日換算|税引後|税引前|"
+    r"外貨換算|円換算|換算|調整前|消去前|控除前|未換算|"
+    r"大体|近く|大凡|大方|略|想定|暫定|概算|見込|月額|"
+    r"年額|日額|週額|仮|任意|"
+    + _UNIT_MODIFIER[3:-1] + r")")
+_UNIT_FRONT_RE = re.compile(
+    r"^(.*?)(" + _UNIT_CORE2 + r")(.*)$")
+_UNIT_FRONT_EQ_RE = re.compile(
+    r"^((?:" + _UNIT_PREFIX
+    + r"|[^0-9A-Za-z一-龥ァ-ヶーぁ-ん%¥$€£]+)+)("
+    + _UNIT_CORE2 + r")(.*)$")
+
+
+def _prefixed_unit_value(core):
+    """前置要素＋単位核＋後続の形なら単位の値を返す。
+
+    前置要素は種類を列挙せず、単位核の前に付く任意の文字列
+    として受ける。等価接頭と区切りだけが前置し、後続が等価
+    接尾の文法に一致する場合だけ単位核（倍率・通貨・次元）
+    を表単位との照合へ渡し、それ以外（漢字・ひらがなの修飾
+    を含む前置、等価接尾文法外の後続）は unknown で止める。
+    倍率なしの通貨・外貨核に前置が無く後続が等価接尾でない
+    形（円安・元本等）は単位宣言としない。
+    """
+    m = _UNIT_FRONT_EQ_RE.match(core) or \
+        _UNIT_FRONT_RE.match(core)
+    if m:
+        front, unit, trailing = m.groups()
+        residue = re.sub(_UNIT_PREFIX, "", front)
+        residue = re.sub(r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "",
+                         residue)
+        if front or re.fullmatch(_UNIT_SUFFIX, trailing) \
+                or re.search(r"(?:千|百|十|兆|億|万)", unit) \
+                or re.search(_UNIT_CORE2 + r"|程度|相当|換算",
+                             trailing):
+            if not residue and re.fullmatch(_UNIT_SUFFIX,
+                                           trailing):
+                return _parse_unit_expr(unit)
+            return f"unknown:{core}"
+    # 倍率なしの次元核（個別株程度・個別km等）。子会社数・
+    # 店舗数のような件数名詞（次元＋数）は対象にしない
+    for dm in re.finditer(_UNIT_DIMENSION, core):
+        front, unit = core[:dm.start()], dm.group(0)
+        trailing = core[dm.end():]
+        if trailing.startswith("数") and not re.search(
+                r"程度|相当|換算|建て|ベース|弱|ほど|くらい|"
+                r"ぐらい|前後|概ね|おおむね|ほぼ|約",
+                trailing[1:]):
+            continue
+        if not front and trailing and not re.match(
+                r"(?:程度|相当|換算|建て|ベース|水準|推定|弱|"
+                r"ほど|くらい|ぐらい|前後|概ね|おおむね|ほぼ|約)",
+                trailing):
+            continue
+        residue = re.sub(_UNIT_PREFIX, "", front)
+        residue = re.sub(r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "",
+                         residue)
+        if residue and trailing and not re.match(
+                r"(?:程度|相当|換算|建て|ベース|水準|推定|弱|"
+                r"ほど|くらい|ぐらい|前後|概ね|おおむね|ほぼ|約|"
+                r"数(?:程度|相当|換算|弱|ほど|くらい|前後))",
+                trailing):
+            # 自己株式控除後のような通常語は対象にしない
+            continue
+        if not residue and re.fullmatch(_UNIT_SUFFIX, trailing):
+            return _parse_unit_expr(unit)
+        return f"unknown:{core}"
+    return None
+
+
 def _unit_declaration_value(expr):
     """宣言位置の表現が単位宣言ならその値を、でなければ None。
 
@@ -1494,15 +1579,9 @@ def _unit_declaration_value(expr):
     v = _modified_unit_value(core)
     if v is not None:
         return v
-    m = re.fullmatch(
-        r"(?:連結|個別|合計|当期|前期|換算後|円換算後|調整後|"
-        r"消去後|控除後)((?:" + _UNIT_MULTIPLIER + r")?(?:"
-        + _UNIT_CURRENCY + r"|" + _UNIT_FOREIGN + r"))"
-        + _UNIT_SUFFIX, core)
-    if m:
-        # 等価と確定できる接頭は剥がし、単位核（倍率・通貨）を
-        # 表単位と照合する。接頭つきでも倍率が異なれば止める
-        return _parse_unit_expr(m.group(1))
+    v = _prefixed_unit_value(core)
+    if v is not None:
+        return v
     if core[0] in "¥$€£%" or re.match(
             r"^(?:表示単位|金額単位|通貨単位|表示通貨|単位|通貨|"
             r"金額)[:：=は]", t):
@@ -1531,16 +1610,1664 @@ def _unit_declaration_value(expr):
     return None
 
 
+# 通常ラベルの許可形。英字語は通常の指標名・会社名・単位表記の
+# 形だけを通し、指標名詞や英字語に次元核が付く形（SALESVA・
+# abVA・売上ABCD・VA売上等）は核の種類・位置・大小文字に
+# よらず止める。修飾語彙の列挙には頼らない
+_NORMAL_EN = {
+    "EBITDA", "EBIT", "SALES", "REVENUE", "PROFIT", "INCOME",
+    "ASSETS", "LIABILITIES", "EQUITY", "CASH", "EPS", "PER",
+    "PBR", "ROE", "ROA", "ROIC", "IFRS", "IAS", "IFRIC",
+    "FVTOCI", "FVTPL",
+    "IT", "DX", "AI", "EV", "FC", "UK", "US", "USA",
+    "Inc", "Ltd", "Corp", "GmbH", "AG", "SA", "BV", "NV",
+    "PLC", "LLC", "Co", "VaR", "IoT",
+}
+
+# 通常セグメント名の許可語彙（小文字）。未知の英字語＋指標語
+# （sales・revenue・profit・assets等）の形は、単位語彙の
+# 列挙では閉じないため、通常名として許可した語以外は
+# fail-closed で止める一般形にする。許可語彙の出所は
+# 地理名（ISO 3166の国・地域名と主要都市・米州名・
+# 日本の地方名）、事業・部門の通常名（業種・製品・
+# 財務修飾の一般語）、通常固有名詞の留保
+# （Grant・Jackson・Franklin・Lincoln・Washington等）。
+# 通貨名・次元語と同形の語（leone・real・nickel・gold等）
+# は許可に入れない（Real Estate は既存の隣接形で通す）。
+# Mall・Ball・Iron・Cash・Gross・Score は通常語優先の
+# 留保として許可する
+_NORMAL_WORD_EN = set(
+    "japan china korea taiwan hong kong mongolia india "
+    "pakistan bangladesh nepal bhutan srilanka myanmar "
+    "thailand vietnam cambodia laos malaysia singapore "
+    "indonesia philippines brunei timor afghanistan iran "
+    "iraq israel jordan lebanon syria turkey yemen oman "
+    "qatar bahrain kuwait arabia emirates kazakhstan "
+    "uzbekistan turkmenistan kyrgyzstan tajikistan georgia "
+    "armenia azerbaijan russia belarus ukraine moldova "
+    "romania bulgaria serbia croatia bosnia montenegro "
+    "albania macedonia slovenia slovakia hungary poland "
+    "czech austria switzerland netherlands belgium "
+    "luxembourg ireland iceland norway sweden finland "
+    "denmark estonia latvia lithuania portugal spain italy "
+    "greece cyprus malta monaco andorra liechtenstein "
+    "france germany britain england scotland wales europe "
+    "asia africa america oceania pacific atlantic caribbean "
+    "mediterranean scandinavia nordic baltic balkans "
+    "caucasus siberia anatolia iberia benelux morocco "
+    "algeria tunisia libya egypt sudan ethiopia eritrea "
+    "djibouti somalia kenya tanzania uganda rwanda burundi "
+    "mozambique madagascar mauritius seychelles comoros "
+    "zambia zimbabwe botswana namibia angola gabon congo "
+    "cameroon nigeria ghana senegal mali burkina faso "
+    "liberia sierra benin togo niger chad sahara "
+    "canada mexico brazil argentina chile colombia "
+    "venezuela ecuador bolivia paraguay uruguay guyana "
+    "suriname belize guatemala honduras nicaragua panama "
+    "jamaica haiti bahamas barbados trinidad tobago "
+    "grenada dominica antigua barbuda cuba peru australia "
+    "zealand fiji papua samoa tonga vanuatu kiribati "
+    "solomon micronesia palau nauru tuvalu marshall "
+    "north south east west central middle far latin "
+    "united states kingdom republic federation emirate "
+    "alabama alaska arizona arkansas california colorado "
+    "connecticut delaware florida hawaii idaho illinois "
+    "indiana iowa kansas kentucky louisiana maine maryland "
+    "massachusetts michigan minnesota mississippi missouri "
+    "montana nebraska nevada hampshire jersey york carolina "
+    "dakota ohio oklahoma oregon pennsylvania rhode "
+    "tennessee texas utah vermont virginia washington "
+    "wisconsin wyoming tokyo osaka nagoya yokohama kobe "
+    "kyoto fukuoka sapporo sendai hiroshima kitakyushu "
+    "chiba saitama kawasaki niigata hamamatsu kumamoto "
+    "sagamihara okayama shizuoka funabashi kagoshima "
+    "hachioji kawaguchi himeji matsuyama utsunomiya "
+    "higashiosaka nishinomiya oita kanazawa fukuyama "
+    "amagasaki nagasaki yokosuka toyama gifu hirakata "
+    "ichikawa kanto kansai chubu tohoku hokkaido kyushu "
+    "shikoku chugoku kinki tokai hokuriku okinawa london "
+    "paris berlin madrid rome vienna amsterdam brussels "
+    "zurich geneva milan munich hamburg frankfurt "
+    "stockholm oslo helsinki copenhagen dublin lisbon "
+    "athens warsaw prague budapest bucharest sofia zagreb "
+    "belgrade bratislava ljubljana tallinn riga vilnius "
+    "reykjavik beijing shanghai guangzhou shenzhen taipei "
+    "seoul busan bangkok jakarta manila hanoi delhi mumbai "
+    "bangalore chennai kolkata hyderabad pune ahmedabad "
+    "karachi lahore dhaka kathmandu colombo yangon "
+    "kualalumpur singapore sydney melbourne brisbane perth "
+    "adelaide auckland wellington toronto vancouver "
+    "montreal calgary ottawa winnipeg edmonton halifax "
+    "houston dallas chicago boston seattle denver atlanta "
+    "miami phoenix detroit portland austin nashville "
+    "memphis baltimore milwaukee albuquerque tucson mesa "
+    "sacramento omaha tulsa arlington wichita bakersfield "
+    "tampa aurora anaheim riverside stockton lexington "
+    "henderson greensboro plano newark lincoln orlando "
+    "irvine cincinnati pittsburgh anchorage lexington "
+    "accounting automotive aerospace defense healthcare "
+    "medical consumer industrial commercial residential "
+    "agriculture mining petroleum electric power energy "
+    "water transport logistics trading manufacturing "
+    "construction engineering technology digital online "
+    "offline mobile cloud security entertainment gaming "
+    "sports cosmetics credit investment finance financial "
+    "consulting outsourcing staffing education publishing "
+    "broadcasting advertising marketing distribution "
+    "merchandise equipment machinery electronics "
+    "components devices systems solutions services "
+    "products materials chemicals plastics rubber timber "
+    "forestry fisheries livestock dairy meat seafood "
+    "restaurant catering tourism travel leisure fitness "
+    "beauty fashion luxury jewelry watches toys games "
+    "music movies animation comics retail wholesale "
+    "banking insurance securities leasing rental shipping "
+    "airline railway hotel media software hardware "
+    "semiconductor semiconductors estate property housing "
+    "furniture apparel beverage beverages tobacco food "
+    "foods pharma pharmaceutical pharmaceuticals chemical "
+    "textile textiles paper glass cement steel iron "
+    "copper aluminum aluminium zinc oil gas coal bond "
+    "bonds loan loans deposit deposits asset assets "
+    "liability liabilities equity capital debt cash gross "
+    "net operating ordinary extraordinary recurring "
+    "nonoperating pretax aftertax domestic overseas "
+    "international global worldwide foreign local regional "
+    "national corporate consolidated standalone external "
+    "internal intersegment unallocated eliminations "
+    "elimination adjustment adjustments other total "
+    "general special specific principal main core "
+    "strategic emerging developed mature growth value "
+    "premium standard basic advanced direct indirect "
+    "new existing acquired discontinued continuing "
+    "reported underlying adjusted comparable organic "
+    "constant currency translation hedging derivatives "
+    "treasury pension retirement benefit benefits "
+    "compensation personnel labor material materials "
+    "fuel logistics shipping maintenance insurance rent "
+    "lease interest dividend dividends tax taxes royalty "
+    "royalties license licensing subscription subscriptions "
+    "advertising commission commissions fee fees rental "
+    "mortgage consumer corporate institutional retail "
+    "wholesale commercial industrial residential "
+    "agricultural marine aviation automotive railway "
+    "shipbuilding machinery electrical electronic "
+    "information communication communications network "
+    "networks data internet platform platforms marketplace "
+    "commerce payment payments fintech insurtech "
+    "biotech biopharma diagnostics therapeutics devices "
+    "instruments precision optical optics photonics "
+    "robotics automation factory factories plant plants "
+    "refinery refineries smelter smelters mine mines "
+    "well wells field fields pipeline pipelines terminal "
+    "terminals warehouse warehouses store stores shop "
+    "shops mall ball mkall score stop open convertible one first grant jackson franklin "
+    "lincoln smith johnson brown taylor miller davis "
+    "garcia wilson moore anderson thomas jackson white "
+    "harris martin thompson garcia martinez robinson "
+    "clark rodriguez lewis lee walker hall allen young "
+    "hernandez king wright lopez hill scott green adams "
+    "baker nelson carter mitchell perez roberts turner "
+    "phillips campbell parker evans edwards collins "
+    "stewart sanchez morris rogers reed cook morgan bell "
+    "murphy bailey rivera cooper richardson cox howard "
+    "ward torres peterson ramirez james watson "
+    "brooks kelly sanders price bennett wood barnes ross "
+    "henderson coleman jenkins perry powell patterson "
+    "hughes flores butler simmons foster gonzales bryant "
+    "alexander russell griffin diaz hayes note notes "
+    "segment segments business businesses division "
+    "divisions group groups company companies subsidiary "
+    "subsidiaries affiliate affiliates branch branches "
+    "office offices region regions area areas market "
+    "markets customer customers client clients product "
+    "products service services solution solutions system "
+    "systems device devices component components part "
+    "parts material materials equipment machinery vehicle "
+    "vehicles automobile automobiles motorcycle motorcycles "
+    "aircraft ship ships vessel vessels train trains "
+    "truck trucks bus buses bicycle bicycles appliance "
+    "appliances computer computers phone phones smartphone "
+    "smartphones tablet tablets camera cameras printer "
+    "printers display displays panel panels battery "
+    "batteries motor motors engine engines turbine "
+    "turbines pump pumps valve valves sensor sensors "
+    "cable cables wire wires fiber fibers resin resins "
+    "film films sheet sheets plate plates pipe pipes "
+    "tube tubes wire wires coil coils "
+    "spring springs bearing bearings gear gears shaft "
+    "shafts housing housings casing casings frame frames "
+    "panel panels module modules assembly "
+    "assemblies dakar kampala havana accra abidjan lagos "
+    "abuja kinshasa luanda maputo lusaka harare gaborone "
+    "windhoek antananarivo nairobi khartoum tripoli "
+    "algiers tunis rabat casablanca cairo jerusalem "
+    "beirut damascus baghdad tehran kabul islamabad "
+    "male thimphu ulaanbaatar pyongyang vientiane penh "
+    "naypyidaw bandar seri begawan dili suva moresby "
+    "noumea papeete honolulu buenos aires santiago lima "
+    "bogota quito lapaz asuncion montevideo brasilia "
+    "saopaulo riodejaneiro caracas georgetown "
+    "paramaribo cayenne kingston nassau domingo juan "
+    "salesforce millionaire dollhouse estate "
+    "city addis ababa salaam phnom port santo san".split())
+
+# 英字の単位・通貨語は有限で閉じた類（桁語・通貨名・通貨
+# コード）として扱う。これらを含む句は、円の単位表記として
+# 厳密に解釈できる形（in millions of yen・million yen・
+# JPY million等）だけをその係数で通し、それ以外（裸の
+# thousands・USD sales・dollar sales等）は前置・後置・句内
+# の位置によらず unknown で止める
+_SCALE_FACTOR_EN = {"ten": 10, "hundred": 100, "thousand": 1000,
+             "million": 10 ** 6, "billion": 10 ** 9,
+             "trillion": 10 ** 12, "quadrillion": 10 ** 15,
+             "quintillion": 10 ** 18, "sextillion": 10 ** 21,
+             "septillion": 10 ** 24, "octillion": 10 ** 27,
+             "nonillion": 10 ** 30, "decillion": 10 ** 33,
+             "myriad": 10000, "dozen": 12, "grand": 1000,
+             "kilo": 1000, "mega": 10 ** 6, "giga": 10 ** 9,
+             "tera": 10 ** 12, "peta": 10 ** 15, "exa": 10 ** 18,
+             "hazar": 1000, "lakh": 100000, "crore": 10 ** 7,
+             "arab": 10 ** 9, "kharab": 10 ** 11,
+             "nil": 10 ** 13, "padma": 10 ** 15,
+             "shankh": 10 ** 17, "mahashankh": 10 ** 19,
+             "zetta": 10 ** 21, "yotta": 10 ** 24,
+             "ronna": 10 ** 27, "quetta": 10 ** 30,
+             "undecillion": 10 ** 36, "duodecillion": 10 ** 39,
+             "tredecillion": 10 ** 42, "quattuordecillion": 10 ** 45,
+             "quindecillion": 10 ** 48, "sexdecillion": 10 ** 51,
+             "septendecillion": 10 ** 54,
+             "octodecillion": 10 ** 57,
+             "novemdecillion": 10 ** 60,
+             "vigintillion": 10 ** 63, "centillion": 10 ** 303,
+             "deka": 10,
+             "milliard": 10 ** 9, "billiard": 10 ** 15,
+             "trilliard": 10 ** 21,
+             "mn": 10 ** 6, "mm": 10 ** 6, "bn": 10 ** 9,
+             "tn": 10 ** 12}
+# -illion/-illiard 列は語幹の組み合わせで生成する
+# （unvigintillion〜novemnonagintillion、ducentillion〜
+# nongentillion、millinillion、quadrilliard〜undecilliard）
+for _i, _stem in enumerate(
+        ("vigint", "trigint", "quadragint", "quinquagint",
+         "sexagint", "septuagint", "octogint", "nonagint")):
+    _base = 63 + 30 * _i
+    _SCALE_FACTOR_EN[_stem + "illion"] = 10 ** _base
+    for _j, _pre in enumerate(
+            ("un", "duo", "tre", "quattuor", "quin", "sex",
+             "septen", "octo", "novem")):
+        _SCALE_FACTOR_EN[_pre + _stem + "illion"] = \
+            10 ** (_base + 3 * (_j + 1))
+for _i, _stem in enumerate(
+        ("cent", "ducent", "trecent", "quadringent", "quingent",
+         "sescent", "septingent", "octingent", "nongent")):
+    _SCALE_FACTOR_EN[_stem + "illion"] = 10 ** (303 + 300 * _i)
+_SCALE_FACTOR_EN["millinillion"] = 10 ** 3003
+for _i, _stem in enumerate(
+        ("quadr", "quint", "sext", "sept", "oct", "non", "dec",
+         "undec")):
+    _SCALE_FACTOR_EN[_stem + "illiard"] = 10 ** (18 + 6 * _i)
+for _i, _stem in enumerate(
+        ("duodec", "tredec", "quattuordec", "quindec", "sexdec",
+         "septendec", "octodec", "novemdec", "vigint",
+         "trigint")):
+    _SCALE_FACTOR_EN[_stem + "illiard"] = 10 ** (66 + 6 * _i)
+for _j, _pre in enumerate(
+        ("un", "duo", "tre", "tres", "quattuor", "quin", "sex",
+         "septen", "septem", "octo", "novem")):
+    _SCALE_FACTOR_EN[_pre + "centillion"] = 10 ** (306 + 3 * _j)
+    _SCALE_FACTOR_EN[_pre + "vigintillion"] = 10 ** (66 + 3 * _j)
+_SCALE_FACTOR_EN["unmillinillion"] = 10 ** 3006
+for _j, _pre in enumerate(
+        ("un", "duo", "tre", "tres", "quattuor", "quin", "sex",
+         "ses", "septen", "septem", "octo", "novem")):
+    _SCALE_FACTOR_EN[_pre + "trigintillion"] = 10 ** (96 + 3 * _j)
+    _SCALE_FACTOR_EN[_pre + "ducentillion"] = 10 ** (606 + 3 * _j)
+    _SCALE_FACTOR_EN[_pre + "vigintillion"] = 10 ** (66 + 3 * _j)
+_SCALE_FACTOR_EN["duomillinillion"] = 10 ** 6003
+_SCALE_FACTOR_EN["unvigintilliard"] = 10 ** 129
+_SCALE_FACTOR_EN["millinilliard"] = 10 ** 3006
+for _j, _pre in enumerate(
+        ("un", "duo", "tre", "tres", "quattuor", "quin", "sex",
+         "ses", "septen", "septem", "octo", "novem")):
+    for _i, _stem in enumerate(
+            ("quadragint", "quinquagint", "sexagint",
+             "septuagint", "octogint", "nonagint")):
+        _SCALE_FACTOR_EN[_pre + _stem + "illion"] = \
+            10 ** (126 + 30 * _i + 3 * _j)
+    for _i, _stem in enumerate(
+            ("trecent", "quadringent", "quingent", "sescent",
+             "septingent", "octingent", "nongent")):
+        _SCALE_FACTOR_EN[_pre + _stem + "illion"] = \
+            10 ** (906 + 300 * _i + 3 * _j)
+    _SCALE_FACTOR_EN[_pre + "vigintilliard"] = 10 ** (66 + 3 * _j)
+    _SCALE_FACTOR_EN[_pre + "trigintilliard"] = 10 ** (96 + 3 * _j)
+for _i, _stem in enumerate(
+        ("quadragint", "quinquagint", "sexagint", "septuagint",
+         "octogint", "nonagint", "duocent", "trecent")):
+    _SCALE_FACTOR_EN[_stem + "illiard"] = 10 ** (126 + 30 * _i)
+_SCALE_FACTOR_EN["unmillinilliard"] = 10 ** 3009
+_SCALE_FACTOR_EN["duomillinilliard"] = 10 ** 6006
+for _j, _pre in enumerate(
+        ("un", "duo", "tre", "tres", "quattuor", "quin", "sex",
+         "ses", "septen", "septem", "octo", "novem")):
+    for _i, _stem in enumerate(
+            ("quadragint", "quinquagint", "sexagint",
+             "septuagint", "octogint", "nonagint")):
+        _SCALE_FACTOR_EN[_pre + _stem + "illiard"] = \
+            10 ** (126 + 30 * _i + 3 * _j)
+    _SCALE_FACTOR_EN[_pre + "millinillion"] = \
+        10 ** (3006 + 3 * _j)
+    _SCALE_FACTOR_EN[_pre + "trecentilliard"] = \
+        10 ** (906 + 3 * _j)
+_SCALE_FACTOR_EN["vigintimillinillion"] = 10 ** 60003
+for _i, _stem in enumerate(
+        ("quadringenti", "quingenti", "sescenti",
+         "septingenti", "octingenti", "nongenti")):
+    _SCALE_FACTOR_EN[_stem + "millinillion"] = \
+        10 ** (120003 + 30000 * _i)
+    _SCALE_FACTOR_EN[_stem + "millinilliard"] = \
+        10 ** (120006 + 30000 * _i)
+    _SCALE_FACTOR_EN["un" + _stem + "millinillion"] = \
+        10 ** (120006 + 30000 * _i)
+    for _pre in ("un", "duo", "tre", "tres", "quattuor",
+                 "quin", "sex", "ses", "septen", "septem",
+                 "octo", "novem"):
+        _SCALE_FACTOR_EN[_pre + _stem + "millinillion"] = \
+            10 ** (120006 + 30000 * _i)
+for _w in ("koti", "ayutam", "niyutam", "prayutam", "arbuda",
+           "nyarbuda", "samudra", "parardha", "asankhyeya",
+           "milliarde", "billiarde", "trilliarde",
+           "quadrilliarde", "quintilliarde", "sextilliarde",
+           "septilliarde", "octilliarde", "nonilliarde",
+           "decilliarde", "centilliarde", "millinilliarde",
+           "rontillion", "quectillion", "duplex", "triplex",
+           "quadruplex", "quintuplex", "sextuplex",
+           "septuplex", "octuplex", "nonuplex", "decuplex",
+           "undecuplex"):
+    _SCALE_FACTOR_EN[_w] = 10 ** 9
+for _i, _stem in enumerate(
+        ("quadringent", "quingent", "sescent", "septingent",
+         "octingent", "nongent")):
+    _SCALE_FACTOR_EN[_stem + "illiard"] = 10 ** (1206 + 300 * _i)
+    _SCALE_FACTOR_EN["un" + _stem + "illiard"] = \
+        10 ** (1209 + 300 * _i)
+_SCALE_FACTOR_EN["uncentilliard"] = 10 ** 309
+for _j, _pre in enumerate(
+        ("tre", "quattuor", "quin", "sex", "septen", "octo",
+         "novem", "viginti", "triginti", "quadraginti",
+         "quinquaginti", "sexaginti", "septuaginti",
+         "octoginti", "nonaginti", "ducenti", "trecenti")):
+    _SCALE_FACTOR_EN[_pre + "millinillion"] = 10 ** (9003 + 3 * _j)
+    _SCALE_FACTOR_EN[_pre + "millinilliard"] = 10 ** (9006 + 3 * _j)
+for _w in ("billinillion", "trillinillion", "quadrillinillion",
+           "micrillion", "nanillion", "picillion", "femtillion",
+           "attillion", "zeptillion", "neel", "padam",
+           "shankha", "mahashankha", "miliard", "biliard",
+           "triliard", "quadriliard"):
+    _SCALE_FACTOR_EN[_w] = 10 ** 9
+# 通貨名・補助単位名・廃止通貨名・慣用名の閉じた集合。
+# 出所: 現行名は ISO 4217 維持機関 SIX Financial Information
+# の List One（現行通貨・ファンド、2026-12-19確認）、廃止名は
+# 同 List Three（歴史的通貨、2026-12-20確認。markka・
+# schilling・ekwele・talonas・karbovanet・zaire等）と旧通貨名
+# （ducat・taler・gulden・guinea・groat・kreuzer等）、補助単位名
+# は現行通貨の補助単位（chetrum・laari・mongo・kurus・tiin・
+# tiyin・pya・iraimbilanja・lwei・qindarka・fening・millime・
+# centas・sent・penni・lepton等）、慣用名は greenback・buck・
+# quid・loonie・toonie・aussie・kiwi・randjie・fiver・tenner・
+# simoleon・smacker・tanner・dosh・wonga 等、補助単位の続き
+# （halier・oyra・oyrur・stotin・likuta・sengi・cauri・
+# bipkwele・pruta・kak）、廃止名の続き（tical・toman・qiran・
+# abbasi・shahi・pahlavi・daric・chervonets・altyn・denga・
+# polushka・pengo・krajczar・punt・perper・banica・onza・
+# doblon・vintem・pataco・akce・kurush・nasri・kharub・
+# buqsha・zalat・hwan・grivna・sapeca）、暗号資産とその
+# 補助単位（satoshi・lamport・lovelace・dai・qnt等。solana・
+# gwei・xmr・zec・hbarは既収）、取引単位語（pip・tick・lot・
+# pipette。為替・市場取引の最小変動単位と取引単位の慣用名）、
+# 古代・歴史的通貨名（ギリシャ・ローマ・ユダヤの額面名
+# chalkos・cistophorus・diobol・dupondius・gerah・beka・
+# kikar・maneh・mina・mite・prutah・quadrans・semis・
+# sextans・siglos・talent・triens・triobol・uncia・zuzと
+# 同類の dichalkon・hemiobol・tetrobol・nummus・maah等、
+# ターレル系 reichsthaler・speciesthaler・vereinsthaler・
+# joachimsthaler・conventionsthalerと -taler 異綴り・
+# marienthaler等、libra）、暗号資産名（avalanche・compound・
+# cosmos・curve・ether・jupiter・maker・orca・pancakeswap・
+# ripple・stellar・sushiswapと同類の quickswap等）と
+# 古代・中世通貨名の続き（bolognino・piccolo・bagattino・
+# sesino・soldino・matapan・ducaton・fanam・pagoda・pim・
+# wen・tongbao・yuanbao・mangir・mahmudi・kasu・dam・
+# aurelianus・miliarense・stamenon・pieceofeight・cob）、
+# 暗号資産名と補助単位の続き（optimism・mantle・blast・
+# linea・scroll・taiko・drift・brett・turbo・drop・
+# stroop・planck・sun・shard・near・pudgy・mog・goat）、
+# ETH補助単位（babbage・shannon・szabo。Ethereumの額面表の
+# kwei・mwei・microether・milliether等も同表）。集合は
+# 空白区切りの文字列として持ち、行数を抑える（データ分離は
+# 配布経路での読み込み失敗の危険が増えるため採らない）
+_CURRENCY_NAME_EN = set(
+    "afghani agora agorot andorran anga argentino ariary att aurar "
+    "aussie austral avo baht baisa baiza balboa ban bani batzen "
+    "bceao beac benjamin birr bolivar boliviano buck butut cedi "
+    "cent centai centas centavo centesimi centesimo centime centimo "
+    "cfa cfp chetrum chon colon conto cordoba crown cruzado "
+    "cruzeiro dalasi denar deni denier dime dinar dinari diram "
+    "dirham dirhami dobra doit dollar dong doubloon drachma dram "
+    "ducat ecu ekwele emalangeni escudo eurco euro eyrir farthing "
+    "fen fening feninga filler fils florin fomento forint franc "
+    "fuerte gold gourde greenback groat groschen grosz guarani "
+    "guilder guinea gulden halala haler halfpenny hao heller ho "
+    "hryvni hryvnia indexadas inti inversion iraimbilanja jeon jiao "
+    "karbovanet khoum khoums kina kip kiwi kobo kopeck kopek "
+    "kopiyka koruna koruny kreuzer krona krone kronen kroner kronor "
+    "kroon kuna kurus kuruslar kwacha kwanza kyat laari lari lat "
+    "lei leis lek lempira leone lepta lepton leu lev liard "
+    "lilangeni lipa lira lisente litas loonie loti luma lwei "
+    "malagasy maloti manat mark marka markka meticais metical "
+    "millieme millime millimes milreis moidore mongo mvdol naira "
+    "nakfa ngultrum ngwee nickel nuevo ore oro ouguiya paanga paisa "
+    "palladium para pataca patacon pence penni penny peseta pesewa "
+    "peso pfennig piaster piastre pistole platinum poisha pound "
+    "previsional pul pula pya qapik qindarka qindarke qirsh quetzal "
+    "quid qurush rand randjie rappen reais reajustado real reis "
+    "renminbi rhodesian rial riel ringgit rixdollar riyal riyali "
+    "rouble ruble rufiyaa rupee rupiah ryal santim santims satang "
+    "sawbuck schilling sdr sen sene seniti sent sente senti sentimo "
+    "sequin shekel sheqel shilling silver sixpence soberano sol som "
+    "somoni sou sovereign sterling stiver stotinka stotinki sucre "
+    "sum syli taka tala taler talonas tambala tenge testoon tetri "
+    "thaler thebe threepence tiin tiyin toea tolar toonie tugrik "
+    "twonie twoonie tyiyn udi unidad unidades uruguayo valor vatu "
+    "wir won xu yemeni yen yuan zaire zecchino zloty "
+    "halfpence santeem kapiejka tenne tiyn halere haleru "
+    "kopeyka grosh groshe tyiyndar denarius denarii "
+    "sestertius sestertii aureus aurei solidus solidi "
+    "bezant maravedi obol tetradrachm stater drachm "
+    "follis folles tremissis siliqua siliquae zecchini "
+    "doppia scudo scudi testone grosso grossi bitcoin "
+    "ethereum btc eth xbt usdt usdc xrp ada doge ltc bnb "
+    "matic shib trx avax xlm soldo denaro quattrino "
+    "baiocco stuiver duit penning daler skilling "
+    "rigsdaler zlotych leva dinara kune lipe litai "
+    "santimi krooni markkaa drachmae korun fulus halalat "
+    "darahim riyalat salung fuang tael sycee candareen "
+    "pice cowrie mohur koban tsubo pyeong litecoin "
+    "dogecoin cardano solana tether polkadot chainlink "
+    "monero zcash filecoin algorand arbitrum uniswap "
+    "tezos iota qtum gwei wei xmr zec xtz hbar lunc cro "
+    "okb usdd frax ggp jep tvd cnh soldi denari "
+    "quattrini baiocchi carlino ducato fiorino duiten "
+    "penningen riksdaler speciedaler runstycke pfenning "
+    "dukaten leeuwendaalder rijksdaalder tostao tostoes "
+    "lati pennia kronur forintok cediwa dananir tamlung "
+    "kauri tola bigha maund hedera aptos shiba finney "
+    "algo vet fil eos apt arb halier oyra oyrur oyru stotin "
+    "likuta makuta sengi cauri bipkwele pruta prutot kak "
+    "tical toman qiran kran abbasi shahi pahlavi daric "
+    "chervonets chervontsy altyn denga dengi polushka "
+    "pengo krajczar krajcar punt perper banica onza doblon "
+    "dobla vintem vintens pataco akce akche kurush gurush "
+    "nasri kharub buqsha buksha zalat hwan grivna grivnya "
+    "sapeca fiver tenner simoleon smacker tanner dosh wonga "
+    "satoshi lamport lovelace dai qnt lire carlini "
+    "fiorini ducatti testoni doppie daalder oortje "
+    "runstycken pfennige rentenmark reichsmark "
+    "papiermark duro vellon blanca cuartillo ochavo "
+    "macuquina louisdor tournois assignat groszy grosze "
+    "korona koronak pengok leke tolara didrachm "
+    "hemidrachm fals mithqal qirat habba ashrafi tanka "
+    "manilla mitako momme catty picul liang shaku koku "
+    "ryo mon shu kan binancecoin cronos fantom zilliqa "
+    "kaspa sats aave synthetix decentraland enjin chiliz "
+    "theta elrond multiversx raydium wormhole lido "
+    "balancer injective immutable stacks pepe floki bonk "
+    "wif pyth sui sei strk ethfi eigenlayer etherfi "
+    "notcoin taproot ordinals bch bsv dash dcr egld xec "
+    "zil icx ont kava celo ftm gmx dydx ldo rndr inj imx "
+    "stx kas jup ray tia dym xai nfp meme pol tfuel hnt "
+    "iotx cfx dukate florijn livres dirhems paise kanme "
+    "toncoin dogwifhat celestia ondo pendle ethena "
+    "zksync starknet worldcoin aethir rocketpool steth "
+    "cbeth sweth karak usde pyusd fdusd bittensor akash "
+    "arweave singularitynet fetchai internetcomputer wld "
+    "ena tao fet agix icp pip tick lot pipette chalkos "
+    "chalkoi cistophorus cistophori diobol dupondius gerah "
+    "beka kikar maneh mina minae mite prutah quadrans "
+    "quadrantes semis semisses sextans sextantes siglos "
+    "talent talenta triens trientes triobol uncia unciae "
+    "zuz zuzim reichsthaler speciesthaler vereinsthaler "
+    "joachimsthaler conventionsthaler libra librae "
+    "avalanche compound cosmos curve ether jupiter maker "
+    "orca pancakeswap ripple stellar sushiswap babbage "
+    "shannon szabo dichalkon hemiobol tetrobol pentobol "
+    "decadrachm nummus miliaresion histamenon tetarteron "
+    "basilicon stavraton maah darkemon adarkon kesitah "
+    "marienthaler laubthaler albertusthaler reichstaler "
+    "speciestaler vereinstaler joachimstaler "
+    "conventionstaler kronentaler kwei mwei microether "
+    "milliether kether mether gether tron quickswap "
+    "velodrome aerodrome jito kamino meteora axie livre "
+    "dirhem florijnen octadrachm tridrachm chhatak "
+    "silbermark ostmark notgeld santimo dukats talars "
+    "fiorin penninge hyperliquid morpho layerzero renzo "
+    "puffer lombard solv stakestone dinero pxeth wbeth "
+    "sfrxeth frxeth ankreth ethx lseth stmatic stsol "
+    "sanctum marinade storj siacoin livepeer audius "
+    "vechain hashgraph kusama osmosis thorchain "
+    "chainflip zetachain axelar stargate synapse connext "
+    "berachain initia hype jto kmno zro rseth lpt ksm "
+    "osmo axl stg acx popcat neiro spx fartcoin pnut "
+    "aixbt zerebro griffain usdy usdm usdb usdx crvusd "
+    "dola paxos paxg xaut usdp hexobol heptobol enneobol "
+    "obolos drachme didrachmon tetradrachmon octadrachmon "
+    "nummi miliaresia histamena tetartera stavrata "
+    "shekelim dupondii victoriatus quinarius "
+    "antoninianus argenteus tremisses nomisma hyperpyron "
+    "aspron trachy follaro libella sembella teruncius "
+    "burgthaler kruisdaalder statendaalder "
+    "provintiedaalder traderjoe pangolin spookyswap "
+    "spiritswap biswap apeswap babyswap waultswap "
+    "jetswap julswap hyperjump elkfinance parisis asper "
+    "zolota mangir konventionstaler laubtaler "
+    "dodekadrachm chalkous tetrachalkon quadrigatus "
+    "bigatus miliarense keration basilikon hyperpyra "
+    "tornesello soldino tornese bolognino picciolo "
+    "sesino tankah jital falus rupiya chhertum "
+    "ichibugin render mantle linea scroll taiko convex "
+    "yearn aevo vertex drift lifinity cropper aldrin "
+    "saber mercurial solend ramses chronos velocimeter "
+    "equalizer swapbased baseswap alienbase dfyn "
+    "honeyswap platypus yieldyak benqi euler radiant "
+    "moonwell sonne geist exactly notional clearpool "
+    "truefi centrifuge kelp swell stader ankr stakewise "
+    "originether cvx yfi bal snx perp vrtx velo aero chr "
+    "rdnt well gfi tru cfg weeth stmeth wmeth usdn usdj "
+    "eurc jpyc brz tryb idrt moodeng chillguy gigachad "
+    "retardio michi ponke maneki myro samo bome mew "
+    "wojak milady toshi degen bolognino "
+    "piccolo bagattino sesino soldino matapan ducaton "
+    "fanam pagoda pim wen tongbao yuanbao mangir "
+    "mahmudi kasu dam aurelianus miliarense stamenon "
+    "pieceofeight cob optimism mantle blast linea "
+    "scroll taiko drift brett turbo drop stroop "
+    "planck sun shard near pudgy mog goat".split())
+# 次元名詞・補助単位。金額の単位ではないため、通常ラベル
+# としては通さず unknown で止める
+_DIMENSION_EN = {
+    "percent", "permille", "permyriad", "point", "share",
+    "ton", "tonne", "kilogram", "gram", "milligram", "liter",
+    "litre", "milliliter", "millilitre", "meter", "metre",
+    "centimeter", "centimetre", "millimeter", "millimetre",
+    "kilometer", "kilometre", "hour", "minute", "second",
+    "unit", "head", "barrel", "gallon", "ounce", "inch",
+    "foot", "feet", "yard", "mile", "acre", "hectare",
+    "watt", "volt", "ampere", "ohm", "joule", "calorie",
+    "hertz", "degree", "radian", "mole", "kelvin", "celsius",
+    "fahrenheit", "milli", "centi", "deci", "deca", "hecto",
+    "micro", "nano", "pico", "femto", "atto", "zepto",
+    "yocto", "ronto", "quecto", "bps", "ppt", "ppm", "ppb",
+    "pct", "percentage", "amp", "byte", "kilobyte",
+    "megabyte", "gigabyte", "terabyte", "petabyte",
+    "kilowatt", "megawatt", "gigawatt", "terawatt",
+    "mbps", "gbps", "kbps", "tbps", "zillion", "gazillion",
+    "bajillion", "jillion", "squillion", "googol",
+    "googolplex", "horsepower", "decibel", "pixel",
+    "megapixel", "bit", "kilobit", "megabit", "gigabit",
+    "terabit", "kibi", "mebi", "gibi", "tebi", "pebi",
+    "rpm", "squaremeter", "squaremetre", "cubicmeter",
+    "cubicmetre", "squarefoot", "squarefeet", "squareinch",
+    "squarekilometer", "squareyard", "squaremile",
+    "cubicfoot", "cubicfeet", "cubicinch", "basispoint",
+    "lightyear", "lumen", "parsec", "angstrom", "knot",
+    "farad", "becquerel", "sievert", "katal", "lux",
+    "candela", "steradian", "radian", "hertz", "joule",
+    "volt", "ohm", "henry", "gray", "exbibyte", "zebibyte",
+    "yobibyte", "nibble", "octet", "dyne", "erg", "poise",
+    "nit", "stilb", "phot", "gal", "barye", "torr", "psi",
+    "mmhg", "btu", "therm", "furlong", "nauticalmile",
+    "micron", "astronomicalunit", "squarecentimeter",
+    "squaremillimeter", "cubiccentimeter",
+    "cubicmillimeter", "cubicyard", "centiare",
+    "metricton", "longton", "shortton", "carat",
+    "troyounce", "fortnight", "kilohm", "megohm",
+    "gradian", "arcminute", "arcsecond", "molarity",
+    "molality", "fps", "pph", "googolplexian", "myria",
+    "myriameter", "stokes", "gauss", "oersted",
+    "maxwell", "lambert", "nanovolt", "kilopascal",
+    "megapascal", "hectopascal", "millibar",
+    "squarecentimetre", "cubiccentimetre",
+    "squaremillimetre", "cubicmillimetre", "gramme",
+    "kilogramme", "millisiemens", "kilosiemens",
+    "footcandle", "apostilb", "pennyweight", "troypound",
+    "cubit", "mph", "kph", "flops", "tflops", "gflops",
+    "mflops", "perbillion", "osmolarity", "gon",
+    "googolduplex", "googoltriplex", "gigapascal",
+    "centibar", "kilobar", "squarekilometre",
+    "cubickilometre", "squaredecimetre",
+    "cubicdecimetre", "squaredecameter",
+    "cubicdecameter", "microsiemens", "kmh", "mps",
+    "rps", "iops", "pflops", "osmolality", "normality",
+    "rankine", "reaumur", "googolplexiplex",
+}
+# 次元基部へのSI接頭辞形（Decipascal・Millinewton・
+# Kilodalton等）と面積体積の接頭辞形は一般形で生成する
+_DIMENSION_EN |= {
+    "pascal", "newton", "atmosphere", "dalton", "roentgen",
+    "curie", "siemens", "bar", "barn", "rad", "rem", "var",
+    "nox", "skot", "bril", "talbot", "candlepower",
+    "newtonmeter", "kilopond", "kilogramforce", "wattpeak",
+    "brakehorsepower", "deciare", "mips", "bogomips",
+    "dotsperinch", "wordsperminute", "pagesperminute",
+    "osmole", "milliosmole", "milliequivalent",
+    "microequivalent", "partspermillion", "partsperbillion",
+    "partspertrillion", "percapita", "peremployee",
+    "perworker", "percustomer", "delisle", "romer",
+    "centigrade", "annum", "perannum", "svedberg",
+    "plancktime", "googolquadruplex", "googolquintuplex",
+    "poundforce", "ounceforce", "gramforce", "tonneforce",
+    "poiseuille", "cubicmile", "perhousehold", "perorder",
+    "pertransaction", "perday", "perweek", "permonth",
+    "peryear", "partsperthousand", "googolsextuplex",
+    "googolseptuplex", "googoloctuplex", "googolnonuplex",
+    "googoldecuplex", "poundal", "tonforce", "rhe",
+    "abmho", "statmho", "boardfoot", "stere", "hogshead",
+    "bushel", "peck", "fluidounce", "tablespoon",
+    "teaspoon", "firkin", "kilderkin", "hundredweight",
+    "longhundredweight", "shorthundredweight", "lustrum",
+    "indiction", "olympiad", "siderealday", "solarday",
+    "perbranch", "perfactory", "perplant", "pervehicle",
+    "perflight", "perpassenger", "perroom", "perbed",
+    "perpatient", "perstudent", "perteacher", "perdoctor",
+    "pernurse", "perresident", "perfamily", "perperson",
+    "perindividual", "permember", "persubscriber",
+    "peruser", "peraccount", "perdevice", "perphone",
+    "percomputer", "partspergoogol", "electronvolt",
+    "chevalvapeur", "hefnerkerze", "rutherford",
+    "gilbert", "cps", "bpm", "robibyte", "quebibyte",
+    "characterspersecond", "framespersecond",
+    "revolutionsperminute", "pieze",
+    "technicalatmosphere", "hartree", "rydberg",
+    "minilot", "standardlot", "roundlot", "oddlot",
+    "boardlot", "contractsize", "pint", "quart", "fathom", "league",
+    "stone", "grain", "scruple", "cord", "dunam",
+    "arpent", "morgen", "vara", "chain", "rod", "perch",
+    "hand", "span", "ell", "gill", "minim",
+    "apothecaries", "acrefoot", "britishthermalunit",
+    "metrichorsepower", "ampereturn", "kerma", "molar",
+    "molal", "osmol", "internationalunit",
+    "atomicmassunit", "unifiedatomicmassunit",
+    "electronmass", "protonmass", "neutronmass",
+    "bohrmagneton", "nuclearmagneton", "fermi",
+    "statutemile", "cable", "perch", "pole", "barleycorn",
+    "pica", "didot", "cicero", "agate", "mil", "thou",
+    "dunam", "rood", "fluiddram", "minim",
+    "dessertspoon", "saltspoon", "coffeespoon",
+    "wineglass", "oilbarrel", "keg", "cask", "tun",
+    "puncheon", "tierce", "rundlet", "greatgross",
+    "bakersdozen", "longhundred", "ream", "quire",
+    "bundle", "bolt", "hank", "skein", "spool", "bobbin",
+    "decade", "century", "millennium", "eon", "epoch",
+    "semester", "trimester", "siderealyear",
+    "tropicalyear", "anomalisticyear", "lunaryear",
+    "siderealmonth", "synodicmonth", "shake", "jiffy",
+    "mach", "revolutionspersecond", "charactersperminute",
+    "linesperminute", "breathsperminute", "stepsperday",
+    "fulllot", "nanilot", "futurescontract",
+    "optionscontract", "tradingunit", "minimumlot",
+    "maximumlot", "lotsize", "contractunit",
+    "deliveryunit", "settlementunit", "ticksize",
+    "googolplexplex", "googolplexianth", "percentile",
+    "quartile", "quintile", "decile", "tercile", "sextile",
+    "septile", "octile", "nonile", "ventile"}
+_DIMENSION_EN |= {
+    p + b for p in ("deci", "centi", "milli", "micro", "nano",
+                    "pico", "femto", "atto", "zepto", "yocto",
+                    "deca", "hecto", "kilo", "mega", "giga",
+                    "tera", "peta", "exa", "zetta", "yotta")
+    for b in list(_DIMENSION_EN)}
+_DIMENSION_EN |= {
+    a + p + b for a in ("square", "cubic")
+    for p in ("deci", "centi", "milli", "micro", "nano",
+              "pico", "femto", "atto", "zepto", "yocto",
+              "deca", "hecto", "kilo", "mega", "giga", "tera",
+              "peta", "exa", "zetta", "yotta", "ronto",
+              "quecto")
+    for b in ("meter", "metre")}
+_DIMENSION_EN |= {"partsper" + w for w in _SCALE_FACTOR_EN}
+_DIMENSION_EN |= {"googol" + w + "plex" for w in
+                  ("undecuple", "duodecuple", "tredecuple",
+                   "quattuordecuple", "quindecuple",
+                   "sexdecuple", "septendecuple",
+                   "octodecuple", "novemdecuple",
+                   "vigintuple", "centuple", "milluple",
+                   "myriad", "thousand", "hundred", "million",
+                   "billion", "trillion", "quadrillion",
+                   "decillion", "vigintillion", "centillion",
+                   "millinillion")}
+_DIMENSION_EN |= {w.replace("upleplex", "uplex")
+                  for w in list(_DIMENSION_EN)
+                  if w.startswith("googol")}
+# 単位句に隣接する数値倍率の英字数詞（Half million yen等）
+_MULT_WORD_EN = {
+    "zero", "two", "three", "four", "five", "six", "seven",
+    "eight", "nine", "eleven", "twelve", "thirteen",
+    "fourteen", "fifteen", "sixteen", "seventeen", "eighteen",
+    "nineteen", "twenty", "thirty", "forty", "fifty", "sixty",
+    "seventy", "eighty", "ninety", "half", "quarter",
+    "double", "triple", "twice", "thrice", "single",
+    "doubled", "halved", "tripled", "quadrupled", "third",
+    "fourth", "fifth", "sixth", "seventh", "eighth",
+    "ninth", "tenth", "eleventh", "twelfth", "twentieth",
+    "thirtieth", "fortieth", "fiftieth", "hundredth",
+    "thousandth", "millionth", "times", "quadruple",
+    "quintuple", "sextuple", "septuple", "octuple",
+    "nonuple", "decuple", "centuple", "treble", "trebled",
+    "quintupled", "sextupled", "septupled", "octupled",
+    "billionth", "trillionth", "doubling", "tripling",
+    "halving", "quadrupling", "undecuple", "duodecuple",
+    "tredecuple", "quattuordecuple", "quindecuple",
+    "sexdecuple", "septendecuple", "octodecuple",
+    "novemdecuple", "vigintuple", "nonupled", "decupled",
+    "centupled", "quadrillionth", "quintupling",
+    "millionths", "hundredths", "thousandths", "fifths",
+    "eighths", "tenths", "thirds", "fourths", "sixths",
+    "sevenths", "ninths", "billionths", "trillionths",
+}
+# 倍率語の序数・複数・-tuple/-tupling形は一般形で生成する
+_MULT_WORD_EN |= {
+    w + "th" for w in list(_SCALE_FACTOR_EN)
+    if w.endswith("illion") or w.endswith("illiard")}
+_MULT_WORD_EN |= {w + "s" for w in list(_MULT_WORD_EN)
+                  if w.endswith("th")}
+_MULT_WORD_EN |= {
+    "thirteenth", "fourteenth", "fifteenth", "sixteenth",
+    "seventeenth", "eighteenth", "nineteenth", "sixtieth",
+    "seventieth", "ninetieth", "sextupling", "septupling",
+    "octupling", "nonupling", "decupling", "centupling",
+    "trebling", "trigintuple", "quadragintuple",
+    "undecupled", "duodecupled", "vigintupled"}
+_MULT_WORD_EN |= {w + "s" for w in list(_MULT_WORD_EN)
+                  if w.endswith("th")}
+_MULT_WORD_EN |= {
+    a + b for a in ("twenty", "thirty", "forty", "fifty",
+                    "sixty", "seventy", "eighty", "ninety")
+    for b in ("first", "second", "third", "fourth", "fifth",
+              "sixth", "seventh", "eighth", "ninth")}
+_MULT_WORD_EN |= {"onehundredth", "onethousandth",
+                  "quartering", "thirding"}
+_MULT_WORD_EN |= {w + "s" for w in list(_MULT_WORD_EN)
+                  if w.endswith(("ing", "fold", "uple",
+                                 "upled"))}
+_MULT_WORD_EN |= {"googol" + w + "plex" for w in _MULT_WORD_EN
+                  if w.endswith("uple")}
+_MULT_WORD_EN |= {w + "s" for w in list(_MULT_WORD_EN)}
+_MULT_WORD_EN |= {"one" + w for w in list(_MULT_WORD_EN)
+                  if w.endswith(("th", "half", "quarter",
+                                 "third"))}
+_MULT_WORD_EN |= {w + "thing" for w in
+                  ("fif", "six", "seven", "eigh", "nin", "ten")}
+_MULT_WORD_EN |= {a + "fold" for a in
+                  ("twenty", "thirty", "forty", "fifty",
+                   "sixty", "seventy", "eighty", "ninety",
+                   "double", "triple", "quadruple", "twelve")}
+_MULT_WORD_EN |= {a + "folds" for a in
+                  ("twenty", "thirty", "forty", "fifty",
+                   "sixty", "seventy", "eighty", "ninety",
+                   "double", "triple", "quadruple", "twelve")}
+for _stem in ("quinquagint", "sexagint", "septuagint",
+              "octogint", "nonagint", "trigint", "quadragint",
+              "vigint", "undec", "duodec"):
+    _MULT_WORD_EN |= {_stem + "uple", _stem + "uples",
+                      _stem + "upled", _stem + "upleds",
+                      _stem + "upling"}
+_MULT_WORD_EN |= {w + "fold" for w in _SCALE_FACTOR_EN}
+_MULT_WORD_EN |= {w + "folds" for w in _SCALE_FACTOR_EN}
+_MULT_WORD_EN |= {
+    "halves", "twohalves", "oneandahalf", "halfagain",
+    "doubly", "triply", "quadruply", "quintuply",
+    "sextuply", "septuply", "octuply", "nonuply",
+    "decuply", "centuply", "milluply", "quartered",
+    "eleventhing", "twelfthing", "twentiething",
+    "hundredthing", "thousandthing", "millionthing",
+    "billionthing", "firsting", "seconding",
+    "ducentuple", "quadringentuple", "quingentuple",
+    "sescentuple", "septingentuple", "octingentuple",
+    "nongentuple", "milluple", "thousanduple",
+    "hundreduple", "millionuple", "billionuple",
+    "dozenuple", "scoreuple", "grossuple", "hundredfirst",
+    "thousandfirst", "millionfirst", "billionfirst",
+    "onehundredfirst", "onegoogolth", "onegoogolplexth",
+    "googolth", "googolplexth"}
+_MULT_WORD_EN |= {w + "folded" for w in _SCALE_FACTOR_EN}
+_MULT_WORD_EN |= {a + "folded" for a in ("two", "ten")}
+# 通貨コード。主要コードは大小文字によらず、それ以外は
+# 大文字・頭大文字の形だけをコードとして読む（英単語と紛れる
+# コードは含めない。大文字形は通常英字語の許可形外で止まる）
+# 出所: ISO 4217 維持機関 SIX Financial Information の
+# List One（現行通貨・ファンド、2026-12-19確認）と List Three
+# （歴史的通貨、2026-12-20確認。DEM・FRF・ITL・ESP・NLG・
+# BEF・ATS・FIM・GRD・IEP・PTE・LUF・MTL・CYP・EEK・LVL・
+# LTL・SKK・SIT・TRL・ROL・RUR・MZM・GHC・SDD・VEB・PEI・
+# ARA・BRC 等の廃止コードを網羅）。RMB・NTD は慣用コード。
+# 集合は空白区切りの文字列として持ち、行数を抑える
+_CODE_EN = set(
+    "ADP AED AFA AFN ALK ALL AMD ANG AOA AOK AON AOR ARA ARP ARS "
+    "ARY ATS AUD AWG AYM AZM AZN BAD BAM BBD BDT BEC BEF BEL BGJ "
+    "BGK BGL BGN BHD BIF BMD BND BOB BOP BOV BRB BRC BRE BRL BRN "
+    "BRR BSD BTN BUK BWP BYB BYN BYR BZD CAD CDF CHC CHE CHF CHW "
+    "CLF CLP CNY COP COU CRC CSD CSJ CSK CUC CUP CVE CYP CZK DDM "
+    "DEM DJF DKK DOP DZD ECS ECV EEK EGP ERN ESA ESB ESP ETB EUR "
+    "FIM FJD FKP FRF GBP GEK GEL GHC GHP GHS GIP GMD GNE GNF GNS "
+    "GQE GRD GTQ GWE GWP GYD HKD HNL HRD HRK HTG HUF IDR IEP ILP "
+    "ILR ILS INR IQD IRR ISJ ISK ITL JMD JOD JPY KES KGS KHR KMF "
+    "KPW KRW KWD KYD KZT LAJ LAK LBP LKR LRD LSL LSM LTL LTT LUC "
+    "LUF LUL LVL LVR LYD MAD MDL MGA MGF MKD MLF MMK MNT MOP MRO "
+    "MRU MTL MTP MUR MVQ MVR MWK MXN MXP MXV MYR MZE MZM MZN NAD "
+    "NGN NIC NIO NLG NOK NPR NTD NZD OMR PAB PEH PEI PEN PES PGK "
+    "PHP PKR PLN PLZ PTE PYG QAR RHD RMB ROK ROL RON RSD RUB RUR "
+    "RWF SAR SBD SCR SDD SDG SDP SEK SGD SHP SIT SKK SLE SLL SOS SRD SRG "
+    "SSP STD STN SUR SVC SYP SZL THB TJR TJS TMM TMT TND TOP TPE "
+    "TRL TRY TTD TWD TZS UAH UAK UGS UGW UGX USD USN USS UYI UYN "
+    "UYP UYU UYW UZS VEB VED VEF VES VNC VND VUV WST XAD XAF XAG "
+    "XAU XBA XBB XBC XBD XCD XCG XDR XEU XFO XFU XOF XPD XPF XPT "
+    "XRE XSU XTS XUA XXX YDD YER YUD YUM YUN ZAL ZAR ZMK ZMW ZRN "
+    "ZRZ ZWC ZWD ZWG ZWL ZWN ZWR".split())
+_MAJOR_CODE_EN = {
+    "usd", "eur", "jpy", "gbp", "cny", "krw", "aud", "cad",
+    "hkd", "twd", "sgd", "chf", "nzd", "sek", "nok", "dkk",
+    "pln", "thb", "inr", "brl", "mxn", "zar", "rmb",
+}
+
+
+_SI_EN = {"k": 1000, "K": 1000, "M": 10 ** 6, "m": 10 ** 6,
+          "G": 10 ** 9, "g": 10 ** 9, "T": 10 ** 12,
+          "t": 10 ** 12, "B": 10 ** 9, "b": 10 ** 9,
+          "P": 10 ** 15, "p": 10 ** 15, "E": 10 ** 18,
+          "e": 10 ** 18, "Z": 10 ** 21, "z": 10 ** 21,
+          "Y": 10 ** 24, "y": 10 ** 24}
+# SI接頭辞の英字（係数表に無い q・r・h・d・c・n・f・a も
+# 接着形は等価と確定せず止める）と2文字接頭辞 da（デカ）
+_SI_LETTER_EN = set("kmgtbpezyqrhdcnfa")
+# 単位語の全類（桁語・通貨名・次元語・倍率語・コード）。
+# 接着形は残りの類を列挙で追わず、この和集合に対する
+# 一般形で読む: SI接頭辞・da＋単位語（mmillion・marab・
+# mpercent・mdouble・mcops・dayen等）は類・複数形・位置に
+# よらず同じ形として止める（円だけ係数を返す）。all だけは
+# Mall・Ball等の通常語と同形のため除く（通常ラベル優先）。
+# 通貨名の残りだけは任意の単一英字でも読む（iyen・xyen等。
+# コード・桁・次元・倍率の残りはSIでない接頭辞では読まず、
+# Iron等の通常語を止めない）
+_UNIT_WORD_EN = (set(_SCALE_FACTOR_EN) | _CURRENCY_NAME_EN
+                 | _DIMENSION_EN | _MULT_WORD_EN
+                 | {c.lower() for c in _CODE_EN})
+_GLUE_UNIT_EN = (
+    _UNIT_WORD_EN
+    | {p + w for p in _SI_LETTER_EN | {"da"}
+       for w in _UNIT_WORD_EN if w != "all"}
+    | {p + w for p in "abcdefghijklmnopqrstuvwxyz"
+       for w in _CURRENCY_NAME_EN})
+_GLUE_WORD_EN = _GLUE_UNIT_EN | {
+    "sales", "revenue", "profit", "income", "earnings",
+    "assets", "liabilities", "equity", "cash", "total",
+    "other", "segment", "business", "ebitda", "margin",
+    "growth", "orders", "bookings", "billings", "volume",
+    "price", "expense", "expenses", "tax", "dividend",
+    "dividends", "capex", "turnover", "receipts",
+    "proceeds", "shipments", "inventory", "loans",
+    "deposits", "reserves", "depreciation", "amortization",
+    "goodwill", "backlog", "subscribers", "users",
+    "customers", "stores", "balance", "capital", "debt",
+    "loss", "losses", "gain", "gains", "cost", "costs",
+    "value", "amount", "payments", "borrowings", "funds",
+    "receivables", "payables", "premiums", "claims",
+    "pensions", "royalties", "employees", "production",
+    "yield", "ratio", "provisions", "buybacks",
+    "headcount", "headcounts", "netincome", "eps", "roe",
+    "roa", "per", "share", "shares", "stock", "price",
+    "workers", "staff", "capacity", "rate", "stake",
+    "prepayments", "accruals", "allowances",
+    "repurchases", "distributions", "contributions",
+    "benefits", "wages", "bonuses", "leases",
+    "subscriptions", "research", "overhead",
+    "interestexpense", "operatingincome", "pretax",
+    "aftertax", "impairments", "salary", "workforce",
+    "freecashflow", "grossmargin", "interestincome",
+    "interestrate", "servicerevenue", "productrevenue",
+    "subscriptionrevenue", "advertisingrevenue",
+    "licenserevenue", "commissionincome", "feeincome",
+    "rentalincome", "leaseincome", "investmentincome",
+    "creditlosses", "creditcosts", "fundingcosts",
+    "borrowingcosts", "laborcosts", "personnelcosts",
+    "materialcosts", "energycosts", "fuelcosts",
+    "logisticscosts", "shippingcosts", "maintenancecosts",
+    "insurancecosts", "rentexpense", "leaseexpense",
+    "capitalexpenditure", "bookvalue", "marketvalue",
+    "enterprisevalue", "currentassets", "fixedassets",
+    "tangibleassets", "intangibleassets",
+    "currentliabilities", "longtermliabilities",
+    "retainedearnings", "treasurystock", "commonstock",
+    "preferredstock", "operatingcashflow",
+    "investingcashflow", "financingcashflow",
+    "operatingmargin", "netmargin", "currentratio",
+    "quickratio", "interestcoverage", "payoutratio",
+    "bookvaluepershare", "cashflowpershare",
+    "impairmentcharges", "stockcompensation",
+    "retirementbenefits", "restructuringcharges",
+    "writeoffs", "writedowns", "fairvalue",
+    "unrealizedgains", "realizedgains", "foreignexchange",
+    "currencytranslation", "hedginggains",
+    "nonoperatingincome", "extraordinaryitems",
+    "discontinuedoperations", "sellingexpenses",
+    "administrativeexpenses", "marketingexpenses",
+    "operatingexpenses", "generaladministrative",
+    "sellinggeneraladministrative", "netassets",
+    "shareholderequity", "stockholdersequity",
+    "marketcapitalization", "netassetvalue",
+    "tangiblebookvalue", "returnonequity",
+    "returnonassets", "returnonsales", "netloss",
+    "operatingloss", "grossloss", "foreigncurrency",
+    "exchangerate", "effectivetaxrate", "discountrate",
+    "dilutedshares", "basicshares", "outstandingshares",
+    "weightedaverageshares", "transactionvolume",
+    "grossmerchandisevolume", "underwritingincome",
+    "tradingincome", "commissionexpense", "feeexpense",
+    "costofsales", "costofrevenue", "accountspayable",
+    "accountsreceivable", "prepaidexpenses",
+    "deferredrevenue", "deferredtax", "pricetosales",
+    "pricetoearnings", "pricetobook", "cashconversion",
+    "returnoncapitalemployed", "netincomeattributable",
+    "comprehensiveincome", "othercomprehensiveincome",
+    "grossprofitmargin", "of", "and", "before", "after",
+    "paid", "received", "goods", "sold", "general",
+    "right", "use", "contract", "noncontrolling",
+    "accumulated", "research", "development",
+    "extraordinary", "nonoperating", "interest"}
+_GLUE_WORD_EN |= {w[:-1] for w in list(_GLUE_WORD_EN)
+                  if w.endswith("s") and len(w) > 3}
+_GLUE_WORD_EN |= {w[:-3] + "y" for w in list(_GLUE_WORD_EN)
+                  if w.endswith("ies")}
+_GLUE_WORD_EN |= {w[:-2] for w in list(_GLUE_WORD_EN)
+                  if w.endswith("es") and len(w) > 4}
+_DIMENSION_EN |= {"per" + w for w in list(_GLUE_WORD_EN)
+                  if len(w) >= 3}
+_DIMENSION_EN |= {"per" + w for w in (
+    "shop", "outlet", "location", "facility", "warehouse",
+    "office", "school", "hospital", "clinic", "hotel",
+    "restaurant", "airport", "port", "station", "train",
+    "bus", "taxi", "truck", "car", "motorcycle", "bicycle",
+    "boat", "ship", "aircraft", "seat", "ticket", "invoice",
+    "payment", "loan", "policy", "claim", "contract",
+    "project", "program", "course", "class", "lesson",
+    "lecture", "exam", "question", "word", "character",
+    "page", "line", "paragraph", "chapter", "book",
+    "article", "post", "comment", "download", "upload",
+    "click", "view", "impression", "conversion", "lead",
+    "prospect", "client", "partner", "vendor", "supplier",
+    "manager", "executive", "director", "item", "product",
+    "sku", "batch", "pack", "package", "box", "case",
+    "pallet", "container", "dose", "tablet", "capsule",
+    "injection", "procedure", "operation", "surgery",
+    "admission", "discharge", "visit", "consultation",
+    "appointment", "booking", "reservation")}
+
+
+def _double_si_unit(part):
+    """二重SI接頭辞＋単位語の接着形（mkmillion等）か。
+
+    接頭辞はSI英字・daの2段までとし（3段以上は Denmark
+    等の通常地名と紛れるため読まない）、残りは単位語の
+    全類の和集合で読む。all だけは Mall・Ball等の通常語
+    優先の留保を二重形にも及ぼし除く。
+    """
+    firsts = []
+    if part.startswith("da"):
+        firsts.append(part[2:])
+    if part[:1] in _SI_LETTER_EN:
+        firsts.append(part[1:])
+    for rest1 in firsts:
+        seconds = []
+        if rest1.startswith("da"):
+            seconds.append(rest1[2:])
+        if rest1[:1] in _SI_LETTER_EN:
+            seconds.append(rest1[1:])
+        for rest in seconds:
+            cands = {rest}
+            if rest.endswith("ies"):
+                cands.add(rest[:-3] + "y")
+            if rest.endswith("es"):
+                cands.add(rest[:-2])
+            if rest.endswith("s"):
+                cands.add(rest[:-1])
+            if "all" not in cands and cands & _UNIT_WORD_EN:
+                return True
+    return False
+
+
+def _en_unit_kind(tok):
+    """英字語が桁語・通貨語なら (種別, 係数) を返す。
+
+    通貨語の係数は円の場合だけ数値で、外貨は None とする
+    （Myen・kJPYのような SI 接頭辞つきも同じ類で読む）。
+    """
+    low = tok.lower()
+    if low in _NORMAL_WORD_EN:
+        return None
+    # 複数形の候補（francs・zloties・quetzales・soles等）を
+    # 同じ類で読む。頭大文字の複数形が通常名として素通し
+    # しないための一般形
+    bases = {low}
+    if low.endswith("ies"):
+        bases.add(low[:-3] + "y")
+    if low.endswith("es"):
+        bases.add(low[:-2])
+    if low.endswith("s"):
+        bases.add(low[:-1])
+    for base in bases:
+        if base in _SCALE_FACTOR_EN:
+            return ("scale", _SCALE_FACTOR_EN[base])
+    if bases & _CURRENCY_NAME_EN:
+        return ("currency", 1 if "yen" in bases else None)
+    if bases & _DIMENSION_EN:
+        return ("currency", None)
+    # 三重以上のSI接頭辞形（Mkkmillion・Mkkpercent・
+    # Mkkyen・Mkmkmillion等）も段数によらず等価と確定せず
+    # 止める。残りが2文字以下のコード形（Dakar等の地名の
+    # 偶然の分割）と all（Mall・Ball等の通常語優先の留保。
+    # Mkallも同じ）は読まない。Denmark・Canada等の地名は
+    # 通常名許可語彙で先に通す
+    for base in bases:
+        for i in range(3, len(base)):
+            if (all(c in _SI_LETTER_EN for c in base[:i])
+                    and len(base[i:]) >= 3
+                    and base[i:] != "all"
+                    and base[i:] in _UNIT_WORD_EN):
+                return ("currency", None)
+    # 通貨コードの複数形（Cops・Usds・Jpys等）も同じ類で読む
+    for base in bases:
+        if base.upper() in _CODE_EN and (
+                tok[0].isupper() or base in _MAJOR_CODE_EN):
+            return ("currency", 1 if base == "jpy" else None)
+    # 単位語・通貨コード・指標語の接着複合（Dollarsales・
+    # Copsales・Salesmillion・Milliondollarsales等）は、
+    # 要素数・順序によらず等価と確定せず止める。語全体が
+    # 単位語・コード・指標語の列に分割できる場合だけ読む
+    unit_words = _GLUE_UNIT_EN
+    glue_words = _GLUE_WORD_EN
+
+    def _glue_base(part):
+        cands = {part}
+        if part.endswith("ies"):
+            cands.add(part[:-3] + "y")
+        if part.endswith("es"):
+            cands.add(part[:-2])
+        if part.endswith("s"):
+            cands.add(part[:-1])
+        return cands
+
+    # 到達位置ごとに (要素数, 単位要素を含むか) を保持する
+    reach = {0: {(0, False)}}
+    for i in range(len(low)):
+        if i not in reach:
+            continue
+        for j in range(i + 2, len(low) + 1):
+            cands = _glue_base(low[i:j])
+            dbl = _double_si_unit(low[i:j])
+            if not cands & glue_words and not dbl:
+                continue
+            is_unit = bool(cands & unit_words) or dbl
+            for count, has_unit in reach[i]:
+                reach.setdefault(j, set()).add(
+                    (count + 1, has_unit or is_unit))
+    if any(count >= 2 and has_unit
+           for count, has_unit in reach.get(len(low), ())):
+        return ("currency", None)
+    # 接頭辞＋単位語の接着形。SI接頭辞・da＋単位語の全類
+    # （Mmillion・Marab・Mpercent・Mdouble・Mcops・
+    # Dayen等）と、任意の単一英字＋通貨名（Myen・Busd・
+    # Ayen等）を、複数形の残りも含め同じ一般形で読む。
+    # SI係数で読める円だけ係数を返し（da は10倍）、
+    # それ以外は等価と確定せず止める。all だけは Mall・
+    # Ball等の通常語と同形のため除く（M+ALL の単位形は
+    # 通常ラベルを優先する）
+    for prefix, coef in ((low[:2], 10), (low[:1],
+                                          _SI_EN.get(tok[0]))):
+        if prefix == "da":
+            rest = low[2:]
+        elif len(prefix) == 1 and prefix.isalpha():
+            rest = low[1:]
+        else:
+            continue
+        if not rest:
+            continue
+        rests = {rest}
+        if rest.endswith("ies"):
+            rests.add(rest[:-3] + "y")
+        if rest.endswith("es"):
+            rests.add(rest[:-2])
+        if rest.endswith("s"):
+            rests.add(rest[:-1])
+        if "all" in rests:
+            continue
+        if rests & _CURRENCY_NAME_EN or rests & _MAJOR_CODE_EN \
+                or (prefix in _SI_LETTER_EN | {"da"}
+                    and rests & _UNIT_WORD_EN):
+            yen = bool(rests & {"yen", "jpy"})
+            return ("currency", coef if yen else None)
+    # 二重SI接頭辞＋単位語（Mkmillion・DaMmillion等）は
+    # 係数の積と確定せず止める
+    if _double_si_unit(low):
+        return ("currency", None)
+    return None
+
+
+def _english_unit_phrase(text):
+    """英字単位句を (単位値, 句を除いた残り) で返す。無ければ None。
+
+    句は桁語・通貨語と接続語 in・of の隣接列として位置に
+    よらず切り出す。円の単位表記として厳密に解釈できる形
+    だけ係数を返し、裸の桁語・外貨・文法外の並びは unknown
+    とする。百万JPY・million円のような和語倍率・円との
+    複合も同じ句として読む。
+    """
+    s = unicodedata.normalize("NFKC", text or "")
+    toks = list(re.finditer(r"[A-Za-z]+", s))
+    kinds = [_en_unit_kind(m.group(0)) for m in toks]
+    for i, m in enumerate(toks):
+        if m.group(0).lower() == "real" and i + 1 < len(toks) \
+                and toks[i + 1].group(0).lower() == "estate":
+            kinds[i] = None
+    first = [i for i, k in enumerate(kinds) if k]
+    if not first:
+        return None
+
+    def adjacent(x, y):
+        return re.fullmatch(r"[\s\-/]*",
+                            s[toks[x].end():toks[y].start()])
+
+    def connector(i):
+        return toks[i].group(0).lower() in ("in", "of")
+
+    a = b = first[0]
+    while a > 0 and (kinds[a - 1] or connector(a - 1)) \
+            and adjacent(a - 1, a):
+        a -= 1
+    while b + 1 < len(toks) and (kinds[b + 1]
+                                 or connector(b + 1)) \
+            and adjacent(b, b + 1):
+        b += 1
+    seq = [(toks[i].group(0).lower(), kinds[i])
+           for i in range(a, b + 1)]
+    if seq and seq[0] == ("in", None):
+        seq = seq[1:]
+    core = [k for _w, k in seq if k]
+    valid = bool(core)
+    if any(k is None for _w, k in seq):
+        # 接続語は桁語列と通貨語の間に1つだけ置ける
+        at = [i for i, (_w, k) in enumerate(seq) if k is None]
+        left = [k for _w, k in seq[:at[0]]] if len(at) == 1 else []
+        right = [k for _w, k in seq[at[0] + 1:]] \
+            if len(at) == 1 else []
+        valid = len(at) == 1 and bool(left) and bool(right) and (
+            all(k[0] == "scale" for k in left)
+            and len(right) == 1 and right[0][0] == "currency"
+            or len(left) == 1 and left[0][0] == "currency"
+            and all(k[0] == "scale" for k in right))
+    scales = [k[1] for k in core if k[0] == "scale"]
+    currencies = [k[1] for k in core if k[0] == "currency"]
+    valid = valid and len(currencies) <= 1 and core in (
+        [k for k in core if k[0] == "scale"]
+        + [k for k in core if k[0] == "currency"],
+        [k for k in core if k[0] == "currency"]
+        + [k for k in core if k[0] == "scale"])
+    factor = 1
+    for scale in scales:
+        factor *= scale
+    is_yen = bool(currencies and currencies[0])
+    if is_yen:
+        factor *= currencies[0]
+    start, end = toks[a].start(), toks[b].end()
+    pre, post = s[:start], s[end:]
+    # 数値倍率が隣接する形（10 million yen・million yen 10・
+    # Half million yen等）は倍率を落として表単位と一致扱いに
+    # せず止める。倍率1だけは換算が正しいため通す
+    def _num_adjacent(text, before):
+        # 括弧・ピリオド区切り（10 (million yen)・10. million
+        # yen等）でも倍率の隣接として読む
+        sep = r"[\s\-/().]*"
+        if before:
+            m = re.search(
+                r"([0-9][0-9,]*(?:\.[0-9]+)?)" + sep + r"$", text)
+            w = re.search(r"([A-Za-z]+)" + sep + r"$", text)
+            frac = re.search(r"[½¼¾⅓⅔⅛]" + sep + r"$", text)
+        else:
+            m = re.match(
+                sep + r"([0-9][0-9,]*(?:\.[0-9]+)?)(?![0-9])",
+                text)
+            w = re.match(sep + r"([A-Za-z]+)", text)
+            frac = re.match(sep + r"[½¼¾⅓⅔⅛]", text)
+        if m:
+            return float(m.group(1).replace(",", "")) != 1
+        return bool(frac) or bool(w and (
+            w.group(1).lower() in _MULT_WORD_EN
+            or w.group(1).lower().endswith("fold")))
+
+    if _num_adjacent(pre, True) or _num_adjacent(post, False):
+        valid = False
+    # 和語倍率・円・¥・SI 接頭辞が隣接する複合（百万JPY・
+    # million円・M yen等）も同じ句として読む。桁語や通貨語と
+    # 重なる複合は等価と確定せず止める
+    composites = []
+    mult = re.search(r"([一二三四五六七八九十百千万億兆]+)$", pre)
+    si = re.search(r"(?:^|[\s\-/（(])([kKmMgGtTbBpPeEzZyY])[\s\-/]*$", pre)
+    if mult:
+        composites.append(_multiplier_value(mult.group(1)))
+        pre = pre[:mult.start(1)]
+    elif si:
+        composites.append(_SI_EN[si.group(1)])
+        pre = pre[:si.start(1)]
+    elif re.search(r"[円¥][\s\-/]*$", pre):
+        composites.append(None)
+        pre = re.sub(r"[円¥][\s\-/]*$", "", pre)
+    mult = re.match(r"([一二三四五六七八九十百千万億兆]+)"
+                    r"(?=$|[\s\-/（）()])", post)
+    si = re.match(r"[\s\-/]*([kKmMgGtTbBpPeEzZyY])(?=$|[\s\-/）)])", post)
+    if mult:
+        composites.append(_multiplier_value(mult.group(1)))
+        post = post[mult.end(1):]
+    elif si:
+        composites.append(_SI_EN[si.group(1)])
+        post = post[si.end(1):]
+    elif re.match(r"[\s\-/]*[円¥]", post):
+        composites.append(None)
+        post = re.sub(r"^[\s\-/]*[円¥]", "", post)
+    for composite in composites:
+        if composite is None:
+            if not currencies:
+                is_yen = True
+            else:
+                valid = False
+        elif currencies and not scales and currencies[0] == 1 \
+                and len(composites) == 1:
+            factor *= composite
+        elif scales or currencies:
+            valid = False
+    value = factor if valid and is_yen else \
+        "unknown:" + _norm_unit_text(s[start:end])
+    # 句を囲んでいた括弧の残骸はラベル名の一部ではない
+    rest = re.sub(r"[（(][\s・,，;；:：\-/]*[）)]", " ",
+                  pre + " " + post)
+    return value, rest
+
+
+# 小文字のみの英字語は、通常の指標・区分語だけを通す。未知の
+# 小文字語（salesva・abar・amw等）は次元核を含む形と区別
+# できないため止める（foobar等の未知小文字ラベルは誤停止）
+_LOWER_EN = {
+    "sales", "revenue", "profit", "income", "assets",
+    "liabilities", "equity", "cash", "total", "other",
+    "segment", "business", "japan", "asia", "europe",
+    "america", "global", "domestic", "overseas", "corporate",
+    "energy", "adjustment", "adjustments", "eliminations",
+}
+_METRIC_JP = r"(?:売上|収益|利益|資産|負債|資本|金額|残高|総額|純額|損益)"
+_METRIC_EN = (r"(?:sales|sale|revenue|revenues|profit|income|"
+              r"earnings|assets|liabilities|equity|dividends|"
+              r"orders|bookings|billings|shipments|production|"
+              r"turnover|margin|growth|volume|price|expense|"
+              r"expenses|tax|dividend|capex|inventory|balance|"
+              r"capital|debt|cost|costs|value|amount|"
+              r"receivables|payables|claims|employees|yield|"
+              r"ratio|cashflow|ebitda|loss|losses|gain|gains|"
+              r"cash|total|other|segment|business|goodwill|"
+              r"backlog|subscribers|users|customers|stores|"
+              r"funds|payments|borrowings|loans|deposits|"
+              r"reserves|depreciation|amortization|premiums|"
+              r"pensions|royalties|provisions|buybacks|"
+              r"headcount|workers|staff|capacity|rate|stake)")
+# SI単位記号の単一英字。事業Aのような区分名は通すが、指標
+# 名詞に付く形（売上A・A売上・sales-A等）は次元核として止める
+_SI_SINGLE = set("ABCFG HJKLM NSTVW".replace(" ", ""))
+
+
+def _english_ok(s):
+    """英字部分が通常ラベルの形なら True。"""
+    if re.fullmatch(r"[A-Z][&/][A-Z](?:事業|部門)?", s.strip()):
+        return True
+    # 000・0000は千・万単位の略記であり通常ラベルではない
+    if re.search(r"(?<![0-9])0{3,}(?![0-9])", s) and \
+            re.search(r"[A-Za-z]", s):
+        return False
+    for m in re.finditer(r"[A-Za-z]+", s):
+        tok = m.group(0)
+        before = s[:m.start()].rstrip()
+        after = s[m.end():].lstrip()
+        # 区切りを挟んだ隣接（売上-Kw・sales-Kw等）も隣接とみなす
+        before_core = re.sub(r"[^A-Za-z0-9一-龥ぁ-んァ-ヶー]+$",
+                             "", before)
+        after_core = re.sub(r"^[^A-Za-z0-9一-龥ぁ-んァ-ヶー]+",
+                            "", after)
+        jp_adj = bool(re.search(r"[一-龥ぁ-んァ-ヶー]$",
+                                before_core)) or bool(
+            re.match(r"[一-龥ぁ-んァ-ヶー]", after_core))
+        metric_adj = bool(
+            re.search(_METRIC_JP + r"$", before_core)
+            or re.match(_METRIC_JP, after_core)
+            or re.search(r"(?i)(?:^|[^A-Za-z])" + _METRIC_EN
+                         + r"(?:\s+(?:in|of))?$", before_core)
+            or re.match(r"(?i)" + _METRIC_EN + r"(?:$|[^A-Za-z])",
+                        after_core))
+        if tok in ("in", "of", "In", "Of"):
+            continue
+        # 桁語・通貨語は通常ラベルの一部として通さない。単位句
+        # として切り出された残りだけがここへ来る。Real Estate
+        # の real は通貨名ではない
+        if _en_unit_kind(tok) and not (
+                tok.lower() == "real"
+                and re.match(r"(?i)estate\b", after)):
+            return False
+        if len(tok) == 1:
+            # in K・in M等の桁略記は単位宣言として止める
+            if tok in "KMBTPEZY" and re.search(
+                    r"(?i)(?:^|[^A-Za-z])in$|\$$", before):
+                return False
+            # 事業A・売上X・M&Aは通す。指標名詞に付くSI記号
+            # （売上A・A売上・sales-A等）と小文字単一英字
+            # （売上a・sales-a等）は次元核として止める
+            if tok.islower():
+                # iPhone・eBayのような camelCase の先頭だけ通す
+                if not re.match(r"[A-Z][a-z]", after):
+                    return False
+                continue
+            if tok in _SI_SINGLE and metric_adj:
+                return False
+            # 売上V-Aのように和語の後に単一英字が区切りを挟んで
+            # 続く形も次元核として止める
+            if before and re.search(r"[一-龥ぁ-んァ-ヶー][A-Za-z]"
+                                    r"[^A-Za-z0-9一-龥ぁ-んァ-ヶー]$",
+                                    before) or \
+                    after and re.match(
+                        r"[^A-Za-z0-9一-龥ぁ-んァ-ヶー][A-Za-z]"
+                        r"(?:$|[^A-Za-z])", after) and jp_adj:
+                return False
+            continue
+        if tok in _NORMAL_EN:
+            continue
+        if re.fullmatch(r"[A-Z][a-z]", tok) and (jp_adj
+                                                  or metric_adj):
+            return False
+        if re.fullmatch(r"[A-Z][a-z]+", tok):
+            # 未知の英字語＋指標語（Bushel sales・sales in
+            # Bushel・Optimism sales等）は、通常名許可語彙に
+            # 無い限り fail-closed で止める一般形。地理名・
+            # 事業名・通常固有名詞は許可語彙で通す
+            _sing = {tok.lower(), tok.lower().removesuffix("s"),
+                     tok.lower().removesuffix("es")}
+            if tok.lower().endswith("ies"):
+                _sing.add(tok.lower()[:-3] + "y")
+            if not _sing & _NORMAL_WORD_EN \
+                    and not (tok.lower() == "real" and re.match(
+                        r"(?i)estate\b", after)) \
+                    and not re.fullmatch(r"[a-z]all", tok.lower()) \
+                    and not re.fullmatch(
+                        r"(?i)" + _METRIC_EN, tok):
+                return False
+            # Sales・Automotive等。売上Salesのような指標名詞＋
+            # 英字語と、Salesmwのような指標語＋小文字接尾は
+            # 次元核の形として止める
+            if re.search(_METRIC_JP + r"$", before_core):
+                return False
+            low = tok.lower()
+            if any(low.startswith(w) and len(low) - len(w) <= 4
+                   for w in ("sales", "revenue", "profit",
+                             "income")) and low not in _LOWER_EN:
+                return False
+            continue
+        if re.fullmatch(r"[a-z]+", tok):
+            if jp_adj or tok not in _LOWER_EN:
+                return False
+            continue
+        # 大文字語・混合ケース（SALESVA・abVA・SalesVA・NOx等）
+        return False
+    return True
+
+
+def _normal_name(name):
+    """ラベル名部分が通常形なら True。"""
+    s = unicodedata.normalize("NFKC", name or "").strip()
+    if not s or len(s) > 40:
+        return False
+    if re.search(r"[^一-龥ぁ-んァ-ヶーA-Za-z0-9・、&/ .\-]", s):
+        return False
+    if re.search(r"\d[A-Za-z]|[A-Za-z]\d[A-Za-z]", s) and not \
+            re.search(r"(?:IFRS|IAS|IFRIC)第\d+号|\d+株当たり", s):
+        return False
+    if "様" in re.sub(r"仕様|様子|多様|模様|様々|様式|様相", "", s):
+        return False
+    return _english_ok(s)
+
+
+def _bracket_unit_value(content):
+    """括弧内が等価接頭＋単位核＋等価接尾の形ならその値を返す。"""
+    core = content.strip()
+    prefix = r"(?:連結|個別|合計|当期|前期|円換算後|換算後|調整後|消去後|控除後)"
+    while True:
+        stripped = re.sub(r"^" + prefix + r"[・、,/]?", "", core)
+        stripped = re.sub(r"[・、,/]" + prefix + r"$", "", stripped)
+        if stripped == core:
+            break
+        core = stripped
+    if not core:
+        return None
+    return _unit_declaration_value(core)
+
+
+def _whitelist_label_units(t, original=None):
+    """通常宣言形・通常ラベル形なら単位集合を、でなければ None。
+
+    その他及び修正消去（百万円）のような列見出し単位後置形、
+    事業A（連結・百万円相当）のような等価接尾形、金額：百万円
+    のような宣言形は、名前部分が通常形で単位部分が単位文法に
+    一致する場合だけを通す。
+    """
+    if original and re.search(
+            r"[\[\]【】〔〕〈〉《》「」『』<>{}［］｛｝]", original):
+        return None
+    m = re.fullmatch(r"(.+?)[（(]([^（）()]+)[）)]", t)
+    if m and _normal_name(m.group(1)) and not (
+            # 日本目安（百万円）のように修飾の形で終わる名前は
+            # 通常の列見出し単位後置形として通さない
+            re.search(r"[安位値感的仮凡約概]$|[感的][A-Z0-9]$", m.group(1))
+            or re.search(r"[一-龥][ぁ-ん]+$", m.group(1))
+            and not re.search(r"(?:その他|もの|こと)$", m.group(1))):
+        v = _bracket_unit_value(m.group(2))
+        if v is not None:
+            return {v}
+    m = re.fullmatch(r"(金額|単位|金額単位|表示単位)[:：]"
+                     r"(.+?)(評価損|評価益|売上高|営業利益|"
+                     r"経常利益|純利益|残高|金額)?", t)
+    if m:
+        v = _bracket_unit_value(m.group(2))
+        if v is not None:
+            return {v}
+    if re.fullmatch(r"(?:連結|個別)?(?:合計|総計|計)", t):
+        return set()
+    m = re.fullmatch(r"(.+?)(?:連結|個別|合計|当期|前期|調整後|"
+                     r"換算後|円換算後|消去後|控除後)?("
+                     + _UNIT_CORE2 + r")"
+                     r"(相当|換算後|表示|単位|額|ベース|建て)", t)
+    if m and _normal_name(m.group(1)) and not \
+            re.search(r"\d$", m.group(1)) and \
+            (re.fullmatch(r"[一-龥]+(?:業|上|高|額|益|損|費|計|社|部|門)[A-Z]", m.group(1))
+             or re.search(r"(?:高|額|益|損|費|原価|残高|金額|計|"
+                          r"収益|資産|負債|資本|利益|損失|売上)$",
+                          m.group(1))
+             or m.group(1) in ("日本", "その他", "全社", "消去",
+                               "連結", "個別", "合計", "欧州",
+                               "海外", "国内", "アジア", "北米")
+             or m.group(1) in _NORMAL_EN
+             or m.group(1) in ("sales", "revenue")) and not \
+            re.search(r".+(?:連結|個別|合計|当期|前期|調整後|"
+                      r"換算後|消去後|控除後).+", m.group(1)):
+        v = _parse_unit_expr(m.group(2))
+        if v is not None:
+            return {v}
+    return None
+
+
+def _normal_label(text):
+    """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
+    s = unicodedata.normalize("NFKC", text or "").strip()
+    if not s or len(s) > 40 or "。" in s or \
+            re.search(r"とおり|です|ます|である|しております", s):
+        return True
+    if re.fullmatch(r"(?:平成|令和|昭和)?\d+年(?:\d+月(?:\d+日)?)?"
+                    r"(?:期|度|末|現在)?|\d{4}/\d{1,2}/\d{1,2}", s):
+        return True
+    # 次元そのものを名乗る形（株・株表示・世帯額・ha等）は
+    # 金額ラベルとして通さない
+    if re.fullmatch(r"(?:株|世帯|件|トン|㎡|㎥|ha|m2|m3)"
+                    r"(?:表示|額|単位)?", s):
+        return False
+    if re.search(r"\d[A-Za-z]|[A-Za-z]\d[A-Za-z]", s) and not \
+            re.search(r"(?:IFRS|IAS|IFRIC)第\d+号|\d+株当たり", s):
+        return False
+    # 数字＋単位核で終わるラベル（から欄補い1百万円・A1百万円等）
+    if re.search(r"\d(?:百万円|千円|億円|十億円|円)$", s) and not \
+            re.match(r"(?:金額|単位)[:：]", s):
+        return False
+    if "様" in re.sub(r"仕様|様子|多様|模様|様々|様式|様相", "", s):
+        return False
+    if re.search(r"[感的][A-Z](?:\(|$)", s):
+        return False
+    # 単位核と和語の間に英字を挟む形（だいたいX百万円・
+    # 百万円X目安等）は区切り挿入として止める
+    if re.search(r"(?:百万円|千円|億円|十億円)[A-Za-z]", s) or \
+            re.search(r"[一-龥ぁ-んァ-ヶー][A-Z]"
+                      r"(?:百万円|千円|億円|十億円|円)$", s):
+        return False
+    # 括弧は通常の丸括弧だけを通す（不一致・二重・他種は止める）
+    if re.search(r"[<>{}\[\]【】〔〕〈〉《》「」『』^~`@#*+=|\\]",
+                 s) and re.search(r"\d|[A-Za-z]|百万円|千円|億円|円",
+                                  s):
+        return False
+    if s.count("(") != s.count(")") or "((" in s or "))" in s:
+        return False
+    brackets = re.findall(r"\(([^()]*)\)", s)
+    if len(brackets) > 1 and any(
+            not re.fullmatch(r"注\d*|※\d*|連結|個別|その他|"
+                             r".*年.*月.*日.*|自.*至.*", c)
+            and _bracket_unit_value(c) is None for c in brackets):
+        return False
+    for content in brackets:
+        # 括弧内の単一英字語は単位宣言の位置にあるため、
+        # 通常名許可語彙・指標語・通常略語以外は止める
+        # （事業A（Rod）・事業A（Bushel）等。Japan・Other・
+        # Total等の通常名は許可語彙で通す）
+        if re.search(r"[A-Za-z]", content) and \
+                _bracket_unit_value(content) is None and \
+                content.strip() not in _NORMAL_EN and not \
+                (re.fullmatch(r"[A-Za-z]+", content.strip())
+                 and (content.strip().lower()
+                      in _NORMAL_WORD_EN
+                      or re.fullmatch(
+                          r"(?i)" + _METRIC_EN,
+                          content.strip()))):
+            return False
+    name = re.sub(r"\([^()]*\)", "", s)
+    if name and not _normal_name(name.rstrip("：:")):
+        # 宣言形（単位：百万円等）の名前部分は宣言語として通す
+        if not re.fullmatch(r"(?:単位|金額単位|表示単位|金額|通貨)"
+                            r"[:：]?", name):
+            return False
+    return _english_ok(s)
+
+
+_LABEL_UNITS_CACHE = {}
+
+
 def _label_units(texts):
+    # 同じラベルの単位判定は実書類で繰り返し現れるため保持する
+    if len(texts) == 1:
+        cached = _LABEL_UNITS_CACHE.get(texts[0])
+        if cached is not None:
+            return set(cached)
+        result = _label_units_uncached(texts)
+        if len(_LABEL_UNITS_CACHE) > 200000:
+            _LABEL_UNITS_CACHE.clear()
+        _LABEL_UNITS_CACHE[texts[0]] = frozenset(result)
+        return result
+    return _label_units_uncached(texts)
+
+
+def _label_units_uncached(texts):
     """ラベル群に明示された単位の集合（係数または別次元文字列）。"""
     units = set()
     for text in texts:
+        # 通常名許可語彙だけからなる英字ラベル（Brazil・
+        # Egypt・Denmark・Canada・Hong Kong・Middle East・
+        # North America等）は、偶然の単位分割（den+mark・
+        # can+ada・brazilの接着分割、末尾の単一英字次元核）
+        # で止めず通常ラベルとして通す
+        _toks = re.findall(r"[A-Za-z]+", text or "")
+        if _toks and re.fullmatch(
+                r"[A-Za-z][A-Za-z &/\-']*", (text or "").strip()) \
+                and all(re.fullmatch(r"[A-Z][a-z]+|[a-z]+", t)
+                        or t in _NORMAL_EN for t in _toks) \
+                and all(t.lower() in _NORMAL_WORD_EN
+                        or t.lower().removesuffix("s")
+                        in _NORMAL_WORD_EN
+                        or t.lower() in ("in", "of", "and", "the")
+                        or re.fullmatch(r"(?i)" + _METRIC_EN, t)
+                        or t in _NORMAL_EN for t in _toks):
+            continue
+        # 英字単位句は位置によらず切り出して単位として照合し、
+        # 残りのラベルは通常の判定へ回す（句と括弧単位が競合
+        # すれば単位集合に両方が入り不一致で止まる）
+        phrase = _english_unit_phrase(text)
+        if phrase is not None:
+            value, rest = phrase
+            units.add(value)
+            units |= _label_units_uncached([rest])
+            continue
         t = _norm_unit_text(text).rstrip("。")
+        # 通常宣言形・通常ラベル形の許可形だけをそのまま通し、
+        # 許可形外のラベルは修飾・次元核の言い換えによらず止める
+        white = _whitelist_label_units(t, text)
+        if white is not None:
+            units |= white
+            continue
+        if not _normal_label(text):
+            units.add(f"unknown:{t}")
         # 括弧書き: 単位宣言の位置にある括弧だけを解釈する
         for content in _BRACKET_RE.findall(t):
             v = _unit_declaration_value(content)
             if v is not None:
                 units.add(v)
+        # 括弧書きの修飾＋単位核（日本（目安）百万円相当等）は
+        # 括弧内が等価接頭でない限り止める
+        m = re.search(
+            _BRACKET_OPEN
+            + r"([^）)］\]」』〉》〕｝}>\u3011\u3017\u3019"
+            r"\u301b\u301e\u301f\ufe5a\ufe5c\ufe5e\uff63"
+            r"＞»›]*)" + _BRACKET_CLOSE
+            + r"[・、,，;；:：=〜~—\-－/／|｜_→+＋*＊×&＃#@＠]*"
+            r"(?:" + _UNIT_PREFIX
+            + r"[・、,，;；:：=〜~—\-－/／|｜_→+＋*＊×&＃#@＠]*)?"
+            + _UNIT_CORE2
+            + r"(?:相当|換算後|換算|建て|ベース|額|単位|表示)?",
+            t)
+        if m and not re.fullmatch(
+                r"(?:" + _UNIT_PREFIX
+                + r"|[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+)+",
+                m.group(1)):
+            units.add(f"unknown:{m.group(0)}")
+        # 修飾＋括弧内単位核（日本目安（百万円相当）等）は
+        # 括弧の前の和語列が修飾の形なら止める
+        m = re.search(
+            r"^(.+?)" + _BRACKET_OPEN + r"(?:" + _UNIT_PREFIX
+            + r"[・、,，;；:：=〜~—\-－/／|｜_]*)?"
+            + _UNIT_CORE2
+            + r"(相当|換算後|換算|建て|ベース|額|単位|表示|"
+            r"程度|弱|ほど|くらい|ぐらい|前後|概ね|おおむね|"
+            r"ほぼ|約|大体|近く|水準|推定|強)?"
+            + _BRACKET_CLOSE + r"$", t)
+        if m:
+            seg = re.sub(r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "",
+                          m.group(1))
+            wm = re.search(r"([一-龥ァ-ヶーぁ-ん]+)$", seg)
+            if wm and not seg.endswith(
+                    ("金額", "残高", "構成比", "割合", "比率",
+                     "百分比", "百分率", "高", "額", "益", "損",
+                     "費", "原価", "計")) and not re.fullmatch(
+                    _UNIT_PREFIX, seg) and (
+                    re.search(r"[0-9A-Za-z]", seg[:wm.start()])
+                    or len(wm.group(1)) >= 1):
+                units.add(f"unknown:{m.group(0)}")
+        # 括弧内修飾＋単位核・次元核（日（目安株表示）等）は
+        # 括弧内の核の前に等価接頭以外の和語があれば止める
+        for content in _BRACKET_RE.findall(t):
+            if content.strip().lower() in _NORMAL_WORD_EN:
+                continue
+            if re.fullmatch(
+                    r"(?:" + _UNIT_PREFIX
+                    + r"[・、,，;；:：=〜~—\-－/／|｜_]*)?"
+                    + _UNIT_CORE2
+                    + r"(?:相当|換算後|換算|建て|ベース|額|"
+                    r"単位|表示)?", content) or \
+                    isinstance(_parse_unit_expr(content), int):
+                continue
+            m = re.search(
+                r"^(.+?)((?:" + _UNIT_CORE2 + r"|"
+                + _UNIT_DIMENSION + r")"
+                r"(?:相当|換算後|換算|建て|ベース|額|単位|"
+                r"表示)?)$", content)
+            if m and not re.fullmatch(
+                    r"(?:" + _UNIT_PREFIX
+                    + r"|[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+)+",
+                    m.group(1)):
+                units.add(f"unknown:{content}")
         # 宣言語つきの形（金額単位：円・単位は円等）は位置を問うが、
         # 値は単位表現の範囲だけを取り、後続の文を混ぜない
         for m in re.finditer(
@@ -1548,7 +3275,9 @@ def _label_units(texts):
                 r"通貨)[:：=は](" + _UNIT_CORE_RE
                 + r"|¥[^、。）)］\]」』〉》〕｝}>]{1,6})"
                 r"(?=$|[、。）)］\]」』〉》〕｝}>]|です|であります|"
-                r"である|しております|しています|を|に|は|が)", t):
+                r"である|しております|しています|を|に|は|が|"
+                r"評価損|評価益|売上高|営業利益|経常利益|純利益|"
+                r"残高|金額)", t):
             v = _parse_unit_expr(m.group(1))
             if v is not None:
                 units.add(v)
@@ -1609,6 +3338,243 @@ def _label_units(texts):
                       bare)
         if m:
             units.add(f"unknown:{m.group(1)}")
+        # 括弧なしで単位核＋等価接尾文法外の後続が末尾に付く
+        # 形（事業A個別千株程度、閉じ括弧で括弧外に残った
+        # 次元核等）も止める
+        bare2 = bare.rstrip(")］」』〉》〕｝}>】〗〙〛﹚﹜）")
+        m = re.search(
+            r"((?:\d+(?:\.\d+)?(?:千|百|十)(?:兆|億|万)?|"
+            r"(?:\d+(?:\.\d+)?)?(?:兆|億|万)|"
+            r"[一二三四五六七八九十百千]+(?:兆|億|万)?)(?:"
+            + _UNIT_CURRENCY + r"|" + _UNIT_FOREIGN
+            + r"|" + _UNIT_DIMENSION + r")|%|ポイント)(.*)$",
+            bare2)
+        if m and not re.search(
+                r"(?:年|月|日|週|時間|分|秒)$", m.group(1)):
+            # 単位核直前に等価接頭があり、その後に修飾等の
+            # 残余が挟まる形（連結おおむね百万円相当等）は止める
+            before = bare2[:m.start()]
+            pm = None
+            for pm in re.finditer(_UNIT_PREFIX, before):
+                pass
+            residue = ""
+            # 修飾語は列挙せず、ラベル名（英数字を含む）の後に
+            # 付く短い和語を修飾として扱う（事業A目安・
+            # 事業Aアバウト等）。等価接頭と区切りだけが前置する
+            # 場合だけ通す
+            def _modifier_tail(seg):
+                seg = re.sub(
+                    r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "", seg)
+                seg = re.sub(r"[0-9]+$", "", seg)
+                wm = re.search(r"([一-龥ァ-ヶーぁ-ん]+)$", seg)
+                # 単位核の前の和語はラベル名か修飾か区別
+                # できない（日目安百万円・日本凡百万円等）ため、
+                # 和語があれば止める。括弧書きの単位宣言
+                # （日本（百万円）等）は対象外
+                return bool(wm)
+            if re.search(
+                    r"(?:金額|単位|通貨)[:：=]$",
+                    before.rstrip()):
+                residue = ""
+            elif pm:
+                residue = re.sub(
+                    r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "",
+                    before[pm.end():])
+                if not residue and (
+                        re.search(
+                            r"(?:[ぁ-ん]{2,}|"
+                            + _UNIT_FRONT_MODIFIER + r")$",
+                            re.sub(
+                                r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+$",
+                                "", before[:pm.start()]))
+                        or _modifier_tail(before[:pm.start()])):
+                    # 修飾＋接頭（目安連結百万円相当等）
+                    residue = "modifier"
+            elif _modifier_tail(before) or re.search(
+                    _UNIT_FRONT_MODIFIER + r"$", re.sub(
+                        r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+$", "",
+                        before)):
+                # 修飾だけ・修飾＋区切り（目安・百万円相当等）
+                residue = "modifier"
+            if residue:
+                units.add(f"unknown:{m.group(0)}")
+            elif m.group(2):
+                if re.fullmatch(_UNIT_SUFFIX, m.group(2)):
+                    v = _parse_unit_expr(m.group(1))
+                    if v is not None:
+                        units.add(v)
+                elif re.match(
+                        r"(?:程度|相当|換算|建て|ベース|水準|推定|"
+                        r"弱|ほど|くらい|ぐらい|前後|概ね|"
+                        r"おおむね|ほぼ|約|大体|近く|見込み|"
+                        r"あいまい|強)", m.group(2)):
+                    units.add(f"unknown:{m.group(0)}")
+            elif re.search(_UNIT_DIMENSION + r"$", m.group(1)):
+                # 後続なしの次元核（閉じ括弧で括弧外に残った
+                # 千株等）も表単位との照合へ渡す
+                v = _parse_unit_expr(m.group(1))
+                if v is not None:
+                    units.add(v)
+        # 和語＋倍率なし外貨核・次元核＋等価接尾で終わる形
+        # （日本米ドル・日本株表示等）も止める
+        m = re.search(
+            r"^(.*?)(" + _UNIT_FOREIGN_BASE
+            + r"(?:相当|換算後|換算|建て|ベース|額|単位|表示|"
+            r"程度|弱|ほど|くらい|ぐらい|前後|概ね|おおむね|"
+            r"ほぼ|約|大体|近く|水準|推定|強)?|"
+            + _UNIT_DIMENSION
+            + r"(相当|換算後|換算|建て|ベース|額|単位|表示|"
+            r"程度|弱|ほど|くらい|ぐらい|前後|概ね|おおむね|"
+            r"ほぼ|約|大体|近く|水準|推定|強)?)"
+            r"$", bare2)
+        _dim_min = 1
+        if m and m.group(1) and not re.search(
+                r"(?:金額|単位|通貨)[:：=]$",
+                m.group(1).rstrip()) and not re.fullmatch(
+                    r"(?:" + _UNIT_PREFIX
+                    + r"|[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+)+",
+                    m.group(1)) and len(re.sub(
+                        r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+", "",
+                        m.group(1))) >= _dim_min and not re.search(
+                        r"(?:年度|月期|全社|本社|移行日|基準日|"
+                        r"発行日|決算日|開始日|終了日|"
+                        r"\d+年\d+月\d+日)$",
+                        bare2):
+            if bare2 != "日本":
+                units.add(f"unknown:{m.group(0)}")
+        m = re.search(
+            r"(" + _UNIT_DIMENSION + r")"
+            r"(程度|相当|換算後|換算|建て|ベース|水準|推定|"
+            r"弱|ほど|くらい|ぐらい|前後|概ね|おおむね|ほぼ|"
+            r"約|大体|近く).*$", bare2)
+        if m and not m.group(1) in ("年", "月", "日", "週",
+                                    "時間", "分", "秒"):
+            units.add(f"unknown:{m.group(0)}")
+        # 接頭＋倍率なし次元核＋任意後続（個別株見込み・
+        # 個別株・個別トン等。件数名詞の次元＋数は除く）と、
+        # 閉じ括弧の後に残った次元核（個別」株等）
+        m = re.search(
+            _UNIT_PREFIX + r"[・、,，;；:：=〜~—\-－/／|｜_]*"
+            r"(" + _UNIT_DIMENSION + r")(.*)$", bare2)
+        if m and not m.group(1) in ("年", "月", "日", "週",
+                                    "時間", "分", "秒") and not (
+                m.group(2).startswith("数") and not re.search(
+                    r"程度|相当|換算|弱|ほど|くらい|前後|概ね|"
+                    r"おおむね|ほぼ|約", m.group(2)[1:])):
+            units.add(f"unknown:{m.group(0)}")
+        m = re.search(
+            r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん（(\[［{｛<＜「『]"
+            r"(" + _UNIT_DIMENSION
+            + r")(.*)$", t)
+        if m and not m.group(1) in ("年", "月", "日", "週",
+                                    "時間", "分", "秒"):
+            units.add(f"unknown:{m.group(0)}")
+        # 引用符括弧の単位核＋後置修飾（“百万円”目安等）と
+        # 単位核＋引用符括弧修飾（百万円“目安”等）
+        m = re.search(
+            r"[“‘‚＂\"\'⟨⟦｟〚‹«〖]" + _UNIT_CORE2
+            + r"([一-龥ァ-ヶーぁ-ん]*)"
+            r"[”’＂\"\'⟩⟧｠〛›»〗]"
+            r"[・、,，;；:：=〜~—\-－/／|｜_→+＋*＊×&＃#@＠]*"
+            r"([一-龥ァ-ヶーぁ-ん]*)$", t)
+        if m and (m.group(1) and not re.fullmatch(
+                _UNIT_SUFFIX, m.group(1))
+                or m.group(2) and not re.fullmatch(
+                    _UNIT_SUFFIX, m.group(2))):
+            units.add(f"unknown:{m.group(0)}")
+        m = re.search(
+            r"(?:" + _UNIT_CORE2 + r"|" + _UNIT_DIMENSION
+            + r")[・、,，;；:：=〜~—\-－/／|｜_→+＋*＊×&＃#@＠]*"
+            r"[“‘‚＂\"\'⟨⟦｟〚‹«〖]([^”’＂\"\'⟩⟧｠〛›»〗]*)"
+            r"[”’＂\"\'⟩⟧｠〛›»〗]"
+            r"[・、,，;；:：=〜~—\-－/／|｜_→+＋*＊×&＃#@＠]*"
+            r"(?:相当|換算後|換算|建て|ベース|額|単位|表示)?$",
+            t, re.IGNORECASE)
+        if m and not re.fullmatch(
+                r"(?:" + _UNIT_PREFIX
+                + r"|[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+)+",
+                m.group(1)):
+            units.add(f"unknown:{m.group(0)}")
+        # 単位核＋後置修飾（千円目安・株目安・%目安等）は
+        # 後続が等価接尾文法に一致しない限り止める。次元核＋
+        # 数（株式数等）の件数名詞は対象外
+        for src in [bare2, *_BRACKET_RE.findall(t)]:
+            if re.search(r"(?:金額|単位|通貨)[:：]", src) or \
+                    re.search(r"(?:比率|割合|構成比|百分比|"
+                              r"百分率)$", src):
+                continue
+            for pos in range(len(src)):
+                m = re.match(
+                    r"(" + _UNIT_CORE2 + r"|" + _UNIT_DIMENSION
+                    + r")([・、,，;；:：=〜~—\-－/／|｜_→+＋*＊"
+                    r"×&＃#@＠]*)"
+                    r"([一-龥ァ-ヶーぁ-ん]+[0-9A-Za-z]?)$",
+                    src[pos:])
+                if not m:
+                    continue
+                core, tail = m.group(1), m.group(3)
+                if re.search(r"[×&＃#@＠]", m.group(2)):
+                    units.add(f"unknown:{src}")
+                    break
+                if re.fullmatch(_UNIT_SUFFIX, tail) or \
+                        core == "百分" and tail in ("比", "率") \
+                        or core == "円" and tail == "安" and \
+                        src != bare2:
+                    continue
+                if tail == "数" and re.fullmatch(
+                        _UNIT_DIMENSION, core):
+                    continue
+                pm = re.match(_UNIT_PREFIX, src)
+                if pm and pos < pm.end():
+                    continue
+                if re.match(_UNIT_PREFIX, src[pos:]):
+                    continue
+                if re.fullmatch(_UNIT_DIMENSION, core) and (
+                        pos > 0 and re.search(
+                            r"[一-龥ァ-ヶーぁ-ん]$", src[:pos])
+                        and not (len(tail) == 2 and core not in
+                                 "年月日週分秒度部"
+                                 or re.search(
+                                     r"(?:金額|高|額|益|損|費)$",
+                                     src[:pos])
+                                 or re.search(r"[0-9A-Za-z]",
+                                              core))
+                        or core in "年月日週分秒度"
+                        and len(tail) == 1
+                        or len(tail) == 1 and re.fullmatch(
+                            _UNIT_DIMENSION, tail)):
+                    continue
+                units.add(f"unknown:{src}")
+                break
+        # 単位核＋括弧書き修飾（百万円（目安）・株（目安）等）
+        m = re.search(
+            r"(?:" + _UNIT_CORE2 + r"|" + _UNIT_DIMENSION
+            + r")[・、,，;；:：=〜~—\-－/／|｜_→+＋*＊×&＃#@＠]*"
+            + _BRACKET_OPEN
+            + r"(.*)"
+            + r"(?:" + _BRACKET_CLOSE + r"|[”’])"
+            + r"[・、,，;；:：=〜~—\-－/／|｜_→+＋*＊×&＃#@＠]*"
+            r"(?:相当|換算後|換算|建て|ベース|額|単位|表示)?$",
+            t, re.IGNORECASE)
+        if m and not re.fullmatch(
+                r"(?:" + _UNIT_PREFIX
+                + r"|[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]+)+",
+                m.group(1)):
+            units.add(f"unknown:{m.group(0)}")
+        # 括弧単位＋後置修飾（事業A（百万円）ほぼ等）
+        m = re.search(
+            _BRACKET_OPEN + r"(?:" + _UNIT_PREFIX
+            + r"[・、,，;；:：=〜~—\-－/／|｜_]*)?"
+            + _UNIT_CORE2
+            + r"(?:相当|換算後|換算|建て|ベース|額|単位|表示)?"
+            + _BRACKET_CLOSE
+            + r"[・、,，;；:：=〜~—\-－/／|｜_→+＋*＊×&＃#@＠]*"
+            r"([一-龥ァ-ヶーぁ-ん]+)$", t)
+        if m and not re.fullmatch(_UNIT_SUFFIX, m.group(1)):
+            units.add(f"unknown:{m.group(0)}")
+    # 円係数が複数競合するラベルは一方を選ばず止める
+    if len({u for u in units if isinstance(u, int)}) > 1:
+        units.add("unknown:unit-conflict")
     return units
 
 
@@ -1629,28 +3595,21 @@ def _segment_unit(label_texts, header, rows, inherited, context=None):
     units = set()
     for label in label_texts:
         for u in _label_units([label]):
-            # 百分比（％）・件数（件）のように次元そのものを名乗る
-            # 列は金額列とは別次元の列として変換側で扱うため、
-            # 金額の表単位との不一致には数えない。事業A（％）の
-            # ように金額列のラベルに他次元が付く形は数える
+            # 百分比（％）・株式数（株）のように次元そのものを
+            # 名乗る列・行は金額列とは別次元として変換側で扱う
+            # ため、金額の表単位との不一致には数えない。
+            # 事業A（％）・体積（㎥）のように金額列のラベルに
+            # 他次元が付く形は数えて止める
             if u == "unknown:%" and re.search(
                     r"百分比|百分率|構成比|割合|比率|率|比", label or ""):
                 continue
             if isinstance(u, str) and u.startswith("unknown:") and \
-                    _dimension_unit(u[len("unknown:"):]) and \
-                    _DIMENSION_NOUN_RE.search(re.sub(
-                        r"[（(][^）)]*[）)]\s*$", "",
-                        _norm_unit_text(label or ""))):
-                continue
-            if isinstance(u, str) and u.startswith("unknown:") and \
-                    _norm_unit_text(label).strip(
-                        "()[]{}<>") == u.rsplit(":", 1)[1]:
-                continue
-            if isinstance(u, str) and u.startswith("unknown:") and \
-                    re.search(r"件数|人数|社数|個数|名数|株式数|株数",
-                              label or "") and \
-                    u.rsplit(":", 1)[1] in ("件", "人", "社", "個",
-                                            "名", "株"):
+                    re.search(r"件数|人数|社数|個数|名数|株式数|株数|"
+                              r"従業員数|店舗数|台数|世帯数|戸数|"
+                              r"頭数|回数|口数|席数|室数|棟数|筆数|"
+                              r"本数|枚数|ポイント数|オプション数|"
+                              r"子会社数", label or "") and \
+                    _dimension_unit(u[len("unknown:"):]):
                 continue
             units.add(u)
     unit = None
@@ -1849,9 +3808,19 @@ def _parse_grid_rows(rows, inherited_unit):
                      for u in label_units
                      if isinstance(u, str)
                      and u.startswith("unknown:")} - {None}
+        label_unit_mismatch = bool(
+            unit and any(isinstance(u, int) and u != unit
+                         for u in label_units)
+            and re.search(
+                r"(?:\d+(?:\.\d+)?|[MKGT])"
+                r"(?:百万円|千円|億円|十億円|円)", header_text)
+            and not re.search(r"相当|換算", header_text))
         yen_head = bool(any(isinstance(u, int) for u in label_units)
                         or any(c in tb.UNITS for c in header_cells)) \
-            and not ratio_leaf
+            and not ratio_leaf and not label_unit_mismatch \
+            and not any(
+                isinstance(u, str) and u.startswith("unknown:")
+                for u in label_units)
         # 次元名詞の見出しでも、円単位を明示する列（環境
         # エネルギー（百万円）等）は金額列である
         dimension_noun = bool(_DIMENSION_NOUN_RE.search(re.sub(
@@ -1970,6 +3939,16 @@ def _parse_grid_rows(rows, inherited_unit):
             col_dim.append(noun_m.group(1) if noun_m else None)
         if j == 0 or note_col or not kinds or numeric * 2 < len(kinds):
             col_kind.append("label" if j == 0 else "text")
+        elif (any(_dimension_unit(u[len("unknown:"):]) is None
+                 for u in label_units
+                 if isinstance(u, str)
+                 and u.startswith("unknown:"))
+                or label_unit_mismatch) and not yen_head:
+            # 見出し単位が等価と確定できない列（個別株程度・
+            # 暫定百万円相当等）は表単位の金額列として読まない
+            col_kind.append("decimal" if foreign_col or
+                            any(k == "decimal" for k in kinds)
+                            else "count")
         elif foreign_col and not ratio_col:
             # 外貨宣言列は割合・件数行が過半でも percent/count 列へ
             # 再分類しない。外貨の印刷値を decimal として保持し、
