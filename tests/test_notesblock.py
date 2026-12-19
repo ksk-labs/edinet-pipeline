@@ -1892,6 +1892,54 @@ class NotesBlockRemainderTest(unittest.TestCase):
                 or tables[0]["columns"][1]["kind"] != "amount"
                 or tables[0]["rows"][0]["cells"][1] != 100_000_000,
                 cell)
+        # 英字の桁語・通貨語は完全な単位句でない限り位置・
+        # 大小文字によらず止める（列見出し・行ラベル・注記）
+        for label in ("sales in thousands", "sales in billions",
+                      "revenue in thousands", "事業A in thousands",
+                      "thousands sales", "sales thousands",
+                      "in thousands", "thousand yen sales",
+                      "USD sales", "EUR sales", "JPY sales",
+                      "dollar sales", "US dollar sales",
+                      "euro sales", "pound sales", "won sales",
+                      "yuan sales", "sales in pounds",
+                      "Sales in Thousands", "Dollar Sales",
+                      "Usd Sales", "Rupee Sales", "sales in millions",
+                      "sales in K", "sales in 000",
+                      "thousands of dollars sales"):
+            for rows in (
+                    [["", label, "事業B", "計", "連結"],
+                     ["売上高", "100", "50", "150", "150"]],
+                    [["", "事業A", "事業B", "計", "連結"],
+                     [label, "100", "50", "150", "150"]]):
+                result = _parse(seg_head + _table(rows))
+                self.assertEqual(result["segments"], [], label)
+            body = ("<p>1．注記</p><p>（単位：百万円）</p>"
+                    + _table([["", label], ["現金", "100"],
+                              ["合計", "100"]])
+                    + "<p>2．セグメント情報</p>"
+                    "<p>当社は単一セグメントであります。</p>")
+            tables = self._tables(_parse(body))
+            self.assertTrue(
+                not tables
+                or tables[0]["columns"][1]["kind"] != "amount"
+                or tables[0]["rows"][0]["cells"][1] != 100_000_000,
+                label)
+        # 完全な単位句は表単位と照合して通し、食い違えば止める
+        for label in ("sales in millions of yen", "millions of yen",
+                      "million yen sales", "North America",
+                      "United States", "sales", "revenue", "Sales",
+                      "Real Estate"):
+            rows = [["", label, "事業B", "計", "連結"],
+                    ["売上高", "100", "50", "150", "150"]]
+            result = _parse(seg_head + _table(rows))
+            self.assertEqual(len(result["segments"]), 1,
+                             (label, result["problems"]))
+        rows = [["", "million yen sales", "事業B", "計", "連結"],
+                ["売上高", "100", "50", "150", "150"]]
+        result = _parse(
+            "<p>1．セグメント情報</p><p>当連結会計年度</p>"
+            "<p>（単位：千円）</p>" + _table(rows))
+        self.assertEqual(result["segments"], [])
         # 通常形は通す（列見出し単位後置形を含む）
         for label in ("事業A（百万円）", "営業利益（百万円）",
                       "その他及び修正消去（百万円）",
