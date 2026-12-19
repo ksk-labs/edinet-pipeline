@@ -2009,7 +2009,15 @@ class NotesBlockRemainderTest(unittest.TestCase):
                       "Mancusprofits", "Croeseidrevenues",
                       "Mancus Fees", "収入Mancus",
                       "売上高マンカス", "マンカス売上高",
-                      "売上高斤"):
+                      "売上高斤",
+                      "ドドランスで表示した売上高",
+                      "単位がドドランス売上高",
+                      "斤を単位とする売上高",
+                      "斤-ベース売上高",
+                      "斤・表示売上高",
+                      "斤で換算した売上高",
+                      "単位は斤売上高",
+                      "壱斤", "膳表示", "US D sales"):
             for rows in (
                     [["", label, "事業B", "計", "連結"],
                      ["売上高", "100", "50", "150", "150"]],
@@ -2050,7 +2058,9 @@ class NotesBlockRemainderTest(unittest.TestCase):
                       "Japan total sales", "Hong Kong",
                       "Middle East", "Totalsales", "Japansales",
                       "Operatingincome", "百分比",
-                      "Japan Charges", "日本収入"):
+                      "Japan Charges", "日本収入",
+                      "部門による売上高", "店舗での売上高",
+                      "部門基準売上高"):
             rows = [["", label, "事業B", "計", "連結"],
                     ["売上高", "100", "50", "150", "150"]]
             result = _parse(seg_head + _table(rows))
