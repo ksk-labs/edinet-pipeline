@@ -1924,7 +1924,14 @@ class NotesBlockRemainderTest(unittest.TestCase):
                       "Undecillion sales",
                       "Tenfold million yen sales",
                       "Third million yen sales",
-                      "10 (million yen) sales"):
+                      "10 (million yen) sales",
+                      "Laari sales", "Chetrum sales",
+                      "Centesimo sales", "Copsales",
+                      "Milliondollarsales", "Dollarassets",
+                      "Horsepower sales", "Squaremeters sales",
+                      "Megapixels sales",
+                      "Quattuordecillion sales",
+                      "Centillion sales"):
             for rows in (
                     [["", label, "事業B", "計", "連結"],
                      ["売上高", "100", "50", "150", "150"]],

@@ -1642,7 +1642,13 @@ _SCALE_FACTOR_EN = {"ten": 10, "hundred": 100, "thousand": 1000,
              "zetta": 10 ** 21, "yotta": 10 ** 24,
              "ronna": 10 ** 27, "quetta": 10 ** 30,
              "undecillion": 10 ** 36, "duodecillion": 10 ** 39,
-             "tredecillion": 10 ** 42, "vigintillion": 10 ** 63,
+             "tredecillion": 10 ** 42, "quattuordecillion": 10 ** 45,
+             "quindecillion": 10 ** 48, "sexdecillion": 10 ** 51,
+             "septendecillion": 10 ** 54,
+             "octodecillion": 10 ** 57,
+             "novemdecillion": 10 ** 60,
+             "vigintillion": 10 ** 63, "centillion": 10 ** 303,
+             "deka": 10,
              "milliard": 10 ** 9, "billiard": 10 ** 15,
              "trilliard": 10 ** 21,
              "mn": 10 ** 6, "mm": 10 ** 6, "bn": 10 ** 9,
@@ -1690,7 +1696,13 @@ _CURRENCY_NAME_EN = {
     "meticais", "hryvni", "att", "toea", "sene", "seniti",
     "pesewa", "kobo", "ngwee", "butut", "agora", "agorot",
     "piaster", "piastre", "millieme", "millimes", "luma",
-    "avo", "centesimi", "khoums",
+    "avo", "centesimi", "khoums", "laari", "chetrum", "pya",
+    "hao", "mongo", "kurus", "qindarka", "qindarke",
+    "eyrir", "aurar", "iraimbilanja", "tiyin", "centesimo",
+    "khoum", "lepta", "ducat", "doubloon", "farthing",
+    "halfpenny", "sixpence", "threepence", "groschen",
+    "kreuzer", "stiver", "pistole", "rixdollar", "thaler",
+    "taler", "gulden", "sovereign", "heller", "kuruslar",
 }
 # 次元名詞・補助単位。金額の単位ではないため、通常ラベル
 # としては通さず unknown で止める
@@ -1712,6 +1724,17 @@ _DIMENSION_EN = {
     "kilowatt", "megawatt", "gigawatt", "terawatt",
     "mbps", "gbps", "kbps", "tbps", "zillion", "gazillion",
     "bajillion", "jillion", "squillion", "googol",
+    "googolplex", "horsepower", "decibel", "pixel",
+    "megapixel", "bit", "kilobit", "megabit", "gigabit",
+    "terabit", "kibi", "mebi", "gibi", "tebi", "pebi",
+    "rpm", "squaremeter", "squaremetre", "cubicmeter",
+    "cubicmetre", "squarefoot", "squarefeet", "squareinch",
+    "squarekilometer", "squareyard", "squaremile",
+    "cubicfoot", "cubicfeet", "cubicinch", "basispoint",
+    "lightyear", "lumen", "parsec", "angstrom", "knot",
+    "farad", "becquerel", "sievert", "katal", "lux",
+    "candela", "steradian", "radian", "hertz", "joule",
+    "volt", "ohm", "henry", "gray",
 }
 # 単位句に隣接する数値倍率の英字数詞（Half million yen等）
 _MULT_WORD_EN = {
@@ -1807,23 +1830,44 @@ def _en_unit_kind(tok):
         if base.upper() in _CODE_EN and (
                 tok[0].isupper() or base in _MAJOR_CODE_EN):
             return ("currency", 1 if base == "jpy" else None)
-    # 単位語どうし・単位語と指標語の接着複合（Dollarsales・
-    # Millionyens・Kilowatts等）は等価と確定せず止める
+    # 単位語・通貨コード・指標語の接着複合（Dollarsales・
+    # Copsales・Salesmillion・Milliondollarsales等）は、
+    # 要素数・順序によらず等価と確定せず止める。語全体が
+    # 単位語・コード・指標語の列に分割できる場合だけ読む
     unit_words = (set(_SCALE_FACTOR_EN) | _CURRENCY_NAME_EN
-                  | _DIMENSION_EN | _MAJOR_CODE_EN)
-    for i in range(2, len(low) - 1):
-        left, right = low[:i], low[i:]
-        rights = {right}
-        if right.endswith("ies"):
-            rights.add(right[:-3] + "y")
-        if right.endswith("es"):
-            rights.add(right[:-2])
-        if right.endswith("s"):
-            rights.add(right[:-1])
-        if left in unit_words and rights & (
-                unit_words | {"sales", "revenue", "profit",
-                              "income"}):
-            return ("currency", None)
+                  | _DIMENSION_EN
+                  | {c.lower() for c in _CODE_EN})
+    glue_words = unit_words | {
+        "sales", "revenue", "profit", "income", "earnings",
+        "assets", "liabilities", "equity", "cash", "total",
+        "other", "segment", "business"}
+
+    def _glue_base(part):
+        cands = {part}
+        if part.endswith("ies"):
+            cands.add(part[:-3] + "y")
+        if part.endswith("es"):
+            cands.add(part[:-2])
+        if part.endswith("s"):
+            cands.add(part[:-1])
+        return cands
+
+    # 到達位置ごとに (要素数, 単位要素を含むか) を保持する
+    reach = {0: {(0, False)}}
+    for i in range(len(low)):
+        if i not in reach:
+            continue
+        for j in range(i + 2, len(low) + 1):
+            cands = _glue_base(low[i:j])
+            if not cands & glue_words:
+                continue
+            is_unit = bool(cands & unit_words)
+            for count, has_unit in reach[i]:
+                reach.setdefault(j, set()).add(
+                    (count + 1, has_unit or is_unit))
+    if any(count >= 2 and has_unit
+           for count, has_unit in reach.get(len(low), ())):
+        return ("currency", None)
     # 単一英字＋通貨語の接着形（Myen・Byen・Busd・Ayen等）。
     # SI 接頭辞として読める円だけ係数を返し、それ以外は
     # 等価と確定せず止める。複数形（Myens・Gourdes等）も
