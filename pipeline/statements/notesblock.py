@@ -1809,6 +1809,7 @@ _NORMAL_WORD_EN = set(
     "bogota quito lapaz asuncion montevideo brasilia "
     "saopaulo riodejaneiro caracas georgetown "
     "paramaribo cayenne kingston nassau domingo juan "
+    "salesforce millionaire dollhouse estate "
     "city addis ababa salaam phnom port santo san".split())
 
 # 英字の単位・通貨語は有限で閉じた類（桁語・通貨名・通貨
@@ -1929,6 +1930,11 @@ for _i, _stem in enumerate(
         10 ** (120006 + 30000 * _i)
     _SCALE_FACTOR_EN["un" + _stem + "millinillion"] = \
         10 ** (120006 + 30000 * _i)
+    for _pre in ("un", "duo", "tre", "tres", "quattuor",
+                 "quin", "sex", "ses", "septen", "septem",
+                 "octo", "novem"):
+        _SCALE_FACTOR_EN[_pre + _stem + "millinillion"] = \
+            10 ** (120006 + 30000 * _i)
 for _w in ("koti", "ayutam", "niyutam", "prayutam", "arbuda",
            "nyarbuda", "samudra", "parardha", "asankhyeya",
            "milliarde", "billiarde", "trilliarde",
@@ -2533,7 +2539,11 @@ _GLUE_WORD_EN = _GLUE_UNIT_EN | {
     "pricetoearnings", "pricetobook", "cashconversion",
     "returnoncapitalemployed", "netincomeattributable",
     "comprehensiveincome", "othercomprehensiveincome",
-    "grossprofitmargin"}
+    "grossprofitmargin", "of", "and", "before", "after",
+    "paid", "received", "goods", "sold", "general",
+    "right", "use", "contract", "noncontrolling",
+    "accumulated", "research", "development",
+    "extraordinary", "nonoperating", "interest"}
 _GLUE_WORD_EN |= {w[:-1] for w in list(_GLUE_WORD_EN)
                   if w.endswith("s") and len(w) > 3}
 _GLUE_WORD_EN |= {w[:-3] + "y" for w in list(_GLUE_WORD_EN)
@@ -2862,9 +2872,20 @@ _LOWER_EN = {
     "energy", "adjustment", "adjustments", "eliminations",
 }
 _METRIC_JP = r"(?:売上|収益|利益|資産|負債|資本|金額|残高|総額|純額|損益)"
-_METRIC_EN = (r"(?:sales|revenue|profit|income|earnings|"
-              r"assets|liabilities|equity|dividends|orders|"
-              r"bookings|billings|shipments|production)")
+_METRIC_EN = (r"(?:sales|sale|revenue|revenues|profit|income|"
+              r"earnings|assets|liabilities|equity|dividends|"
+              r"orders|bookings|billings|shipments|production|"
+              r"turnover|margin|growth|volume|price|expense|"
+              r"expenses|tax|dividend|capex|inventory|balance|"
+              r"capital|debt|cost|costs|value|amount|"
+              r"receivables|payables|claims|employees|yield|"
+              r"ratio|cashflow|ebitda|loss|losses|gain|gains|"
+              r"cash|total|other|segment|business|goodwill|"
+              r"backlog|subscribers|users|customers|stores|"
+              r"funds|payments|borrowings|loans|deposits|"
+              r"reserves|depreciation|amortization|premiums|"
+              r"pensions|royalties|provisions|buybacks|"
+              r"headcount|workers|staff|capacity|rate|stake)")
 # SI単位記号の単一英字。事業Aのような区分名は通すが、指標
 # 名詞に付く形（売上A・A売上・sales-A等）は次元核として止める
 _SI_SINGLE = set("ABCFG HJKLM NSTVW".replace(" ", ""))
@@ -2945,7 +2966,9 @@ def _english_ok(s):
                      tok.lower().removesuffix("es")}
             if tok.lower().endswith("ies"):
                 _sing.add(tok.lower()[:-3] + "y")
-            if metric_adj and not _sing & _NORMAL_WORD_EN \
+            if not _sing & _NORMAL_WORD_EN \
+                    and not (tok.lower() == "real" and re.match(
+                        r"(?i)estate\b", after)) \
                     and not re.fullmatch(r"[a-z]all", tok.lower()) \
                     and not re.fullmatch(
                         r"(?i)" + _METRIC_EN, tok):
