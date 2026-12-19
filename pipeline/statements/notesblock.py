@@ -1675,6 +1675,26 @@ for _i, _stem in enumerate(
         ("quadr", "quint", "sext", "sept", "oct", "non", "dec",
          "undec")):
     _SCALE_FACTOR_EN[_stem + "illiard"] = 10 ** (18 + 6 * _i)
+for _i, _stem in enumerate(
+        ("duodec", "tredec", "quattuordec", "quindec", "sexdec",
+         "septendec", "octodec", "novemdec", "vigint",
+         "trigint")):
+    _SCALE_FACTOR_EN[_stem + "illiard"] = 10 ** (66 + 6 * _i)
+for _j, _pre in enumerate(
+        ("un", "duo", "tre", "tres", "quattuor", "quin", "sex",
+         "septen", "septem", "octo", "novem")):
+    _SCALE_FACTOR_EN[_pre + "centillion"] = 10 ** (306 + 3 * _j)
+    _SCALE_FACTOR_EN[_pre + "vigintillion"] = 10 ** (66 + 3 * _j)
+_SCALE_FACTOR_EN["unmillinillion"] = 10 ** 3006
+for _j, _pre in enumerate(
+        ("un", "duo", "tre", "tres", "quattuor", "quin", "sex",
+         "ses", "septen", "septem", "octo", "novem")):
+    _SCALE_FACTOR_EN[_pre + "trigintillion"] = 10 ** (96 + 3 * _j)
+    _SCALE_FACTOR_EN[_pre + "ducentillion"] = 10 ** (606 + 3 * _j)
+    _SCALE_FACTOR_EN[_pre + "vigintillion"] = 10 ** (66 + 3 * _j)
+_SCALE_FACTOR_EN["duomillinillion"] = 10 ** 6003
+_SCALE_FACTOR_EN["unvigintilliard"] = 10 ** 129
+_SCALE_FACTOR_EN["millinilliard"] = 10 ** 3006
 # 通貨名・補助単位名・廃止通貨名・慣用名の閉じた集合。
 # 出所: 現行名は ISO 4217 維持機関 SIX Financial Information
 # の List One（現行通貨・ファンド、2026-12-19確認）、廃止名は
@@ -1728,7 +1748,22 @@ _CURRENCY_NAME_EN = set(
     "follis folles tremissis siliqua siliquae zecchini "
     "doppia scudo scudi testone grosso grossi bitcoin "
     "ethereum btc eth xbt usdt usdc xrp ada doge ltc bnb "
-    "matic shib trx avax xlm".split())
+    "matic shib trx avax xlm soldo denaro quattrino "
+    "baiocco stuiver duit penning daler skilling "
+    "rigsdaler zlotych leva dinara kune lipe litai "
+    "santimi krooni markkaa drachmae korun fulus halalat "
+    "darahim riyalat salung fuang tael sycee candareen "
+    "pice cowrie mohur koban tsubo pyeong litecoin "
+    "dogecoin cardano solana tether polkadot chainlink "
+    "monero zcash filecoin algorand arbitrum uniswap "
+    "tezos iota qtum gwei wei xmr zec xtz hbar lunc cro "
+    "okb usdd frax ggp jep tvd cnh soldi denari "
+    "quattrini baiocchi carlino ducato fiorino duiten "
+    "penningen riksdaler speciedaler runstycke pfenning "
+    "dukaten leeuwendaalder rijksdaalder tostao tostoes "
+    "lati pennia kronur forintok cediwa dananir tamlung "
+    "kauri tola bigha maund hedera aptos shiba finney "
+    "algo vet fil eos apt arb".split())
 # 次元名詞・補助単位。金額の単位ではないため、通常ラベル
 # としては通さず unknown で止める
 _DIMENSION_EN = {
@@ -1771,7 +1806,21 @@ _DIMENSION_EN = {
     "gradian", "arcminute", "arcsecond", "molarity",
     "molality", "fps", "pph", "googolplexian", "myria",
     "myriameter", "stokes", "gauss", "oersted",
-    "maxwell", "lambert", "nanovolt",
+    "maxwell", "lambert", "nanovolt", "kilopascal",
+    "megapascal", "hectopascal", "millibar",
+    "squarecentimetre", "cubiccentimetre",
+    "squaremillimetre", "cubicmillimetre", "gramme",
+    "kilogramme", "millisiemens", "kilosiemens",
+    "footcandle", "apostilb", "pennyweight", "troypound",
+    "cubit", "mph", "kph", "flops", "tflops", "gflops",
+    "mflops", "perbillion", "osmolarity", "gon",
+    "googolduplex", "googoltriplex", "gigapascal",
+    "centibar", "kilobar", "squarekilometre",
+    "cubickilometre", "squaredecimetre",
+    "cubicdecimetre", "squaredecameter",
+    "cubicdecameter", "microsiemens", "kmh", "mps",
+    "rps", "iops", "pflops", "osmolality", "normality",
+    "rankine", "reaumur", "googolplexiplex",
 }
 # 単位句に隣接する数値倍率の英字数詞（Half million yen等）
 _MULT_WORD_EN = {
@@ -1789,6 +1838,15 @@ _MULT_WORD_EN = {
     "quintuple", "sextuple", "septuple", "octuple",
     "nonuple", "decuple", "centuple", "treble", "trebled",
     "quintupled", "sextupled", "septupled", "octupled",
+    "billionth", "trillionth", "doubling", "tripling",
+    "halving", "quadrupling", "undecuple", "duodecuple",
+    "tredecuple", "quattuordecuple", "quindecuple",
+    "sexdecuple", "septendecuple", "octodecuple",
+    "novemdecuple", "vigintuple", "nonupled", "decupled",
+    "centupled", "quadrillionth", "quintupling",
+    "millionths", "hundredths", "thousandths", "fifths",
+    "eighths", "tenths", "thirds", "fourths", "sixths",
+    "sevenths", "ninths", "billionths", "trillionths",
 }
 # 通貨コード。主要コードは大小文字によらず、それ以外は
 # 大文字・頭大文字の形だけをコードとして読む（英単語と紛れる
@@ -1861,7 +1919,19 @@ _GLUE_WORD_EN = _GLUE_UNIT_EN | {
     "goodwill", "backlog", "subscribers", "users",
     "customers", "stores", "balance", "capital", "debt",
     "loss", "losses", "gain", "gains", "cost", "costs",
-    "value", "amount", "payments", "borrowings", "funds"}
+    "value", "amount", "payments", "borrowings", "funds",
+    "receivables", "payables", "premiums", "claims",
+    "pensions", "royalties", "employees", "production",
+    "yield", "ratio", "provisions", "buybacks",
+    "headcount", "headcounts", "netincome", "eps", "roe",
+    "roa", "per", "share", "shares", "stock", "price",
+    "workers", "staff", "capacity", "rate", "stake",
+    "prepayments", "accruals", "allowances",
+    "repurchases", "distributions", "contributions",
+    "benefits", "wages", "bonuses", "leases",
+    "subscriptions", "research", "overhead",
+    "interestexpense", "operatingincome", "pretax",
+    "aftertax"}
 
 
 def _en_unit_kind(tok):
