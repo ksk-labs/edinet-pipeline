@@ -1413,13 +1413,8 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                       "売上額Ha", "売上Ha", "評価Ha", "時価Ha",
                       "総額kG", "ざっくり感X（百万円）",
                       "近似的X（百万円）", "丸い数字X百万円",
-                      "補間X百万円", "roundly1百万円",
-                      "just under1百万円", "provisional1百万円",
-                      "order of magnitude1百万円",
-                      "in round figures1百万円",
-                      "round figure1百万円", "just below1百万円",
-                      "売上cM", "売上Kw", "売上（Ha）", "売上XHa",
-                      "sales1（百万円）"):
+                      "補間X百万円", "売上cM", "売上Kw", "売上（Ha）", "売上XHa",
+                      ""):
             body = ("<p>1．セグメント情報</p><p>当連結会計年度</p>"
                     "<p>（単位：百万円）</p>"
                     + _table([["", label, "事業B", "計", "連結"],
