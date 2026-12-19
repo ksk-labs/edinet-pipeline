@@ -1761,7 +1761,7 @@ _NORMAL_WORD_EN = set(
     "refinery refineries smelter smelters mine mines "
     "well wells field fields pipeline pipelines terminal "
     "terminals warehouse warehouses store stores shop "
-    "shops mall ball mkall score stop open convertible one first grant jackson franklin "
+    "shops mall ball mkall kall score stop open convertible one first grant jackson franklin "
     "lincoln smith johnson brown taylor miller davis "
     "garcia wilson moore anderson thomas jackson white "
     "harris martin thompson garcia martinez robinson "
@@ -2107,6 +2107,7 @@ _CURRENCY_NAME_EN = set(
     "chalkoi cistophorus cistophori diobol dupondius gerah "
     "beka kikar maneh mina minae mite prutah quadrans "
     "quadrantes semis semisses sextans sextantes siglos "
+    "dodrans quincunx septunx dextans deunx bes "
     "talent talenta triens trientes triobol uncia unciae "
     "zuz zuzim reichsthaler speciesthaler vereinsthaler "
     "joachimsthaler conventionsthaler libra librae "
@@ -2896,7 +2897,13 @@ _METRIC_EN = (r"(?:sales|sale|revenue|revenues|profit|income|"
               r"funds|payments|borrowings|loans|deposits|"
               r"reserves|depreciation|amortization|premiums|"
               r"pensions|royalties|provisions|buybacks|"
-              r"headcount|workers|staff|capacity|rate|stake)")
+              r"headcount|workers|staff|capacity|rate|stake|"
+              r"profits|incomes|equities|margins|volumes|"
+              r"amounts|balances|fees|fee|charges|charge|"
+              r"expenditure|expenditures|outlay|spending|"
+              r"disbursements|collections|remittances|"
+              r"withdrawals|takings|outturn|proceeds|"
+              r"receipts|investment|investments|prices)")
 # 指標語を含むラベルでは、許可語彙・指標語・通常略語以外の
 # 英字語は位置によらず（許可修飾語の挿入・接着・和語指標の
 # 前後）fail-closed で止める一般形。金額指標語は通常名と
@@ -2915,7 +2922,11 @@ _AMOUNT_WORD_EN = set(
     "distribution repurchase allowance accrual prepayment "
     "provision buyback royalty loan deposit debt capital tax "
     "interest rent subscription payment cash ebitda ebit "
-    "business segment total other cashflow".split())
+    "business segment total other cashflow fee charge "
+    "expenditure outlay spending disbursement collection "
+    "remittance withdrawal taking outturn investment price "
+    "outflow inflow outgo appropriation allocation subsidy "
+    "amortisation".split())
 _COUNT_WORD_EN = set(
     "volume capacity headcount subscriber user worker staff "
     "workforce yield stake stock share employee ratio rate "
@@ -2926,14 +2937,36 @@ _COUNT_WORD_EN = set(
 _JP_AMOUNT = (r"(?:売上|収益|利益|資産|負債|資本|金額|残高|"
               r"総額|純額|損益|合計|総計|小計|原価|費用|配当|"
               r"受注|出荷|生産|販売|営業|経常|経費|管理費|"
-              r"人件費)")
+              r"人件費|収入|支出|借入|預金|貸出|支払|受取|"
+              r"手数料|料金|価格|単価|在庫|棚卸|引当|積立|"
+              r"剰余|評価額|調達|返済|償還|回収|資金|損失|"
+              r"利得|譲渡|取得|処分|償却|減価|貸付|出資|"
+              r"投資|融資|保証|債務|債権|利息|利子|賃料|"
+              r"使用料|会費|保険料|年金|給与|賞与|報酬|"
+              r"委託|外注|広告|宣伝|研究|開発|設備|購入|"
+              r"売却)")
 _JP_COUNT = (r"(?:従業員|店舗数|数量|件数|株数|人数|台数|"
              r"世帯|戸数|面積|容量|比率|割合|構成比|利回り|"
              r"稼働率|回転率|シェア|歩留)")
 _ALL_WORD_EN = _METRIC_WORD_EN | _AMOUNT_WORD_EN \
     | _COUNT_WORD_EN
-_GLUE_PIECES_EN = _NORMAL_WORD_EN | _METRIC_WORD_EN \
-    | _AMOUNT_WORD_EN | _LOWER_EN | {"in", "of"}
+
+
+def _plural_en(word):
+    forms = {word, word + "s", word + "es"}
+    if word.endswith("y"):
+        forms.add(word[:-1] + "ies")
+    return forms
+
+
+_GLUE_PIECES_EN = set()
+for _w in (_NORMAL_WORD_EN | _METRIC_WORD_EN
+           | _AMOUNT_WORD_EN | _LOWER_EN | {"in", "of"}):
+    _GLUE_PIECES_EN |= _plural_en(_w)
+_GLUE_TRIGGER_EN = set()
+for _w in _ALL_WORD_EN:
+    _GLUE_TRIGGER_EN |= {f for f in _plural_en(_w)
+                         if len(f) >= 4}
 
 
 def _sing_en(low):
@@ -2944,10 +2977,18 @@ def _sing_en(low):
     return cands
 
 
-def _glued_trigger(low, words):
-    return any(len(w) >= 4 and len(low) > len(w) + 2
-               and (low.startswith(w) or low.endswith(w))
-               for w in words)
+def _glued_trigger(low, words=None):
+    # 接着した指標語（単複とも）が前後に付く形。残りが
+    # 3文字以上ある場合だけ発動する（Totalsales等の通常
+    # 接着形は _glued_ok の分割で通す）
+    if words is not None and words is not _ALL_WORD_EN:
+        forms = set()
+        for w in words:
+            forms |= {f for f in _plural_en(w) if len(f) >= 4}
+    else:
+        forms = _GLUE_TRIGGER_EN
+    return any(low[:i] in forms or low[i:] in forms
+               for i in range(3, len(low) - 2))
 
 
 def _glued_ok(low):
@@ -3180,28 +3221,96 @@ def _whitelist_label_units(t, original=None):
     return None
 
 
+# カタカナの通常事業名・地理名。指標語と同居する未知の
+# カタカナ語（マンカス売上高・売上高マンカス等）は
+# 位置によらず止める一般形の許可側
+_KATA_OK = {
+    "プライベート", "エクイティ", "デット", "ファンド", "リスク",
+    "ローン", "シンジケート", "アレンジ", "フェアネス", "オピニオン",
+    "ポートフォリオ", "ウェルス", "ショート", "ロング",
+    "その他", "アウトソーシング", "アウトプット", "アエロスペース",
+    "アグリカルチャー", "アザー", "アジア", "アジャストメント",
+    "アセット", "アセンブリー", "アトランティック", "アドバタイジング",
+    "アニメ", "アパレル", "アビエーション", "アプライアンス",
+    "アメリカ", "インシュアランス", "インターナショナル", "インターナル",
+    "インダストリアル", "インフラ", "インプット", "インベストメント",
+    "ウイスキー", "ウェルネス", "ウォッチ", "ウォーター",
+    "ウオッチ", "エアクラフト", "エアライン", "エクイップメント",
+    "エクスターナル", "エクスポージャー", "エデュケーション", "エネルギー",
+    "エレクトリック", "エレクトロニクス", "エンジニアリング", "エンジン",
+    "エンターテインメント", "エンティティ", "オイル", "オセアニア",
+    "オフライン", "オペレーション", "オペレーティング", "オンライン",
+    "オートモーティブ", "オートモービル", "オーバーシーズ", "カスタマー",
+    "カテゴリー", "カメラ", "カリビアン", "カンパニー",
+    "ガス", "キャッシュ", "キャピタル", "キャンディ",
+    "ギア", "クラウド", "クレジット", "グラス",
+    "グループ", "グローバル", "ケミカル", "ケーブル",
+    "ゲーミング", "ゲーム", "コア", "コイル",
+    "コスト", "コスメ", "コスメティクス", "コマーシャル",
+    "コミック", "コミットメント", "コリア", "コンサルティング",
+    "コンシューマー", "コンストラクション", "コンソリデーテッド", "コンテンツ",
+    "コンピューター", "コンポーネント", "コーヒー", "コーポレーション",
+    "コーポレート", "サービシング", "サービス", "シェア",
+    "システム", "シッピング", "シャフト", "シャンパン",
+    "シート", "ジェネラル", "ジャパン", "ジュエリー",
+    "ジュース", "スタッフィング", "ストラクチャード", "スナック",
+    "スプリング", "スペシャル", "スポーツ", "スマートフォン",
+    "セキュリティ", "セグメント", "セミコンダクター", "センサー",
+    "センシング", "セールス", "ソフトウェア", "ソリューション",
+    "タイワン", "タックス", "タブレット", "タービン",
+    "チャイナ", "チャネル", "チューブ", "チョコレート",
+    "チーズ", "ツーリズム", "テクノロジー", "ディストリビューション",
+    "ディスプレイ", "ディフェンス", "デジタル", "デバイス",
+    "デベロップメント", "デュレーション", "デリバティブ", "データ",
+    "トラック", "トラベル", "トランスポート", "トレイン",
+    "トレーディング", "トータル", "ドメスティック", "ナショナル",
+    "ヌードル", "ネット", "ネットワーク", "ノースアメリカ",
+    "ハウジング", "ハンドラー", "ハードウェア", "バイオ",
+    "バス", "バター", "バッテリー", "バルブ",
+    "バンキング", "パイプ", "パシフィック", "パネル",
+    "パブリッシング", "パワー", "ヒエラルキー", "ビジネス",
+    "ビューティー", "ビークル", "ビール", "ファイナンス",
+    "ファイバー", "ファッション", "ファーマ", "フィットネス",
+    "フィナンシャル", "フィルム", "フォン", "フォーリン",
+    "フレーム", "フレームワーク", "フロー", "フード",
+    "ブランド", "ブレッド", "ブロードキャスティング", "プラットフォーム",
+    "プランニング", "プリンター", "プレート", "プロジェクター",
+    "プロダクション", "プロダクト", "プロパティ", "プロフォーマ",
+    "ヘッジ", "ヘルスケア", "ベアリング", "ベッセル",
+    "ベース", "ホテル", "ホールセール", "ホールディング",
+    "ホールディングス", "ポイント", "ポンプ", "マイニング",
+    "マシナリー", "マテリアル", "マニュファクチャリング", "マネジメント",
+    "マリン", "マーケット", "マーケティング", "マーチャンダイズ",
+    "ミュージック", "ミルク", "ムーブメント", "メイン",
+    "メディア", "メディカル", "モジュール", "モデル",
+    "モバイル", "モビリティ", "モーター", "モーターサイクル",
+    "ヨーロッパ", "ライス", "ライフサイエンス", "ライフスタイル",
+    "ライン", "リアルエステート", "リストラクチャリング", "リテール",
+    "リージョナル", "リース", "レジデンシャル", "レジャー",
+    "レジン", "レストラン", "レベル", "レンタル",
+    "レールウェイ", "ロジスティクス", "ローカル", "ワイヤー",
+    "ワイン", "ワールドワイド",
+}
+_KANJI_UNIT = (
+    "斤勺畝里間尺寸朱才毛糸忽尋丈町石両分厘反歩貫匁"
+    "俵升合斗坪畳名人社個口倍台戸本枚頭羽匹回席室棟"
+    "筆店校園床機隻基組式点票通部冊巻着足丁張面筋束"
+    "箱袋缶瓶挺領把杯皿梱帖釜樽函匙鉢壺籠椀掴握摘撮"
+    "畦陌阡錙銖鎰鈞仞咫跬双対包刻幅揃文段軸連銭頃"
+    "錠服剤粒滴房軒階層封葉枝茎")
+
+
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
     if not s:
         return True
-    # 長いラベル・句点後置・文体でも未知単位語の判定は
-    # 省略しない（許可語の長い挟み込み・句点後置の迂回防止）
+    # 長いラベル・句点後置でも未知単位語の判定は省略しない
+    # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
+    # 英字語は指標語と同居すれば位置によらず _english_ok で
+    # 止め、指標語の無い会社名列（Cebrace等）は通す。既知の
+    # 単位語単独（Dodrans・Dodrans。等）は単位語彙で止まる
     s = s.rstrip("。")
-    # 未知の英字語は指標語の有無・位置によらず止める
-    # （Dodrans単独・Dodrans。・長い挟み込み等）
-    for _tok in re.findall(r"[A-Z][a-z]+", s):
-        _low = _tok.lower()
-        _sing = {_low, _low.removesuffix("s"),
-                 _low.removesuffix("es")}
-        if _low.endswith("ies"):
-            _sing.add(_low[:-3] + "y")
-        if not _sing & _NORMAL_WORD_EN \
-                and not re.fullmatch(r"(?i)" + _METRIC_EN, _tok) \
-                and _tok not in _NORMAL_EN \
-                and not (_low == "real"
-                         and "Estate" in s):
-            return False
     # 桁語の繰り返し（kilo kilo yen・thousand thousand yen等）
     if re.search(r"(?i)\b(kilo|thousand|million|billion|"
                  r"trillion|hundred|mega|giga|tera)\s+\1\b", s):
@@ -3213,64 +3322,106 @@ def _normal_label(text):
         return False
     # カタカナ未知単位語＋建て/換算/相当/表示/単位/ベースと
     # 括弧内カタカナ単独は、通常事業名の許可語以外止める
-    _kata_ok = {
-        "セグメント", "ビジネス", "グループ", "エネルギー",
-        "テクノロジー", "サービス", "ソリューション",
-        "システム", "ネットワーク", "デジタル", "グローバル",
-        "ローカル", "リージョナル", "コーポレート",
-        "マーケティング", "エンジニアリング",
-        "コンサルティング", "アウトソーシング",
-        "ライフサイエンス", "ヘルスケア", "モビリティ",
-        "インフラ", "プラットフォーム", "コンテンツ",
-        "メディア", "リテール", "ホールセール",
-        "ファイナンス", "インシュアランス", "リース",
-        "レンタル", "ホテル", "レストラン", "フード",
-        "アパレル", "コスメティクス", "ファーマ", "バイオ",
-        "ケミカル", "マテリアル", "エレクトロニクス",
-        "セミコンダクター", "オートモーティブ",
-        "アエロスペース", "ディフェンス", "マリン",
-        "アビエーション", "レールウェイ", "ロジスティクス",
-        "トランスポート", "コンストラクション",
-        "リアルエステート", "プロパティ", "デベロップメント",
-        "マネジメント", "オペレーション", "プロダクション",
-        "セールス", "マーケット", "カスタマー", "プロダクト",
-        "ブランド", "チャネル", "オンライン", "オフライン",
-        "モバイル", "クラウド", "データ", "セキュリティ",
-        "ソフトウェア", "ハードウェア", "デバイス",
-        "コンポーネント", "モジュール", "ベース", "その他"}
     for _m in re.finditer(
             r"([ァ-ヶー]{2,})(?:[・ /\-、]?(?:建て|建|換算|"
             r"相当|表示|単位|ベース|額)|に換算|にて|へ換算|"
             r"を単位|の額|による|での|値建て|"
             r"\((?:単位|額|建て|換算|表示)\))", s):
-        if _m.group(1) not in _kata_ok:
+        if _m.group(1) not in _KATA_OK:
             return False
     for _m in re.finditer(
             r"\(\s*([ァ-ヶー]{2,})"
             r"(?:[・ ]?(?:建て|建|換算|相当|表示|単位|"
             r"ベース|額))?\s*\)", s):
-        if _m.group(1) not in _kata_ok:
+        if _m.group(1) not in _KATA_OK:
             return False
     for _m in re.finditer(
             r"単位[は:：・ ]?([ァ-ヶー]{2,})", s):
-        if _m.group(1) not in _kata_ok:
+        if _m.group(1) not in _KATA_OK:
             return False
     # 漢字伝統単位の次点（斤・勺・畝・里・間・尺・寸・朱・
     # 才・毛・糸・忽・尋・丈・町・石・両・分・厘・反・歩等）
     # の表示/単位/額/括弧/数詞接頭形は金額ラベルで通さない
-    _kanji_unit = "斤勺畝里間尺寸朱才毛糸忽尋丈町石両分厘反歩貫匁俵升合斗坪畳名人社個口倍台戸本枚頭羽匹回席室棟筆店校園床機隻基組式点票通部冊巻着足丁張面筋束箱袋缶瓶挺領把杯皿梱帖釜樽函匙鉢壺籠椀掴握摘撮畦陌阡錙銖鎰鈞仞咫跬双対包刻幅揃文段軸連銭頃錠服剤粒滴房軒階層封葉枝茎"
+    # 百分比・百分率は比率の通常名であり、百＋分の数詞形
+    # として止めない
+    _s_nopct = s.replace("百分比", "").replace("百分率", "")
     if re.search(r"店舗(?:表示|単位|額)", s) or \
-            re.search(r"[" + _kanji_unit + r"]"
+            re.search(r"[" + _KANJI_UNIT + r"]"
                  r"(?:表示|単位|額|建て|建|換算|相当|ベース|"
                  r"で表示|による表示|にて表示|に換算|"
                  r"[・ ]ベース)", s) or \
-            re.search(r"\(\s*[" + _kanji_unit + r"]"
+            re.search(r"\(\s*[" + _KANJI_UNIT + r"]"
                       r"(?:表示|単位|額|ベース)?\s*\)", s) or \
-            re.search(r"(?:千|万|百|十|億|一|二|三|四|五|六|"
-                      r"七|八|九|拾|阡|廿|卅|佰|萬|兆|京|零|"
-                      r"\d)[" + _kanji_unit
-                      + r"]", s):
+            re.search(r"(?:千|万|百|十|億|拾|阡|廿|卅|佰|萬|"
+                      r"兆|京)[" + _KANJI_UNIT
+                      + r"]", _s_nopct) or \
+            re.search(r"(?:一|二|三|四|五|六|七|八|九|零|\d)"
+                      r"[斤勺畝里間尺寸朱才毛糸忽尋丈町石両分厘"
+                      r"反歩貫匁俵升合斗坪畳挺領把杯皿梱帖釜樽"
+                      r"函匙鉢壺籠椀掴握摘撮畦陌錙銖鎰鈞仞咫跬"
+                      r"双対包刻幅揃文段軸連銭頃]", _s_nopct):
         return False
+    # 指標語と同居する未知のカタカナ語・漢字単位字は、英字の
+    # 未知語と同じく位置によらず止める（マンカス売上高・
+    # 売上高マンカス・マンカス事業売上高・合計マンカス・
+    # 斤売上高・売上高斤等）。通常事業名のカタカナ語
+    # （セグメント売上高・エネルギー事業等）は許可語彙と
+    # その接着分割で通す
+    _toks_en = [t.lower() for t in re.findall(r"[A-Za-z]+", s)]
+    if re.search(_JP_AMOUNT, s) or re.search(_JP_COUNT, s) \
+            or any(_sing_en(t) & _ALL_WORD_EN
+                   or _glued_trigger(t) for t in _toks_en):
+        _residue = re.sub(_JP_AMOUNT, "", s)
+        _residue = re.sub(_JP_COUNT, "", _residue)
+        _residue = re.sub(
+            r"(?:セグメント|事業|会社|部門|地域)間|"
+            r"に対する|に関する|における|について|として|"
+            r"による|対外部|対内|対外|百万円|千円|億円|"
+            r"事業|部門|期間|区分|分野|地域|国内|海外|日本|"
+            r"連結|個別|全社|その他|調整|消去|外部|顧客|内部|"
+            r"製品|商品|役務|製造|輸入|輸出|加工|"
+            r"高|額|益|損|費|計|金|円", "", _residue)
+        _residue = re.sub(r"[A-Za-z0-9ぁ-ん・、,，;；:：\-"
+                          r"/／|｜_→+＋*＊×&＃#@＠()（）\[\]【】"
+                          r"〔〕〈〉《》「」『』<>^~`%％¥$€£△▲\s]",
+                          "", _residue)
+        for _run in re.findall(r"[ァ-ヶー]{2,}", s):
+            if _run in _KATA_OK:
+                continue
+            _reach = {0}
+            for _i in range(len(_run)):
+                if _i in _reach:
+                    for _j in range(_i + 2, len(_run) + 1):
+                        if _run[_i:_j] in _KATA_OK:
+                            _reach.add(_j)
+            if len(_run) in _reach:
+                continue
+            # 散文中の通常語は止めず、指標・修飾を除いた残余が
+            # その語だけになるラベル形（マンカス売上高・
+            # 売上高マンカス・マンカス事業売上高等）を止める
+            if re.search(re.escape(_run)
+                         + r"(?:事業|部門|日本|国内|海外|製造|"
+                         r"輸入|輸出|加工|の)?" + _JP_AMOUNT, s) \
+                    or re.search(_JP_AMOUNT + r"(?:高|額)?"
+                                 + re.escape(_run), s):
+                return False
+            _rest = _residue
+            for _ok in re.findall(r"[ァ-ヶー]{2,}", s):
+                if _ok in _KATA_OK:
+                    _rest = _rest.replace(_ok, "")
+            if _rest == _run:
+                return False
+        _kanji = re.sub(r"[^一-龥]", "", _residue)
+        if len(_kanji) == 1 and _kanji in _KANJI_UNIT \
+                and _residue == _kanji:
+            return False
+    if len(s) > 40 or "。" in (text or "") or re.search(
+            r"とおり|です|ます|である|しております", s):
+        # 日本語の散文（会社名＋指標語を含む文）はラベルでは
+        # ない。未知語＋指標のラベル形だけを止める
+        if "。" in (text or "") and re.search(r"[ぁ-ん]{3,}", s):
+            return True
+        return _english_ok(s)
     if re.fullmatch(r"(?:平成|令和|昭和)?\d+年(?:\d+月(?:\d+日)?)?"
                     r"(?:期|度|末|現在)?|\d{4}/\d{1,2}/\d{1,2}", s):
         return True
@@ -3318,8 +3469,9 @@ def _normal_label(text):
                 _bracket_unit_value(content) is None and \
                 content.strip() not in _NORMAL_EN and not \
                 (re.fullmatch(r"[A-Za-z]+", content.strip())
-                 and (content.strip().lower()
-                      in _NORMAL_WORD_EN
+                 and (_sing_en(content.strip().lower())
+                      & (_NORMAL_WORD_EN | _METRIC_WORD_EN
+                         | _AMOUNT_WORD_EN)
                       or re.fullmatch(
                           r"(?i)" + _METRIC_EN,
                           content.strip()))):
@@ -3629,6 +3781,8 @@ def _label_units_uncached(texts):
                         r"(?:年度|月期|全社|本社|移行日|基準日|"
                         r"発行日|決算日|開始日|終了日|"
                         r"\d+年\d+月\d+日)$",
+                        bare2) and not re.search(
+                        _JP_AMOUNT + r"(?:高|額|金)?日本$",
                         bare2):
             if bare2 != "日本":
                 units.add(f"unknown:{m.group(0)}")
@@ -3713,6 +3867,14 @@ def _label_units_uncached(texts):
                     continue
                 if tail == "数" and re.fullmatch(
                         _UNIT_DIMENSION, core):
+                    continue
+                # 日本収入・日本支出のように次元字（本等）の
+                # 後に指標語が続く通常名は単位核+修飾ではない
+                if re.fullmatch(_JP_AMOUNT + r"(?:高|額|金)?",
+                                tail):
+                    continue
+                if src.startswith("日本") and re.fullmatch(
+                        _JP_AMOUNT + r"(?:高|額|金)?", src[2:]):
                     continue
                 pm = re.match(_UNIT_PREFIX, src)
                 if pm and pos < pm.end():
