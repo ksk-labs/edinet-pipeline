@@ -1958,7 +1958,12 @@ class NotesBlockRemainderTest(unittest.TestCase):
                       "Aussie sales", "Kiwi sales",
                       "Randjie sales", "Arab sales",
                       "sales in Arab", "Frf sales",
-                      "Itl sales", "Esp sales"):
+                      "Itl sales", "Esp sales",
+                      "Mmillion sales", "Marab sales",
+                      "Mpercent sales", "Mdouble sales",
+                      "Halier sales", "Oyra sales",
+                      "Fiver sales", "Solana sales",
+                      "Nil sales"):
             for rows in (
                     [["", label, "事業B", "計", "連結"],
                      ["売上高", "100", "50", "150", "150"]],

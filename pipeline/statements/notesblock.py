@@ -1638,7 +1638,10 @@ _SCALE_FACTOR_EN = {"ten": 10, "hundred": 100, "thousand": 1000,
              "myriad": 10000, "dozen": 12, "grand": 1000,
              "kilo": 1000, "mega": 10 ** 6, "giga": 10 ** 9,
              "tera": 10 ** 12, "peta": 10 ** 15, "exa": 10 ** 18,
-             "lakh": 100000, "crore": 10 ** 7, "kharab": 10 ** 11, "arab": 10 ** 9,
+             "hazar": 1000, "lakh": 100000, "crore": 10 ** 7,
+             "arab": 10 ** 9, "kharab": 10 ** 11,
+             "nil": 10 ** 13, "padma": 10 ** 15,
+             "shankh": 10 ** 17, "mahashankh": 10 ** 19,
              "zetta": 10 ** 21, "yotta": 10 ** 24,
              "ronna": 10 ** 27, "quetta": 10 ** 30,
              "undecillion": 10 ** 36, "duodecillion": 10 ** 39,
@@ -1704,7 +1707,16 @@ _SCALE_FACTOR_EN["millinilliard"] = 10 ** 3006
 # は現行通貨の補助単位（chetrum・laari・mongo・kurus・tiin・
 # tiyin・pya・iraimbilanja・lwei・qindarka・fening・millime・
 # centas・sent・penni・lepton等）、慣用名は greenback・buck・
-# quid・loonie・toonie・aussie・kiwi・randjie 等。集合は
+# quid・loonie・toonie・aussie・kiwi・randjie・fiver・tenner・
+# simoleon・smacker・tanner・dosh・wonga 等、補助単位の続き
+# （halier・oyra・oyrur・stotin・likuta・sengi・cauri・
+# bipkwele・pruta・kak）、廃止名の続き（tical・toman・qiran・
+# abbasi・shahi・pahlavi・daric・chervonets・altyn・denga・
+# polushka・pengo・krajczar・punt・perper・banica・onza・
+# doblon・vintem・pataco・akce・kurush・nasri・kharub・
+# buqsha・zalat・hwan・grivna・sapeca）、暗号資産とその
+# 補助単位（satoshi・lamport・lovelace・dai・qnt等。solana・
+# gwei・xmr・zec・hbarは既収）。集合は
 # 空白区切りの文字列として持ち、行数を抑える（データ分離は
 # 配布経路での読み込み失敗の危険が増えるため採らない）
 _CURRENCY_NAME_EN = set(
@@ -1763,7 +1775,15 @@ _CURRENCY_NAME_EN = set(
     "dukaten leeuwendaalder rijksdaalder tostao tostoes "
     "lati pennia kronur forintok cediwa dananir tamlung "
     "kauri tola bigha maund hedera aptos shiba finney "
-    "algo vet fil eos apt arb".split())
+    "algo vet fil eos apt arb halier oyra oyrur oyru stotin "
+    "likuta makuta sengi cauri bipkwele pruta prutot kak "
+    "tical toman qiran kran abbasi shahi pahlavi daric "
+    "chervonets chervontsy altyn denga dengi polushka "
+    "pengo krajczar krajcar punt perper banica onza doblon "
+    "dobla vintem vintens pataco akce akche kurush gurush "
+    "nasri kharub buqsha buksha zalat hwan grivna grivnya "
+    "sapeca fiver tenner simoleon smacker tanner dosh wonga "
+    "satoshi lamport lovelace dai qnt".split())
 # 次元名詞・補助単位。金額の単位ではないため、通常ラベル
 # としては通さず unknown で止める
 _DIMENSION_EN = {
@@ -1896,15 +1916,22 @@ _SI_EN = {"k": 1000, "K": 1000, "M": 10 ** 6, "m": 10 ** 6,
 # SI接頭辞の英字（係数表に無い q・r・h・d・c・n・f・a も
 # 接着形は等価と確定せず止める）と2文字接頭辞 da（デカ）
 _SI_LETTER_EN = set("kmgtbpezyqrhdcnfa")
-# 接着複合の要素集合。接頭辞＋通貨名・コードの接着形
-# （myen・mcop・dayen等）も要素として読む。all だけは
-# Mall・Ball等の通常語と同形のため除く（通常ラベル優先）
+# 単位語の全類（桁語・通貨名・次元語・倍率語・コード）。
+# 接着形は残りの類を列挙で追わず、この和集合に対する
+# 一般形で読む: SI接頭辞・da＋単位語（mmillion・marab・
+# mpercent・mdouble・mcops・dayen等）は類・複数形・位置に
+# よらず同じ形として止める（円だけ係数を返す）。all だけは
+# Mall・Ball等の通常語と同形のため除く（通常ラベル優先）。
+# 通貨名の残りだけは任意の単一英字でも読む（iyen・xyen等。
+# コード・桁・次元・倍率の残りはSIでない接頭辞では読まず、
+# Iron等の通常語を止めない）
+_UNIT_WORD_EN = (set(_SCALE_FACTOR_EN) | _CURRENCY_NAME_EN
+                 | _DIMENSION_EN | _MULT_WORD_EN
+                 | {c.lower() for c in _CODE_EN})
 _GLUE_UNIT_EN = (
-    set(_SCALE_FACTOR_EN) | _CURRENCY_NAME_EN | _DIMENSION_EN
-    | {c.lower() for c in _CODE_EN}
+    _UNIT_WORD_EN
     | {p + w for p in _SI_LETTER_EN | {"da"}
-       for w in _CURRENCY_NAME_EN | {c.lower() for c in _CODE_EN}
-       if w != "all"}
+       for w in _UNIT_WORD_EN if w != "all"}
     | {p + w for p in "abcdefghijklmnopqrstuvwxyz"
        for w in _CURRENCY_NAME_EN})
 _GLUE_WORD_EN = _GLUE_UNIT_EN | {
@@ -1996,13 +2023,14 @@ def _en_unit_kind(tok):
     if any(count >= 2 and has_unit
            for count, has_unit in reach.get(len(low), ())):
         return ("currency", None)
-    # 接頭辞＋通貨語・コードの接着形。単一英字（Myen・
-    # Busd・Ayen・Mcop・Mcops・Qcop等）と2文字 da
-    # （Dayen・Dajpy・Dacop等）を、複数形の残りも含め
-    # 同じ一般形で読む。SI係数で読める円だけ係数を返し
-    # （da は10倍）、それ以外は等価と確定せず止める。
-    # all だけは Mall・Ball等の通常語と同形のため除く
-    # （M+ALL の単位形は通常ラベルを優先する）
+    # 接頭辞＋単位語の接着形。SI接頭辞・da＋単位語の全類
+    # （Mmillion・Marab・Mpercent・Mdouble・Mcops・
+    # Dayen等）と、任意の単一英字＋通貨名（Myen・Busd・
+    # Ayen等）を、複数形の残りも含め同じ一般形で読む。
+    # SI係数で読める円だけ係数を返し（da は10倍）、
+    # それ以外は等価と確定せず止める。all だけは Mall・
+    # Ball等の通常語と同形のため除く（M+ALL の単位形は
+    # 通常ラベルを優先する）
     for prefix, coef in ((low[:2], 10), (low[:1],
                                           _SI_EN.get(tok[0]))):
         if prefix == "da":
@@ -2024,7 +2052,7 @@ def _en_unit_kind(tok):
             continue
         if rests & _CURRENCY_NAME_EN or rests & _MAJOR_CODE_EN \
                 or (prefix in _SI_LETTER_EN | {"da"}
-                    and {r.upper() for r in rests} & _CODE_EN):
+                    and rests & _UNIT_WORD_EN):
             yen = bool(rests & {"yen", "jpy"})
             return ("currency", coef if yen else None)
     return None
