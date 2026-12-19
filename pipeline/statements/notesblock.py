@@ -1719,6 +1719,19 @@ for _i, _stem in enumerate(
     _SCALE_FACTOR_EN[_stem + "illiard"] = 10 ** (126 + 30 * _i)
 _SCALE_FACTOR_EN["unmillinilliard"] = 10 ** 3009
 _SCALE_FACTOR_EN["duomillinilliard"] = 10 ** 6006
+for _j, _pre in enumerate(
+        ("un", "duo", "tre", "tres", "quattuor", "quin", "sex",
+         "ses", "septen", "septem", "octo", "novem")):
+    for _i, _stem in enumerate(
+            ("quadragint", "quinquagint", "sexagint",
+             "septuagint", "octogint", "nonagint")):
+        _SCALE_FACTOR_EN[_pre + _stem + "illiard"] = \
+            10 ** (126 + 30 * _i + 3 * _j)
+    _SCALE_FACTOR_EN[_pre + "millinillion"] = \
+        10 ** (3006 + 3 * _j)
+    _SCALE_FACTOR_EN[_pre + "trecentilliard"] = \
+        10 ** (906 + 3 * _j)
+_SCALE_FACTOR_EN["vigintimillinillion"] = 10 ** 60003
 # 通貨名・補助単位名・廃止通貨名・慣用名の閉じた集合。
 # 出所: 現行名は ISO 4217 維持機関 SIX Financial Information
 # の List One（現行通貨・ファンド、2026-12-19確認）、廃止名は
@@ -1820,7 +1833,12 @@ _CURRENCY_NAME_EN = set(
     "notcoin taproot ordinals bch bsv dash dcr egld xec "
     "zil icx ont kava celo ftm gmx dydx ldo rndr inj imx "
     "stx kas jup ray tia dym xai nfp meme pol tfuel hnt "
-    "iotx cfx".split())
+    "iotx cfx dukate florijn livres dirhems paise kanme "
+    "toncoin dogwifhat celestia ondo pendle ethena "
+    "zksync starknet worldcoin aethir rocketpool steth "
+    "cbeth sweth karak usde pyusd fdusd bittensor akash "
+    "arweave singularitynet fetchai internetcomputer wld "
+    "ena tao fet agix icp".split())
 # 次元名詞・補助単位。金額の単位ではないため、通常ラベル
 # としては通さず unknown で止める
 _DIMENSION_EN = {
@@ -1894,6 +1912,12 @@ _DIMENSION_EN |= {
     "perworker", "percustomer", "delisle", "romer",
     "centigrade", "annum", "perannum", "svedberg",
     "plancktime", "googolquadruplex", "googolquintuplex",
+    "poundforce", "ounceforce", "gramforce", "tonneforce",
+    "poiseuille", "cubicmile", "perhousehold", "perorder",
+    "pertransaction", "perday", "perweek", "permonth",
+    "peryear", "partsperthousand", "googolsextuplex",
+    "googolseptuplex", "googoloctuplex", "googolnonuplex",
+    "googoldecuplex",
     "googolplexplex", "googolplexianth", "percentile",
     "quartile", "quintile", "decile", "tercile", "sextile",
     "septile", "octile", "nonile", "ventile"}
@@ -1906,8 +1930,9 @@ _DIMENSION_EN |= {
 _DIMENSION_EN |= {
     a + p + b for a in ("square", "cubic")
     for p in ("deci", "centi", "milli", "micro", "nano",
-              "hecto", "kilo")
+              "deca", "hecto", "kilo", "mega", "giga", "tera")
     for b in ("meter", "metre")}
+_DIMENSION_EN |= {"partsper" + w for w in _SCALE_FACTOR_EN}
 # 単位句に隣接する数値倍率の英字数詞（Half million yen等）
 _MULT_WORD_EN = {
     "zero", "two", "three", "four", "five", "six", "seven",
@@ -1949,6 +1974,18 @@ _MULT_WORD_EN |= {
     "undecupled", "duodecupled", "vigintupled"}
 _MULT_WORD_EN |= {w + "s" for w in list(_MULT_WORD_EN)
                   if w.endswith("th")}
+_MULT_WORD_EN |= {
+    a + b for a in ("twenty", "thirty", "forty", "fifty",
+                    "sixty", "seventy", "eighty", "ninety")
+    for b in ("first", "second", "third", "fourth", "fifth",
+              "sixth", "seventh", "eighth", "ninth")}
+_MULT_WORD_EN |= {"onehundredth", "onethousandth",
+                  "quartering", "thirding"}
+_MULT_WORD_EN |= {w + "s" for w in list(_MULT_WORD_EN)
+                  if w.endswith(("ing", "fold", "uple",
+                                 "upled"))}
+_MULT_WORD_EN |= {w + "fold" for w in _SCALE_FACTOR_EN}
+_MULT_WORD_EN |= {w + "folds" for w in _SCALE_FACTOR_EN}
 # 通貨コード。主要コードは大小文字によらず、それ以外は
 # 大文字・頭大文字の形だけをコードとして読む（英単語と紛れる
 # コードは含めない。大文字形は通常英字語の許可形外で止まる）
@@ -2059,7 +2096,15 @@ _GLUE_WORD_EN = _GLUE_UNIT_EN | {
     "investingcashflow", "financingcashflow",
     "operatingmargin", "netmargin", "currentratio",
     "quickratio", "interestcoverage", "payoutratio",
-    "bookvaluepershare", "cashflowpershare"}
+    "bookvaluepershare", "cashflowpershare",
+    "impairmentcharges", "stockcompensation",
+    "retirementbenefits", "restructuringcharges",
+    "writeoffs", "writedowns", "fairvalue",
+    "unrealizedgains", "realizedgains", "foreignexchange",
+    "currencytranslation", "hedginggains",
+    "nonoperatingincome", "extraordinaryitems",
+    "discontinuedoperations", "sellingexpenses",
+    "administrativeexpenses", "marketingexpenses"}
 _GLUE_WORD_EN |= {w[:-1] for w in list(_GLUE_WORD_EN)
                   if w.endswith("s") and len(w) > 3}
 _GLUE_WORD_EN |= {w[:-3] + "y" for w in list(_GLUE_WORD_EN)
