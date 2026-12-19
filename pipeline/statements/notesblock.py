@@ -704,6 +704,11 @@ def _cell_value(raw):
                 and decomposed[i - 1].isascii()
                 and decomposed[i - 1].isalnum())))
     t = re.sub(r"[\ufe00-\ufe0f]", "", t)
+    t = t.translate(str.maketrans({
+        "æ": "ae", "Æ": "AE", "ø": "o", "Ø": "O", "đ": "d",
+        "Đ": "D", "œ": "oe", "Œ": "OE", "ß": "ss", "ł": "l",
+        "Ł": "L", "þ": "th", "Þ": "TH"}))
+    t = re.sub(r"(?<=[A-Za-z])[-_\s]+(?=[A-Za-z0-9])", "", t)
     if t in ("", "―", "—", "-", "–", "‐", "－", "−", "ー"):
         return ("empty", None)
     # 注記参照が金額の前に置かれる形（（注3）229,941等）
@@ -748,7 +753,7 @@ def _cell_value(raw):
         return ("decimal", -num if neg else num)
     # 主値＋括弧注記（40,000 (40,000)・100.00 (100.00)・
     # 40.20％ (間接所有)）は主値だけを数値として読む
-    m = re.fullmatch(r"(.+?)\s*[（(\[]([^）)\]]*)[）)\]]", t)
+    m = re.fullmatch(r"(.+?)\s*[（(\[〈《「『〔｛{<]([^）)\]〉》」』〕｝}>]*)[）)\]〉》」』〕｝}>]", t)
     if m and not t.startswith(("（", "(")):
         inner = _cell_value(m.group(1))
         if inner[0] in ("amount", "amount_unit", "percent",
@@ -757,7 +762,7 @@ def _cell_value(raw):
             # 主値だけを正確な数値として読まない
             if re.search(
                     _MODIFIER_WORD
-                    + r"|[~≈≒∼≃±～〜∽∿\u2245-\u225f\u2a78"
+                    + r"|[~≈≒∼≃±～〜∽∿\u2190-\u25b1\u25b4-\u2bff"
                     r"\ufe4b\ufe4f]", m.group(2),
                     re.IGNORECASE):
                 return ("bad", raw)
@@ -765,7 +770,7 @@ def _cell_value(raw):
     # 修飾語＋数値（目安100・想定100等、単位の有無によらない）は
     # 正確な数値として読まない
     if re.fullmatch(
-            r"(?:[~≈≒∼≃±～〜∽∿\u2245-\u225f\u2a78\ufe4b\ufe4f]|" + _MODIFIER_WORD
+            r"(?:[~≈≒∼≃±～〜∽∿\u2190-\u25b1\u25b4-\u2bff\ufe4b\ufe4f]|" + _MODIFIER_WORD
             + r")[^0-9一-龥ァ-ヶーぁ-ん]*[△▲-]?[\d,]+"
             r"(?:\.\d+)?(?:百万円|千円|億円|十億円|円)?", t,
             re.IGNORECASE) or re.fullmatch(
@@ -781,13 +786,21 @@ def _cell_value(raw):
             re.IGNORECASE) or re.fullmatch(
             r"[△▲-]?[\d,]+(?:\.\d+)?"
             r"(?:百万円|千円|億円|十億円|円)?"
-            r"[~≈≒∼≃±～〜∽∿\u2245-\u225f\u2a78\ufe4b"
+            r"[~≈≒∼≃±～〜∽∿\u2190-\u25b1\u25b4-\u2bff\ufe4b"
             r"\ufe4f]+", t) or re.match(
             r"[A-Za-z]{2,}[^0-9A-Za-z]*[△▲-]?[\d,]+", t) \
             and not re.match(r"(?:USD|JPY|EUR|GBP)", t) \
             or re.match(
             r"[一-龥ァ-ヶーぁ-ん]+値[^0-9一-龥ァ-ヶーぁ-ん]*"
-            r"[△▲-]?[\d,]+", t):
+            r"[△▲-]?[\d,]+", t) or re.match(
+            _MODIFIER_WORD
+            + r"(?:感|的|値|目|額|内|の|性|風)*"
+            r"[^0-9一-龥ァ-ヶーぁ-んA-Za-z]*[△▲-]?[\d,]+",
+            unicodedata.normalize("NFC", "".join(
+                ch for ch in unicodedata.normalize("NFD", t)
+                if unicodedata.category(ch) != "Mn"
+                or ch in "\u3099\u309a")),
+            re.IGNORECASE):
         return ("bad", raw)
     # 単位が前に置かれる形（百万円 460）
     m = re.fullmatch(r"(百万円|千円|億円|十億円|円)\s+(.+)", t)
@@ -807,7 +820,7 @@ def _cell_value(raw):
         body = m.group(1)
         if prefix and prefix.group(1) and re.search(
                 _MODIFIER_WORD
-                + r"|[~≈≒∼≃±～〜∽∿\u2245-\u225f\u2a78"
+                + r"|[~≈≒∼≃±～〜∽∿\u2190-\u25b1\u25b4-\u2bff"
                 r"\ufe4b\ufe4f\u0300-\u036f_]", prefix.group(1),
                 re.IGNORECASE):
             return ("bad", raw)
@@ -1567,11 +1580,11 @@ _MODIFIER_WORD = (r"(?:目安|凡そ|凡|アバウト|ラフ|だいたい|"
                   r"試算|見積もり|見積|仮定|見当|見通|予報|展望|"
                   r"丸め|四捨五入|切り上げ|切り捨て|切捨て|"
                   r"端数処理|目安値|概算値|近似値|推定値|"
-                  r"見込み額|想定内|予定額|目標額|ざっくり目|概算的|仮置き|切上げ|切下げ|切り下げ|端数|類推|外挿|計画値|暫定値|推計値|ざっくり値|仮決め|丸い数字|概形|補間|補外|按分|配賦|予算値|目標値|速報値|概数値|大略|見込み値|想定値|類推値|換算値|"
+                  r"見込み額|想定内|予定額|目標額|補完|補正|平滑化|ならし|均し|移動平均|日割り|きりのいい数字|きれいな数字|丸めた数字|配賦計算|ざっくり目|ざっくり|概算的|仮置き|切上げ|切下げ|切り下げ|端数|類推|外挿|計画値|暫定値|推計値|ざっくり値|仮決め|丸い数字|概形|補間|補外|按分|配賦|予算値|目標値|速報値|概数値|大略|見込み値|想定値|類推値|換算値|"
                   r"approx(?:imately)?|about|around|almost|"
                   r"circa|ca|c(?=[^a-z])|near|close ?to|closeto|"
                   r"of ?the ?order ?of|oftheorderof|on ?the ?order ?of|ontheorderof|in ?the ?region ?of|intheregionof|in ?the ?vicinity ?of|inthevicinityof|in ?round ?numbers|inroundnumbers|ballpark|more ?or ?less|moreorless|estimated?|estimate|est|"
-                  r"forecast|projected|roughly|nearly|roundly|guesstimate|neighbourhood|neighborhood|justunder|justover|giveortake|plusorminus|upto|atmost|atleast|provisional|preliminary|tentative|nominal|guidance|target|budget|outlook|closeenough|orderofmagnitude|inroundfigures?|roundedto|roundingto|closeinvalue|justshyof|ashadeunder|ashadeover|northof|southof|inexcessof|nomorethan|nolessthan|atthemost|attheleast|provisionally|preliminarily|tentatively|nominally|guidancevalue|targetvalue|budgeted|outlookvalue|"
+                  r"forecast|projected|roughly|nearly|roundish|rounded|roundfigures?|roundnumbers?|roughfigures?|magnitudeorder|justbelow|justabove|slightlyunder|abitunder|intheregion|inthevicinity|atminimum|atmaximum|minimum|ceiling|floorvalue|closish|roughish|prorated|prorata|apportioned|interpolated|extrapolated|imputed|smoothed|normalized|interpolation|roundly|guesstimate|neighbourhood|neighborhood|justunder|justover|giveortake|plusorminus|upto|atmost|atleast|provisional|preliminary|tentative|nominal|guidance|target|budget|outlook|closeenough|orderofmagnitude|inroundfigures?|roundedto|roundingto|closeinvalue|justshyof|ashadeunder|ashadeover|northof|southof|inexcessof|nomorethan|nolessthan|atthemost|attheleast|provisionally|preliminarily|tentatively|nominally|guidancevalue|targetvalue|budgeted|outlookvalue|"
                   + _UNIT_FRONT_MODIFIER[3:-1] + r")")
 _UNIT_FRONT_RE = re.compile(
     r"^(.*?)(" + _UNIT_CORE2 + r")(.*)$")
@@ -2144,18 +2157,18 @@ def _label_units(texts):
                         r"(?:表示単位|金額単位|通貨単位|表示通貨|"
                         r"単位|通貨|金額)[:：=](?:"
                         + _UNIT_DIMENSION + r"|" + _UNIT_FOREIGN
-                        + r")", t, re.IGNORECASE)
-                    or re.match(
-                        r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]"
-                        r"[0-9A-Za-z]+(?:" + core_re + r")", t,
-                        re.IGNORECASE)
-                    or re.search(
-                        r"(?:高|額|益|損|費|原価|価値|残高|金額|"
-                        r"計|率|比|積|度|離|量|数)(?:"
-                        + _UNIT_DIMENSION + r"|" + _UNIT_FOREIGN
-                        + r")$", t, re.IGNORECASE)
-                    or re.search(
-                        _MODIFIER_WORD
+                        + r")", t, re.IGNORECASE) \
+                    or re.match( \
+                        r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]" \
+                        r"[0-9A-Za-z]+(?:" + core_re + r")", t, \
+                        re.IGNORECASE) \
+                    or re.search( \
+                        r"(?:高|額|益|損|費|原価|価値|残高|金額|" \
+                        r"計|率|比|積|度|離|量|数)(?:" \
+                        + _UNIT_DIMENSION + r"|" + _UNIT_FOREIGN \
+                        + r")$", t, re.IGNORECASE) \
+                    or re.search( \
+                        _MODIFIER_WORD \
                         + r"(?:感|的|値|目|額|内|の)*[0-9A-Za-z]+"
                         r"(?:"
                         + core_re + r"|" + _BRACKET_OPEN
@@ -2170,8 +2183,20 @@ def _label_units(texts):
                         r"[一-龥ァ-ヶーぁ-ん]"
                         r"(?:Ha|hA|HA|kG|KG|kM|KM)$", t)
                     or re.match(
-                        r"[A-Za-z]{2,}\d(?:" + core_re + r")", t,
-                        re.IGNORECASE)
+                        r"[A-Za-z]{2,}\d(?:" + core_re + r"|"
+                        + _BRACKET_OPEN + r"[^（）]*" + core_re
+                        + r")", t, re.IGNORECASE)
+                    or re.search(
+                        r"[一-龥ァ-ヶーぁ-ん][A-Za-z]{2,3}"
+                        r"(?:$|[Xx0-9]|表示|額|単位)", t)
+                    or re.match(
+                        r"[A-Za-z]{2,3}[一-龥ァ-ヶーぁ-ん]", t)
+                    or re.search(
+                        _BRACKET_OPEN + r"[A-Za-z]{2,3}"
+                        + _BRACKET_CLOSE, t)
+                    or re.search(
+                        r"[a-z]{3,}(?:Ha|hA|HA|kG|KG|kM|KM|cM|CM|"
+                        r"Kw|kW|hZ|HZ|pA|PA|Db|DB|PPM|kw|hz)$", t)
                     or re.search(_UNIT_PREFIX + r"[0-9A-Za-z]", t)
                     or re.search(
                         _MODIFIER_WORD
@@ -2218,8 +2243,20 @@ def _label_units(texts):
                         r"[一-龥ァ-ヶーぁ-ん]"
                         r"(?:Ha|hA|HA|kG|KG|kM|KM)$", t) \
                         or re.match(
-                        r"[A-Za-z]{2,}\d(?:" + core_re + r")", t,
-                        re.IGNORECASE) or re.search(
+                        r"[A-Za-z]{2,}\d(?:" + core_re + r"|"
+                        + _BRACKET_OPEN + r"[^（）]*" + core_re
+                        + r")", t, re.IGNORECASE) \
+                    or re.search( \
+                        r"[一-龥ァ-ヶーぁ-ん][A-Za-z]{2,3}" \
+                        r"(?:$|[Xx0-9]|表示|額|単位)", t) \
+                    or re.match( \
+                        r"[A-Za-z]{2,3}[一-龥ァ-ヶーぁ-ん]", t) \
+                    or re.search( \
+                        _BRACKET_OPEN + r"[A-Za-z]{2,3}" \
+                        + _BRACKET_CLOSE, t) \
+                    or re.search( \
+                        r"[a-z]{3,}(?:Ha|hA|HA|kG|KG|kM|KM|cM|CM|" \
+                        r"Kw|kW|hZ|HZ|pA|PA|Db|DB|PPM|kw|hz)$", t) or re.search( \
                         r"(?:高|額|益|損|費|原価|価値|残高|金額|"
                         r"計|率|比|積|度|離|量|数)(?:"
                         + _UNIT_DIMENSION + r"|" + _UNIT_FOREIGN
