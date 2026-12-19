@@ -1623,6 +1623,194 @@ _NORMAL_EN = {
     "Inc", "Ltd", "Corp", "GmbH", "AG", "SA", "BV", "NV",
     "PLC", "LLC", "Co", "VaR", "IoT",
 }
+
+# 通常セグメント名の許可語彙（小文字）。未知の英字語＋指標語
+# （sales・revenue・profit・assets等）の形は、単位語彙の
+# 列挙では閉じないため、通常名として許可した語以外は
+# fail-closed で止める一般形にする。許可語彙の出所は
+# 地理名（ISO 3166の国・地域名と主要都市・米州名・
+# 日本の地方名）、事業・部門の通常名（業種・製品・
+# 財務修飾の一般語）、通常固有名詞の留保
+# （Grant・Jackson・Franklin・Lincoln・Washington等）。
+# 通貨名・次元語と同形の語（leone・real・nickel・gold等）
+# は許可に入れない（Real Estate は既存の隣接形で通す）。
+# Mall・Ball・Iron・Cash・Gross・Score は通常語優先の
+# 留保として許可する
+_NORMAL_WORD_EN = set(
+    "japan china korea taiwan hong kong mongolia india "
+    "pakistan bangladesh nepal bhutan srilanka myanmar "
+    "thailand vietnam cambodia laos malaysia singapore "
+    "indonesia philippines brunei timor afghanistan iran "
+    "iraq israel jordan lebanon syria turkey yemen oman "
+    "qatar bahrain kuwait arabia emirates kazakhstan "
+    "uzbekistan turkmenistan kyrgyzstan tajikistan georgia "
+    "armenia azerbaijan russia belarus ukraine moldova "
+    "romania bulgaria serbia croatia bosnia montenegro "
+    "albania macedonia slovenia slovakia hungary poland "
+    "czech austria switzerland netherlands belgium "
+    "luxembourg ireland iceland norway sweden finland "
+    "denmark estonia latvia lithuania portugal spain italy "
+    "greece cyprus malta monaco andorra liechtenstein "
+    "france germany britain england scotland wales europe "
+    "asia africa america oceania pacific atlantic caribbean "
+    "mediterranean scandinavia nordic baltic balkans "
+    "caucasus siberia anatolia iberia benelux morocco "
+    "algeria tunisia libya egypt sudan ethiopia eritrea "
+    "djibouti somalia kenya tanzania uganda rwanda burundi "
+    "mozambique madagascar mauritius seychelles comoros "
+    "zambia zimbabwe botswana namibia angola gabon congo "
+    "cameroon nigeria ghana senegal mali burkina faso "
+    "liberia sierra benin togo niger chad sahara "
+    "canada mexico brazil argentina chile colombia "
+    "venezuela ecuador bolivia paraguay uruguay guyana "
+    "suriname belize guatemala honduras nicaragua panama "
+    "jamaica haiti bahamas barbados trinidad tobago "
+    "grenada dominica antigua barbuda cuba peru australia "
+    "zealand fiji papua samoa tonga vanuatu kiribati "
+    "solomon micronesia palau nauru tuvalu marshall "
+    "north south east west central middle far latin "
+    "united states kingdom republic federation emirate "
+    "alabama alaska arizona arkansas california colorado "
+    "connecticut delaware florida hawaii idaho illinois "
+    "indiana iowa kansas kentucky louisiana maine maryland "
+    "massachusetts michigan minnesota mississippi missouri "
+    "montana nebraska nevada hampshire jersey york carolina "
+    "dakota ohio oklahoma oregon pennsylvania rhode "
+    "tennessee texas utah vermont virginia washington "
+    "wisconsin wyoming tokyo osaka nagoya yokohama kobe "
+    "kyoto fukuoka sapporo sendai hiroshima kitakyushu "
+    "chiba saitama kawasaki niigata hamamatsu kumamoto "
+    "sagamihara okayama shizuoka funabashi kagoshima "
+    "hachioji kawaguchi himeji matsuyama utsunomiya "
+    "higashiosaka nishinomiya oita kanazawa fukuyama "
+    "amagasaki nagasaki yokosuka toyama gifu hirakata "
+    "ichikawa kanto kansai chubu tohoku hokkaido kyushu "
+    "shikoku chugoku kinki tokai hokuriku okinawa london "
+    "paris berlin madrid rome vienna amsterdam brussels "
+    "zurich geneva milan munich hamburg frankfurt "
+    "stockholm oslo helsinki copenhagen dublin lisbon "
+    "athens warsaw prague budapest bucharest sofia zagreb "
+    "belgrade bratislava ljubljana tallinn riga vilnius "
+    "reykjavik beijing shanghai guangzhou shenzhen taipei "
+    "seoul busan bangkok jakarta manila hanoi delhi mumbai "
+    "bangalore chennai kolkata hyderabad pune ahmedabad "
+    "karachi lahore dhaka kathmandu colombo yangon "
+    "kualalumpur singapore sydney melbourne brisbane perth "
+    "adelaide auckland wellington toronto vancouver "
+    "montreal calgary ottawa winnipeg edmonton halifax "
+    "houston dallas chicago boston seattle denver atlanta "
+    "miami phoenix detroit portland austin nashville "
+    "memphis baltimore milwaukee albuquerque tucson mesa "
+    "sacramento omaha tulsa arlington wichita bakersfield "
+    "tampa aurora anaheim riverside stockton lexington "
+    "henderson greensboro plano newark lincoln orlando "
+    "irvine cincinnati pittsburgh anchorage lexington "
+    "accounting automotive aerospace defense healthcare "
+    "medical consumer industrial commercial residential "
+    "agriculture mining petroleum electric power energy "
+    "water transport logistics trading manufacturing "
+    "construction engineering technology digital online "
+    "offline mobile cloud security entertainment gaming "
+    "sports cosmetics credit investment finance financial "
+    "consulting outsourcing staffing education publishing "
+    "broadcasting advertising marketing distribution "
+    "merchandise equipment machinery electronics "
+    "components devices systems solutions services "
+    "products materials chemicals plastics rubber timber "
+    "forestry fisheries livestock dairy meat seafood "
+    "restaurant catering tourism travel leisure fitness "
+    "beauty fashion luxury jewelry watches toys games "
+    "music movies animation comics retail wholesale "
+    "banking insurance securities leasing rental shipping "
+    "airline railway hotel media software hardware "
+    "semiconductor semiconductors estate property housing "
+    "furniture apparel beverage beverages tobacco food "
+    "foods pharma pharmaceutical pharmaceuticals chemical "
+    "textile textiles paper glass cement steel iron "
+    "copper aluminum aluminium zinc oil gas coal bond "
+    "bonds loan loans deposit deposits asset assets "
+    "liability liabilities equity capital debt cash gross "
+    "net operating ordinary extraordinary recurring "
+    "nonoperating pretax aftertax domestic overseas "
+    "international global worldwide foreign local regional "
+    "national corporate consolidated standalone external "
+    "internal intersegment unallocated eliminations "
+    "elimination adjustment adjustments other total "
+    "general special specific principal main core "
+    "strategic emerging developed mature growth value "
+    "premium standard basic advanced direct indirect "
+    "new existing acquired discontinued continuing "
+    "reported underlying adjusted comparable organic "
+    "constant currency translation hedging derivatives "
+    "treasury pension retirement benefit benefits "
+    "compensation personnel labor material materials "
+    "fuel logistics shipping maintenance insurance rent "
+    "lease interest dividend dividends tax taxes royalty "
+    "royalties license licensing subscription subscriptions "
+    "advertising commission commissions fee fees rental "
+    "mortgage consumer corporate institutional retail "
+    "wholesale commercial industrial residential "
+    "agricultural marine aviation automotive railway "
+    "shipbuilding machinery electrical electronic "
+    "information communication communications network "
+    "networks data internet platform platforms marketplace "
+    "commerce payment payments fintech insurtech "
+    "biotech biopharma diagnostics therapeutics devices "
+    "instruments precision optical optics photonics "
+    "robotics automation factory factories plant plants "
+    "refinery refineries smelter smelters mine mines "
+    "well wells field fields pipeline pipelines terminal "
+    "terminals warehouse warehouses store stores shop "
+    "shops mall ball mkall score stop open convertible one first grant jackson franklin "
+    "lincoln smith johnson brown taylor miller davis "
+    "garcia wilson moore anderson thomas jackson white "
+    "harris martin thompson garcia martinez robinson "
+    "clark rodriguez lewis lee walker hall allen young "
+    "hernandez king wright lopez hill scott green adams "
+    "baker nelson carter mitchell perez roberts turner "
+    "phillips campbell parker evans edwards collins "
+    "stewart sanchez morris rogers reed cook morgan bell "
+    "murphy bailey rivera cooper richardson cox howard "
+    "ward torres peterson ramirez james watson "
+    "brooks kelly sanders price bennett wood barnes ross "
+    "henderson coleman jenkins perry powell patterson "
+    "hughes flores butler simmons foster gonzales bryant "
+    "alexander russell griffin diaz hayes note notes "
+    "segment segments business businesses division "
+    "divisions group groups company companies subsidiary "
+    "subsidiaries affiliate affiliates branch branches "
+    "office offices region regions area areas market "
+    "markets customer customers client clients product "
+    "products service services solution solutions system "
+    "systems device devices component components part "
+    "parts material materials equipment machinery vehicle "
+    "vehicles automobile automobiles motorcycle motorcycles "
+    "aircraft ship ships vessel vessels train trains "
+    "truck trucks bus buses bicycle bicycles appliance "
+    "appliances computer computers phone phones smartphone "
+    "smartphones tablet tablets camera cameras printer "
+    "printers display displays panel panels battery "
+    "batteries motor motors engine engines turbine "
+    "turbines pump pumps valve valves sensor sensors "
+    "cable cables wire wires fiber fibers resin resins "
+    "film films sheet sheets plate plates pipe pipes "
+    "tube tubes wire wires coil coils "
+    "spring springs bearing bearings gear gears shaft "
+    "shafts housing housings casing casings frame frames "
+    "panel panels module modules assembly "
+    "assemblies dakar kampala havana accra abidjan lagos "
+    "abuja kinshasa luanda maputo lusaka harare gaborone "
+    "windhoek antananarivo nairobi khartoum tripoli "
+    "algiers tunis rabat casablanca cairo jerusalem "
+    "beirut damascus baghdad tehran kabul islamabad "
+    "male thimphu ulaanbaatar pyongyang vientiane penh "
+    "naypyidaw bandar seri begawan dili suva moresby "
+    "noumea papeete honolulu buenos aires santiago lima "
+    "bogota quito lapaz asuncion montevideo brasilia "
+    "saopaulo riodejaneiro caracas georgetown "
+    "paramaribo cayenne kingston nassau domingo juan "
+    "city addis ababa salaam phnom port santo san".split())
+
 # 英字の単位・通貨語は有限で閉じた類（桁語・通貨名・通貨
 # コード）として扱う。これらを含む句は、円の単位表記として
 # 厳密に解釈できる形（in millions of yen・million yen・
@@ -1802,6 +1990,13 @@ for _w in ("billinillion", "trillinillion", "quadrillinillion",
 # marienthaler等、libra）、暗号資産名（avalanche・compound・
 # cosmos・curve・ether・jupiter・maker・orca・pancakeswap・
 # ripple・stellar・sushiswapと同類の quickswap等）と
+# 古代・中世通貨名の続き（bolognino・piccolo・bagattino・
+# sesino・soldino・matapan・ducaton・fanam・pagoda・pim・
+# wen・tongbao・yuanbao・mangir・mahmudi・kasu・dam・
+# aurelianus・miliarense・stamenon・pieceofeight・cob）、
+# 暗号資産名と補助単位の続き（optimism・mantle・blast・
+# linea・scroll・taiko・drift・brett・turbo・drop・
+# stroop・planck・sun・shard・near・pudgy・mog・goat）、
 # ETH補助単位（babbage・shannon・szabo。Ethereumの額面表の
 # kwei・mwei・microether・milliether等も同表）。集合は
 # 空白区切りの文字列として持ち、行数を抑える（データ分離は
@@ -1945,7 +2140,13 @@ _CURRENCY_NAME_EN = set(
     "rdnt well gfi tru cfg weeth stmeth wmeth usdn usdj "
     "eurc jpyc brz tryb idrt moodeng chillguy gigachad "
     "retardio michi ponke maneki myro samo bome mew "
-    "wojak milady toshi degen".split())
+    "wojak milady toshi degen bolognino "
+    "piccolo bagattino sesino soldino matapan ducaton "
+    "fanam pagoda pim wen tongbao yuanbao mangir "
+    "mahmudi kasu dam aurelianus miliarense stamenon "
+    "pieceofeight cob optimism mantle blast linea "
+    "scroll taiko drift brett turbo drop stroop "
+    "planck sun shard near pudgy mog goat".split())
 # 次元名詞・補助単位。金額の単位ではないため、通常ラベル
 # としては通さず unknown で止める
 _DIMENSION_EN = {
@@ -2043,7 +2244,11 @@ _DIMENSION_EN |= {
     "revolutionsperminute", "pieze",
     "technicalatmosphere", "hartree", "rydberg",
     "minilot", "standardlot", "roundlot", "oddlot",
-    "boardlot", "contractsize", "britishthermalunit",
+    "boardlot", "contractsize", "pint", "quart", "fathom", "league",
+    "stone", "grain", "scruple", "cord", "dunam",
+    "arpent", "morgen", "vara", "chain", "rod", "perch",
+    "hand", "span", "ell", "gill", "minim",
+    "apothecaries", "acrefoot", "britishthermalunit",
     "metrichorsepower", "ampereturn", "kerma", "molar",
     "molal", "osmol", "internationalunit",
     "atomicmassunit", "unifiedatomicmassunit",
@@ -2397,6 +2602,8 @@ def _en_unit_kind(tok):
     （Myen・kJPYのような SI 接頭辞つきも同じ類で読む）。
     """
     low = tok.lower()
+    if low in _NORMAL_WORD_EN:
+        return None
     # 複数形の候補（francs・zloties・quetzales・soles等）を
     # 同じ類で読む。頭大文字の複数形が通常名として素通し
     # しないための一般形
@@ -2414,11 +2621,17 @@ def _en_unit_kind(tok):
         return ("currency", 1 if "yen" in bases else None)
     if bases & _DIMENSION_EN:
         return ("currency", None)
-    # 二重以上のSI接頭辞形（Mkmkmillion・Kkkyen等）も
-    # 等価と確定せず止める
+    # 三重以上のSI接頭辞形（Mkkmillion・Mkkpercent・
+    # Mkkyen・Mkmkmillion等）も段数によらず等価と確定せず
+    # 止める。残りが2文字以下のコード形（Dakar等の地名の
+    # 偶然の分割）と all（Mall・Ball等の通常語優先の留保。
+    # Mkallも同じ）は読まない。Denmark・Canada等の地名は
+    # 通常名許可語彙で先に通す
     for base in bases:
-        for i in range(2, len(base)):
+        for i in range(3, len(base)):
             if (all(c in _SI_LETTER_EN for c in base[:i])
+                    and len(base[i:]) >= 3
+                    and base[i:] != "all"
                     and base[i:] in _UNIT_WORD_EN):
                 return ("currency", None)
     # 通貨コードの複数形（Cops・Usds・Jpys等）も同じ類で読む
@@ -2649,7 +2862,9 @@ _LOWER_EN = {
     "energy", "adjustment", "adjustments", "eliminations",
 }
 _METRIC_JP = r"(?:売上|収益|利益|資産|負債|資本|金額|残高|総額|純額|損益)"
-_METRIC_EN = r"(?:sales|revenue|profit|income)"
+_METRIC_EN = (r"(?:sales|revenue|profit|income|earnings|"
+              r"assets|liabilities|equity|dividends|orders|"
+              r"bookings|billings|shipments|production)")
 # SI単位記号の単一英字。事業Aのような区分名は通すが、指標
 # 名詞に付く形（売上A・A売上・sales-A等）は次元核として止める
 _SI_SINGLE = set("ABCFG HJKLM NSTVW".replace(" ", ""))
@@ -2678,8 +2893,8 @@ def _english_ok(s):
         metric_adj = bool(
             re.search(_METRIC_JP + r"$", before_core)
             or re.match(_METRIC_JP, after_core)
-            or re.search(r"(?i)(?:^|[^A-Za-z])" + _METRIC_EN + r"$",
-                         before_core)
+            or re.search(r"(?i)(?:^|[^A-Za-z])" + _METRIC_EN
+                         + r"(?:\s+(?:in|of))?$", before_core)
             or re.match(r"(?i)" + _METRIC_EN + r"(?:$|[^A-Za-z])",
                         after_core))
         if tok in ("in", "of", "In", "Of"):
@@ -2722,6 +2937,19 @@ def _english_ok(s):
                                                   or metric_adj):
             return False
         if re.fullmatch(r"[A-Z][a-z]+", tok):
+            # 未知の英字語＋指標語（Bushel sales・sales in
+            # Bushel・Optimism sales等）は、通常名許可語彙に
+            # 無い限り fail-closed で止める一般形。地理名・
+            # 事業名・通常固有名詞は許可語彙で通す
+            _sing = {tok.lower(), tok.lower().removesuffix("s"),
+                     tok.lower().removesuffix("es")}
+            if tok.lower().endswith("ies"):
+                _sing.add(tok.lower()[:-3] + "y")
+            if metric_adj and not _sing & _NORMAL_WORD_EN \
+                    and not re.fullmatch(r"[a-z]all", tok.lower()) \
+                    and not re.fullmatch(
+                        r"(?i)" + _METRIC_EN, tok):
+                return False
             # Sales・Automotive等。売上Salesのような指標名詞＋
             # 英字語と、Salesmwのような指標語＋小文字接尾は
             # 次元核の形として止める
@@ -2870,10 +3098,19 @@ def _normal_label(text):
             and _bracket_unit_value(c) is None for c in brackets):
         return False
     for content in brackets:
+        # 括弧内の単一英字語は単位宣言の位置にあるため、
+        # 通常名許可語彙・指標語・通常略語以外は止める
+        # （事業A（Rod）・事業A（Bushel）等。Japan・Other・
+        # Total等の通常名は許可語彙で通す）
         if re.search(r"[A-Za-z]", content) and \
                 _bracket_unit_value(content) is None and \
                 content.strip() not in _NORMAL_EN and not \
-                re.fullmatch(r"[A-Z][a-z]{2,}", content.strip()):
+                (re.fullmatch(r"[A-Za-z]+", content.strip())
+                 and (content.strip().lower()
+                      in _NORMAL_WORD_EN
+                      or re.fullmatch(
+                          r"(?i)" + _METRIC_EN,
+                          content.strip()))):
             return False
     name = re.sub(r"\([^()]*\)", "", s)
     if name and not _normal_name(name.rstrip("：:")):
@@ -2905,6 +3142,23 @@ def _label_units_uncached(texts):
     """ラベル群に明示された単位の集合（係数または別次元文字列）。"""
     units = set()
     for text in texts:
+        # 通常名許可語彙だけからなる英字ラベル（Brazil・
+        # Egypt・Denmark・Canada・Hong Kong・Middle East・
+        # North America等）は、偶然の単位分割（den+mark・
+        # can+ada・brazilの接着分割、末尾の単一英字次元核）
+        # で止めず通常ラベルとして通す
+        _toks = re.findall(r"[A-Za-z]+", text or "")
+        if _toks and re.fullmatch(
+                r"[A-Za-z][A-Za-z &/\-']*", (text or "").strip()) \
+                and all(re.fullmatch(r"[A-Z][a-z]+|[a-z]+", t)
+                        or t in _NORMAL_EN for t in _toks) \
+                and all(t.lower() in _NORMAL_WORD_EN
+                        or t.lower().removesuffix("s")
+                        in _NORMAL_WORD_EN
+                        or t.lower() in ("in", "of", "and", "the")
+                        or re.fullmatch(r"(?i)" + _METRIC_EN, t)
+                        or t in _NORMAL_EN for t in _toks):
+            continue
         # 英字単位句は位置によらず切り出して単位として照合し、
         # 残りのラベルは通常の判定へ回す（句と括弧単位が競合
         # すれば単位集合に両方が入り不一致で止まる）
@@ -2971,6 +3225,8 @@ def _label_units_uncached(texts):
         # 括弧内修飾＋単位核・次元核（日（目安株表示）等）は
         # 括弧内の核の前に等価接頭以外の和語があれば止める
         for content in _BRACKET_RE.findall(t):
+            if content.strip().lower() in _NORMAL_WORD_EN:
+                continue
             if re.fullmatch(
                     r"(?:" + _UNIT_PREFIX
                     + r"[・、,，;；:：=〜~—\-－/／|｜_]*)?"
