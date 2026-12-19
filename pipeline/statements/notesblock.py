@@ -2113,7 +2113,10 @@ def _label_units(texts):
         core_re = r"(?:" + _UNIT_CORE2 + r"|" + _UNIT_DIMENSION + r")"
         if re.search(core_re + r"|(?i:ha|kg|km|cm|mm|ml|pt|m2|km2|m3|kwh|wh|kw|mw|gw|hz|kcal|cal|kpa|mpa|gpa|pa|kj|mj|kv|mv|ma|lx|lm|cd|db|bq|gy|sv|kat|rad|sr|mol|wb|rpm|ppm|ppb)", t) or \
                 re.search(_MODIFIER_WORD, t) and re.search(
-                    r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]", t):
+                    r"[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]", t) or \
+                re.search(r"[一-龥ァ-ヶーぁ-ん][A-Za-z]{2,}$", t) or \
+                re.search(r"[A-Za-z]{3,}(?:[A-Z][A-Za-z0-9]*|"
+                          r"[0-9][A-Za-z0-9]*)$", t):
             label = r"(?:[0-9A-Za-z]*[一-龥ァ-ヶーぁ-ん]*" \
                     r"(?:高|額|益|損|費|原価|価値|残高|金額|計|率|比" \
                     r"|積|度|離|量|数)|[一-龥ァ-ヶーぁ-ん]*" \
