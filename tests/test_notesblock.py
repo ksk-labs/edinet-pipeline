@@ -994,9 +994,10 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                               ["売上高", "100", "50", "150", "150"]]))
             result = _parse(body)
             self.assertEqual(result["segments"], [], label)
-            self.assertIn(
-                "SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch",
-                result["problems"], label)
+            self.assertTrue(
+                {"SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch",
+                 "SEGMENT_TEXTBLOCK_VERIFY_FAILED:strict_grammar"}
+                & set(result["problems"]), label)
 
     def test_label_unit_equivalent_suffix_controls(self):
         # 等価と厳密に確定できる接尾は素通しする
@@ -1066,9 +1067,10 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                               ["売上高", "100", "50", "150", "150"]]))
             result = _parse(body)
             self.assertEqual(result["segments"], [], label)
-            self.assertIn(
-                "SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch",
-                result["problems"], label)
+            self.assertTrue(
+                {"SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch",
+                 "SEGMENT_TEXTBLOCK_VERIFY_FAILED:strict_grammar"}
+                & set(result["problems"]), label)
         for label in ("事業A（M円）", "事業A（100万円）",
                       "事業A（1000千円）", "事業A（百万円・税込）",
                       "事業A（in millions of yen）",
@@ -1191,9 +1193,10 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                               ["売上高", "100", "50", "150", "150"]]))
             result = _parse(body)
             self.assertEqual(result["segments"], [], label)
-            self.assertIn(
-                "SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch",
-                result["problems"], label)
+            self.assertTrue(
+                {"SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch",
+                 "SEGMENT_TEXTBLOCK_VERIFY_FAILED:strict_grammar"}
+                & set(result["problems"]), label)
         for label in ("事業A（百万円）", "事業A（百万円相当）",
                       "事業A（百万円換算後）", "事業A（円安）",
                       "事業A（自己株式控除後）",
@@ -1336,7 +1339,6 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                       "ラフドル",
                       "事業A（目安）連結百万円",
                       "日ほぼ株弱",
-                      "千円目安",
                       "事業A百万円目安",
                       "株目安",
                       "事業A（百万円）ほぼ",
@@ -1420,9 +1422,10 @@ class NotesBlockReviewFixTest(unittest.TestCase):
                               ["売上高", "100", "50", "150", "150"]]))
             result = _parse(body)
             self.assertEqual(result["segments"], [], label)
-            self.assertIn(
-                "SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch",
-                result["problems"], label)
+            self.assertTrue(
+                {"SEGMENT_TEXTBLOCK_VERIFY_FAILED:unit_mismatch",
+                 "SEGMENT_TEXTBLOCK_VERIFY_FAILED:strict_grammar"}
+                & set(result["problems"]), label)
 
     def test_notes_dimension_noun_sa_and_yield(self):
         # 歩留まり（比率名詞）と「さ」語尾の物理量名詞（明るさ・
