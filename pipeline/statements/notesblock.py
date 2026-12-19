@@ -1809,7 +1809,8 @@ _NORMAL_WORD_EN = set(
     "bogota quito lapaz asuncion montevideo brasilia "
     "saopaulo riodejaneiro caracas georgetown "
     "paramaribo cayenne kingston nassau domingo juan "
-    "salesforce millionaire dollhouse estate "
+    "salesforce millionaire dollhouse estate mall ball "
+    "tall small call fall gall pall wall hall "
     "city addis ababa salaam phnom port santo san "
     "comprehensive retained current noncurrent fixed tangible "
     "intangible long short term shareholder shareholders "
@@ -2991,8 +2992,6 @@ def _english_ok(s):
         if _sing_en(low) & (_NORMAL_WORD_EN | _METRIC_WORD_EN
                             | _AMOUNT_WORD_EN):
             return True
-        if re.fullmatch(r"[a-z]alls?", low):
-            return True
         if low == "real" and re.match(r"(?i)estate\b", after):
             return True
         # 数量・比率の指標語は、金額指標と同居しなければ通す
@@ -3198,15 +3197,19 @@ def _normal_label(text):
         if _low.endswith("ies"):
             _sing.add(_low[:-3] + "y")
         if not _sing & _NORMAL_WORD_EN \
-                and not re.fullmatch(r"[a-z]all", _low) \
                 and not re.fullmatch(r"(?i)" + _METRIC_EN, _tok) \
                 and _tok not in _NORMAL_EN \
                 and not (_low == "real"
                          and "Estate" in s):
             return False
+    # 桁語の繰り返し（kilo kilo yen・thousand thousand yen等）
+    if re.search(r"(?i)\b(kilo|thousand|million|billion|"
+                 r"trillion|hundred|mega|giga|tera)\s+\1\b", s):
+        return False
     # 空白・ピリオド区切りの通貨コード（U S D・U.S.D.等）
     if re.search(r"(?:^|[^A-Za-z])(?:[A-Z][ .]){2}[A-Z]"
-                 r"(?:$|[^A-Za-z])", s):
+                 r"(?:$|[^A-Za-z])", s) or re.search(
+            r"(?:^|[^A-Za-z])(?:[A-Z]\. ){2}[A-Z]\.", s):
         return False
     # カタカナ未知単位語＋建て/換算/相当/表示/単位/ベースと
     # 括弧内カタカナ単独は、通常事業名の許可語以外止める
@@ -3236,26 +3239,32 @@ def _normal_label(text):
         "ソフトウェア", "ハードウェア", "デバイス",
         "コンポーネント", "モジュール", "ベース", "その他"}
     for _m in re.finditer(
-            r"([ァ-ヶー]{2,})(?:建て|換算|相当|表示|単位|"
-            r"ベース)", s):
+            r"([ァ-ヶー]{2,})(?:[・ ]?(?:建て|建|換算|相当|"
+            r"表示|単位|ベース|額)|に換算|\(単位\))", s):
         if _m.group(1) not in _kata_ok:
             return False
-    for _m in re.finditer(r"\(([ァ-ヶー]{2,})"
-                          r"(?:建て|換算|相当|表示|単位|"
-                          r"ベース)?\)", s):
+    for _m in re.finditer(
+            r"\(\s*([ァ-ヶー]{2,})"
+            r"(?:[・ ]?(?:建て|建|換算|相当|表示|単位|"
+            r"ベース|額))?\s*\)", s):
+        if _m.group(1) not in _kata_ok:
+            return False
+    for _m in re.finditer(r"単位([ァ-ヶー]{2,})", s):
         if _m.group(1) not in _kata_ok:
             return False
     # 漢字伝統単位の次点（斤・勺・畝・里・間・尺・寸・朱・
     # 才・毛・糸・忽・尋・丈・町・石・両・分・厘・反・歩等）
     # の表示/単位/額/括弧/数詞接頭形は金額ラベルで通さない
-    _kanji_unit = "斤勺畝里間尺寸朱才毛糸忽尋丈町石両分厘反歩貫匁俵升合斗坪畳名人社個口倍台戸本枚頭羽匹回席室棟筆店校園床機隻基組式点票通部冊巻着足丁張面筋束箱袋缶瓶"
+    _kanji_unit = "斤勺畝里間尺寸朱才毛糸忽尋丈町石両分厘反歩貫匁俵升合斗坪畳名人社個口倍台戸本枚頭羽匹回席室棟筆店校園床機隻基組式点票通部冊巻着足丁張面筋束箱袋缶瓶挺領把杯皿梱帖釜樽函匙鉢壺籠椀掴握摘撮畦陌阡錙銖鎰鈞仞咫跬双対包刻幅揃文段軸連銭頃"
     if re.search(r"店舗(?:表示|単位|額)", s) or \
             re.search(r"[" + _kanji_unit + r"]"
-                 r"(?:表示|単位|額|建て|換算|相当)", s) or \
+                 r"(?:表示|単位|額|建て|換算|相当|ベース|"
+                 r"で表示|による表示)", s) or \
             re.search(r"\([" + _kanji_unit + r"]"
                       r"(?:表示|単位|額)?\)", s) or \
-            re.search(r"(?:千|万|百|十|億)[" + _kanji_unit + r"]",
-                      s):
+            re.search(r"(?:千|万|百|十|億|一|二|三|四|五|六|"
+                      r"七|八|九|拾|阡|\d)[" + _kanji_unit
+                      + r"]", s):
         return False
     if re.fullmatch(r"(?:平成|令和|昭和)?\d+年(?:\d+月(?:\d+日)?)?"
                     r"(?:期|度|末|現在)?|\d{4}/\d{1,2}/\d{1,2}", s):
