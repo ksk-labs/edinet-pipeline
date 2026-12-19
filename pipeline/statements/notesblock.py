@@ -1750,7 +1750,20 @@ _SCALE_FACTOR_EN["vigintimillinillion"] = 10 ** 60003
 # doblon・vintem・pataco・akce・kurush・nasri・kharub・
 # buqsha・zalat・hwan・grivna・sapeca）、暗号資産とその
 # 補助単位（satoshi・lamport・lovelace・dai・qnt等。solana・
-# gwei・xmr・zec・hbarは既収）。集合は
+# gwei・xmr・zec・hbarは既収）、取引単位語（pip・tick・lot・
+# pipette。為替・市場取引の最小変動単位と取引単位の慣用名）、
+# 古代・歴史的通貨名（ギリシャ・ローマ・ユダヤの額面名
+# chalkos・cistophorus・diobol・dupondius・gerah・beka・
+# kikar・maneh・mina・mite・prutah・quadrans・semis・
+# sextans・siglos・talent・triens・triobol・uncia・zuzと
+# 同類の dichalkon・hemiobol・tetrobol・nummus・maah等、
+# ターレル系 reichsthaler・speciesthaler・vereinsthaler・
+# joachimsthaler・conventionsthalerと -taler 異綴り・
+# marienthaler等、libra）、暗号資産名（avalanche・compound・
+# cosmos・curve・ether・jupiter・maker・orca・pancakeswap・
+# ripple・stellar・sushiswapと同類の quickswap等）と
+# ETH補助単位（babbage・shannon・szabo。Ethereumの額面表の
+# kwei・mwei・microether・milliether等も同表）。集合は
 # 空白区切りの文字列として持ち、行数を抑える（データ分離は
 # 配布経路での読み込み失敗の危険が増えるため採らない）
 _CURRENCY_NAME_EN = set(
@@ -1838,7 +1851,23 @@ _CURRENCY_NAME_EN = set(
     "zksync starknet worldcoin aethir rocketpool steth "
     "cbeth sweth karak usde pyusd fdusd bittensor akash "
     "arweave singularitynet fetchai internetcomputer wld "
-    "ena tao fet agix icp".split())
+    "ena tao fet agix icp pip tick lot pipette chalkos "
+    "chalkoi cistophorus cistophori diobol dupondius gerah "
+    "beka kikar maneh mina minae mite prutah quadrans "
+    "quadrantes semis semisses sextans sextantes siglos "
+    "talent talenta triens trientes triobol uncia unciae "
+    "zuz zuzim reichsthaler speciesthaler vereinsthaler "
+    "joachimsthaler conventionsthaler libra librae "
+    "avalanche compound cosmos curve ether jupiter maker "
+    "orca pancakeswap ripple stellar sushiswap babbage "
+    "shannon szabo dichalkon hemiobol tetrobol pentobol "
+    "decadrachm nummus miliaresion histamenon tetarteron "
+    "basilicon stavraton maah darkemon adarkon kesitah "
+    "marienthaler laubthaler albertusthaler reichstaler "
+    "speciestaler vereinstaler joachimstaler "
+    "conventionstaler kronentaler kwei mwei microether "
+    "milliether kether mether gether tron quickswap "
+    "velodrome aerodrome jito kamino meteora axie".split())
 # 次元名詞・補助単位。金額の単位ではないため、通常ラベル
 # としては通さず unknown で止める
 _DIMENSION_EN = {
@@ -2113,6 +2142,38 @@ _GLUE_WORD_EN |= {w[:-2] for w in list(_GLUE_WORD_EN)
                   if w.endswith("es") and len(w) > 4}
 
 
+def _double_si_unit(part):
+    """二重SI接頭辞＋単位語の接着形（mkmillion等）か。
+
+    接頭辞はSI英字・daの2段までとし（3段以上は Denmark
+    等の通常地名と紛れるため読まない）、残りは単位語の
+    全類の和集合で読む。all だけは Mall・Ball等の通常語
+    優先の留保を二重形にも及ぼし除く。
+    """
+    firsts = []
+    if part.startswith("da"):
+        firsts.append(part[2:])
+    if part[:1] in _SI_LETTER_EN:
+        firsts.append(part[1:])
+    for rest1 in firsts:
+        seconds = []
+        if rest1.startswith("da"):
+            seconds.append(rest1[2:])
+        if rest1[:1] in _SI_LETTER_EN:
+            seconds.append(rest1[1:])
+        for rest in seconds:
+            cands = {rest}
+            if rest.endswith("ies"):
+                cands.add(rest[:-3] + "y")
+            if rest.endswith("es"):
+                cands.add(rest[:-2])
+            if rest.endswith("s"):
+                cands.add(rest[:-1])
+            if "all" not in cands and cands & _UNIT_WORD_EN:
+                return True
+    return False
+
+
 def _en_unit_kind(tok):
     """英字語が桁語・通貨語なら (種別, 係数) を返す。
 
@@ -2166,9 +2227,10 @@ def _en_unit_kind(tok):
             continue
         for j in range(i + 2, len(low) + 1):
             cands = _glue_base(low[i:j])
-            if not cands & glue_words:
+            dbl = _double_si_unit(low[i:j])
+            if not cands & glue_words and not dbl:
                 continue
-            is_unit = bool(cands & unit_words)
+            is_unit = bool(cands & unit_words) or dbl
             for count, has_unit in reach[i]:
                 reach.setdefault(j, set()).add(
                     (count + 1, has_unit or is_unit))
@@ -2207,6 +2269,10 @@ def _en_unit_kind(tok):
                     and rests & _UNIT_WORD_EN):
             yen = bool(rests & {"yen", "jpy"})
             return ("currency", coef if yen else None)
+    # 二重SI接頭辞＋単位語（Mkmillion・DaMmillion等）は
+    # 係数の積と確定せず止める
+    if _double_si_unit(low):
+        return ("currency", None)
     return None
 
 

@@ -1972,7 +1972,9 @@ class NotesBlockRemainderTest(unittest.TestCase):
                       "Mpercent sales", "Mdouble sales",
                       "Halier sales", "Oyra sales",
                       "Fiver sales", "Solana sales",
-                      "Nil sales"):
+                      "Nil sales", "Pip sales",
+                      "Chalkos sales", "Ether sales",
+                      "Babbage sales", "Mkmillion sales"):
             for rows in (
                     [["", label, "事業B", "計", "連結"],
                      ["売上高", "100", "50", "150", "150"]],
