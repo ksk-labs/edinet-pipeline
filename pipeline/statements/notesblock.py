@@ -1733,6 +1733,26 @@ for _j, _pre in enumerate(
         10 ** (906 + 3 * _j)
 _SCALE_FACTOR_EN["vigintimillinillion"] = 10 ** 60003
 for _i, _stem in enumerate(
+        ("quadringenti", "quingenti", "sescenti",
+         "septingenti", "octingenti", "nongenti")):
+    _SCALE_FACTOR_EN[_stem + "millinillion"] = \
+        10 ** (120003 + 30000 * _i)
+    _SCALE_FACTOR_EN[_stem + "millinilliard"] = \
+        10 ** (120006 + 30000 * _i)
+    _SCALE_FACTOR_EN["un" + _stem + "millinillion"] = \
+        10 ** (120006 + 30000 * _i)
+for _w in ("koti", "ayutam", "niyutam", "prayutam", "arbuda",
+           "nyarbuda", "samudra", "parardha", "asankhyeya",
+           "milliarde", "billiarde", "trilliarde",
+           "quadrilliarde", "quintilliarde", "sextilliarde",
+           "septilliarde", "octilliarde", "nonilliarde",
+           "decilliarde", "centilliarde", "millinilliarde",
+           "rontillion", "quectillion", "duplex", "triplex",
+           "quadruplex", "quintuplex", "sextuplex",
+           "septuplex", "octuplex", "nonuplex", "decuplex",
+           "undecuplex"):
+    _SCALE_FACTOR_EN[_w] = 10 ** 9
+for _i, _stem in enumerate(
         ("quadringent", "quingent", "sescent", "septingent",
          "octingent", "nongent")):
     _SCALE_FACTOR_EN[_stem + "illiard"] = 10 ** (1206 + 300 * _i)
@@ -1908,7 +1928,24 @@ _CURRENCY_NAME_EN = set(
     "burgthaler kruisdaalder statendaalder "
     "provintiedaalder traderjoe pangolin spookyswap "
     "spiritswap biswap apeswap babyswap waultswap "
-    "jetswap julswap hyperjump elkfinance".split())
+    "jetswap julswap hyperjump elkfinance parisis asper "
+    "zolota mangir konventionstaler laubtaler "
+    "dodekadrachm chalkous tetrachalkon quadrigatus "
+    "bigatus miliarense keration basilikon hyperpyra "
+    "tornesello soldino tornese bolognino picciolo "
+    "sesino tankah jital falus rupiya chhertum "
+    "ichibugin render mantle linea scroll taiko convex "
+    "yearn aevo vertex drift lifinity cropper aldrin "
+    "saber mercurial solend ramses chronos velocimeter "
+    "equalizer swapbased baseswap alienbase dfyn "
+    "honeyswap platypus yieldyak benqi euler radiant "
+    "moonwell sonne geist exactly notional clearpool "
+    "truefi centrifuge kelp swell stader ankr stakewise "
+    "originether cvx yfi bal snx perp vrtx velo aero chr "
+    "rdnt well gfi tru cfg weeth stmeth wmeth usdn usdj "
+    "eurc jpyc brz tryb idrt moodeng chillguy gigachad "
+    "retardio michi ponke maneki myro samo bome mew "
+    "wojak milady toshi degen".split())
 # 次元名詞・補助単位。金額の単位ではないため、通常ラベル
 # としては通さず unknown で止める
 _DIMENSION_EN = {
@@ -2006,7 +2043,30 @@ _DIMENSION_EN |= {
     "revolutionsperminute", "pieze",
     "technicalatmosphere", "hartree", "rydberg",
     "minilot", "standardlot", "roundlot", "oddlot",
-    "boardlot", "contractsize",
+    "boardlot", "contractsize", "britishthermalunit",
+    "metrichorsepower", "ampereturn", "kerma", "molar",
+    "molal", "osmol", "internationalunit",
+    "atomicmassunit", "unifiedatomicmassunit",
+    "electronmass", "protonmass", "neutronmass",
+    "bohrmagneton", "nuclearmagneton", "fermi",
+    "statutemile", "cable", "perch", "pole", "barleycorn",
+    "pica", "didot", "cicero", "agate", "mil", "thou",
+    "dunam", "rood", "fluiddram", "minim",
+    "dessertspoon", "saltspoon", "coffeespoon",
+    "wineglass", "oilbarrel", "keg", "cask", "tun",
+    "puncheon", "tierce", "rundlet", "greatgross",
+    "bakersdozen", "longhundred", "ream", "quire",
+    "bundle", "bolt", "hank", "skein", "spool", "bobbin",
+    "decade", "century", "millennium", "eon", "epoch",
+    "semester", "trimester", "siderealyear",
+    "tropicalyear", "anomalisticyear", "lunaryear",
+    "siderealmonth", "synodicmonth", "shake", "jiffy",
+    "mach", "revolutionspersecond", "charactersperminute",
+    "linesperminute", "breathsperminute", "stepsperday",
+    "fulllot", "nanilot", "futurescontract",
+    "optionscontract", "tradingunit", "minimumlot",
+    "maximumlot", "lotsize", "contractunit",
+    "deliveryunit", "settlementunit", "ticksize",
     "googolplexplex", "googolplexianth", "percentile",
     "quartile", "quintile", "decile", "tercile", "sextile",
     "septile", "octile", "nonile", "ventile"}
@@ -2030,7 +2090,14 @@ _DIMENSION_EN |= {"googol" + w + "plex" for w in
                    "quattuordecuple", "quindecuple",
                    "sexdecuple", "septendecuple",
                    "octodecuple", "novemdecuple",
-                   "vigintuple", "centuple")}
+                   "vigintuple", "centuple", "milluple",
+                   "myriad", "thousand", "hundred", "million",
+                   "billion", "trillion", "quadrillion",
+                   "decillion", "vigintillion", "centillion",
+                   "millinillion")}
+_DIMENSION_EN |= {w.replace("upleplex", "uplex")
+                  for w in list(_DIMENSION_EN)
+                  if w.startswith("googol")}
 # 単位句に隣接する数値倍率の英字数詞（Half million yen等）
 _MULT_WORD_EN = {
     "zero", "two", "three", "four", "five", "six", "seven",
@@ -2106,6 +2173,24 @@ for _stem in ("quinquagint", "sexagint", "septuagint",
                       _stem + "upling"}
 _MULT_WORD_EN |= {w + "fold" for w in _SCALE_FACTOR_EN}
 _MULT_WORD_EN |= {w + "folds" for w in _SCALE_FACTOR_EN}
+_MULT_WORD_EN |= {
+    "halves", "twohalves", "oneandahalf", "halfagain",
+    "doubly", "triply", "quadruply", "quintuply",
+    "sextuply", "septuply", "octuply", "nonuply",
+    "decuply", "centuply", "milluply", "quartered",
+    "eleventhing", "twelfthing", "twentiething",
+    "hundredthing", "thousandthing", "millionthing",
+    "billionthing", "firsting", "seconding",
+    "ducentuple", "quadringentuple", "quingentuple",
+    "sescentuple", "septingentuple", "octingentuple",
+    "nongentuple", "milluple", "thousanduple",
+    "hundreduple", "millionuple", "billionuple",
+    "dozenuple", "scoreuple", "grossuple", "hundredfirst",
+    "thousandfirst", "millionfirst", "billionfirst",
+    "onehundredfirst", "onegoogolth", "onegoogolplexth",
+    "googolth", "googolplexth"}
+_MULT_WORD_EN |= {w + "folded" for w in _SCALE_FACTOR_EN}
+_MULT_WORD_EN |= {a + "folded" for a in ("two", "ten")}
 # 通貨コード。主要コードは大小文字によらず、それ以外は
 # 大文字・頭大文字の形だけをコードとして読む（英単語と紛れる
 # コードは含めない。大文字形は通常英字語の許可形外で止まる）
@@ -2236,13 +2321,41 @@ _GLUE_WORD_EN = _GLUE_UNIT_EN | {
     "dilutedshares", "basicshares", "outstandingshares",
     "weightedaverageshares", "transactionvolume",
     "grossmerchandisevolume", "underwritingincome",
-    "tradingincome", "commissionexpense", "feeexpense"}
+    "tradingincome", "commissionexpense", "feeexpense",
+    "costofsales", "costofrevenue", "accountspayable",
+    "accountsreceivable", "prepaidexpenses",
+    "deferredrevenue", "deferredtax", "pricetosales",
+    "pricetoearnings", "pricetobook", "cashconversion",
+    "returnoncapitalemployed", "netincomeattributable",
+    "comprehensiveincome", "othercomprehensiveincome",
+    "grossprofitmargin"}
 _GLUE_WORD_EN |= {w[:-1] for w in list(_GLUE_WORD_EN)
                   if w.endswith("s") and len(w) > 3}
 _GLUE_WORD_EN |= {w[:-3] + "y" for w in list(_GLUE_WORD_EN)
                   if w.endswith("ies")}
 _GLUE_WORD_EN |= {w[:-2] for w in list(_GLUE_WORD_EN)
                   if w.endswith("es") and len(w) > 4}
+_DIMENSION_EN |= {"per" + w for w in list(_GLUE_WORD_EN)
+                  if len(w) >= 3}
+_DIMENSION_EN |= {"per" + w for w in (
+    "shop", "outlet", "location", "facility", "warehouse",
+    "office", "school", "hospital", "clinic", "hotel",
+    "restaurant", "airport", "port", "station", "train",
+    "bus", "taxi", "truck", "car", "motorcycle", "bicycle",
+    "boat", "ship", "aircraft", "seat", "ticket", "invoice",
+    "payment", "loan", "policy", "claim", "contract",
+    "project", "program", "course", "class", "lesson",
+    "lecture", "exam", "question", "word", "character",
+    "page", "line", "paragraph", "chapter", "book",
+    "article", "post", "comment", "download", "upload",
+    "click", "view", "impression", "conversion", "lead",
+    "prospect", "client", "partner", "vendor", "supplier",
+    "manager", "executive", "director", "item", "product",
+    "sku", "batch", "pack", "package", "box", "case",
+    "pallet", "container", "dose", "tablet", "capsule",
+    "injection", "procedure", "operation", "surgery",
+    "admission", "discharge", "visit", "consultation",
+    "appointment", "booking", "reservation")}
 
 
 def _double_si_unit(part):
