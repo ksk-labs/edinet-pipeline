@@ -755,14 +755,20 @@ def _cell_value(raw):
         return ("decimal", -num if neg else num)
     # 主値＋括弧注記（40,000 (40,000)・100.00 (100.00)・
     # 40.20％ (間接所有)）は主値だけを数値として読む
-    m = re.fullmatch(r"(.+?)\s*[（(\[〈《「『〔｛{<〖〘〚«‹“‘⦃⦅⟦⟨⟪⟬⟮【]([^）)\]〉》」』〕｝}>〗〙〛»›”’⦄⦆⟧⟩⟫⟭⟯】]*)[）)\]〉》」』〕｝}>〗〙〛»›”’⦄⦆⟧⟩⟫⟭⟯】]", t)
+    _ps, _pe = _BRACKET_CHARS
+    m = re.fullmatch(r"(.+?)\s*[" + re.escape(_ps + "«‹“‘„")
+                     + r"]([^" + re.escape(_pe + "»›”’")
+                     + r"]*)[" + re.escape(_pe + "»›”’") + r"]", t)
     if m and not t.startswith(("（", "(")):
         inner = _cell_value(m.group(1))
         if inner[0] in ("amount", "amount_unit", "percent",
                         "decimal", "count"):
             # 括弧内に単位修飾がある形（1（百万円目安）等）は
             # 主値だけを正確な数値として読まない
-            if re.search(
+            if (m.group(2) and not re.search(
+                    r"[一-龥ァ-ヶーぁ-ん]", m.group(2))
+                    and not re.fullmatch(
+                        r"[0-9,.\s%％]+", m.group(2))) or re.search(
                     _MODIFIER_WORD
                     + r"|[~≈≒∼≃±～〜∽∿\u2190-\u25b1\u25b4-\u2bff"
                     r"\u02b0-\u02ff\u0300-\u036f\ufe4b-\ufe4f"
@@ -797,7 +803,7 @@ def _cell_value(raw):
             r"[一-龥ァ-ヶーぁ-ん]+値[^0-9一-龥ァ-ヶーぁ-ん]*"
             r"[△▲-]?[\d,]+", t) or re.match(
             _MODIFIER_WORD
-            + r"[一-龥ァ-ヶーぁ-ん]*"
+            + r"[一-龥ァ-ヶーぁ-ん\s]*[A-Za-z]?"
             r"[^0-9一-龥ァ-ヶーぁ-んA-Za-z]*[△▲-]?[\d,]+",
             unicodedata.normalize("NFC", "".join(
                 ch for ch in unicodedata.normalize("NFD", t)
@@ -806,6 +812,10 @@ def _cell_value(raw):
             re.IGNORECASE) or re.fullmatch(
             r"(?:百万円|千円|億円|十億円|円)[^0-9A-Za-z一-龥ァ-ヶーぁ-ん]*"
             + _MODIFIER_WORD, t, re.IGNORECASE):
+        return ("bad", raw)
+    if re.match(r"[^\x00-\x7f一-龥ァ-ヶーぁ-ん△▲][A-Za-z0-9]", t) \
+            or re.match(r"[^\x00-\x7f][A-Za-z]{3,}", t) \
+            or re.match(r"[A-Za-z][0-9]", t):
         return ("bad", raw)
     # 単位が前に置かれる形（百万円 460）
     m = re.fullmatch(r"(百万円|千円|億円|十億円|円)\s+(.+)", t)
@@ -1579,17 +1589,22 @@ _UNIT_FRONT_MODIFIER = (
     + _UNIT_MODIFIER[3:-1] + r")")
 # 等価と確定できない修飾の語彙（前置修飾＋言い換え）。ラベル・
 # 金額セルの判定はこの語彙を共通に使う
+_BRACKET_CHARS = (
+    "".join(chr(c) for c in range(0x10000)
+            if unicodedata.category(chr(c)) == "Ps"),
+    "".join(chr(c) for c in range(0x10000)
+            if unicodedata.category(chr(c)) == "Pe"))
 _MODIFIER_WORD = (r"(?:目安|凡そ|凡|アバウト|ラフ|だいたい|"
                   r"おおよそ|あらかた|ざっと|ざっくり|大まか|"
                   r"おおまか|おおかた|あらまし|近似|推計|推算|"
                   r"試算|見積もり|見積|仮定|見当|見通|予報|展望|"
                   r"丸め|四捨五入|切り上げ|切り捨て|切捨て|"
                   r"端数処理|目安値|概算値|近似値|推定値|"
-                  r"見込み額|想定内|予定額|目標額|補填|補充|指数平滑|季節調整|週割り|時間割り|日割|月割り|配分|割付|割当|割り当て|丸み|平滑|平準化|実力値|欠測|大体|要約|補完|補正|平滑化|ならし|均し|移動平均|日割り|きりのいい数字|きれいな数字|丸めた数字|配賦計算|ざっくり目|ざっくり|概算的|仮置き|切上げ|切下げ|切り下げ|端数|類推|外挿|計画値|暫定値|推計値|ざっくり値|仮決め|丸い数字|概形|補間|補外|按分|配賦|予算値|目標値|速報値|概数値|大略|見込み値|想定値|類推値|換算値|"
+                  r"見込み額|想定内|予定額|目標額|穴埋め|埋め合わせ|補てん|季節変動|季節要因|振り分け|振分|割り振り|按配|分配|分担|均等割り|比例割り|頭割り|山分け|ローリング平均|トレーリング平均|有効数字|実力|基礎的収益力|正常収益力|平常値|トレンド|季節性|暦調整|営業日調整|稼働日調整|年率化|単純平均|加重平均|幾何平均|調和平均|回帰値|モデル値|シミュレーション|感応度|感度分析|きりがいい|調整値|補填|補充|指数平滑|季節調整|週割り|時間割り|日割|月割り|配分|割付|割当|割り当て|丸み|平滑|平準化|実力値|欠測|大体|要約|補完|補正|平滑化|ならし|均し|移動平均|日割り|きりのいい数字|きれいな数字|丸めた数字|配賦計算|ざっくり目|ざっくり|概算的|仮置き|切上げ|切下げ|切り下げ|端数|類推|外挿|計画値|暫定値|推計値|ざっくり値|仮決め|丸い数字|概形|補間|補外|按分|配賦|予算値|目標値|速報値|概数値|大略|見込み値|想定値|類推値|換算値|"
                   r"approx(?:imately)?|about|around|almost|"
                   r"circa|ca|c(?=[^a-z])|near|close ?to|closeto|"
                   r"of ?the ?order ?of|oftheorderof|on ?the ?order ?of|ontheorderof|in ?the ?region ?of|intheregionof|in ?the ?vicinity ?of|inthevicinityof|in ?round ?numbers|inroundnumbers|ballpark|more ?or ?less|moreorless|estimated?|estimate|est|"
-                  r"forecast|projected|roughly|nearly|smoothing|normalisation|normalised|normalizing|prorating|apportioning|interpolating|extrapolating|imputing|adjusted|adjustment|seasonally|annualised|annualized|runrate|proforma|illustrative|scenario|sensitivity|unaudited|rounding|slightlyover|alittleover|exceeding|maximum|apportionment|extrapolation|imputation|underlying|roundish|rounded|roundfigures?|roundnumbers?|roughfigures?|magnitudeorder|justbelow|justabove|slightlyunder|abitunder|intheregion|inthevicinity|atminimum|atmaximum|minimum|ceiling|floorvalue|closish|roughish|prorated|prorata|apportioned|interpolated|extrapolated|imputed|smoothed|normalized|interpolation|roundly|guesstimate|neighbourhood|neighborhood|justunder|justover|giveortake|plusorminus|upto|atmost|atleast|provisional|preliminary|tentative|nominal|guidance|target|budget|outlook|closeenough|orderofmagnitude|inroundfigures?|roundedto|roundingto|closeinvalue|justshyof|ashadeunder|ashadeover|northof|southof|inexcessof|nomorethan|nolessthan|atthemost|attheleast|provisionally|preliminarily|tentatively|nominally|guidancevalue|targetvalue|budgeted|outlookvalue|"
+                  r"forecast|projected|roughly|nearly|normalization|normalise|normalize|adjusting|adjusts|annualising|annualisation|annualization|smooth|smoothened|detrended|deseasonalized|deseasonalised|deseasonalising|apportion|extrapolate|interpolate|impute|prorate|over|under|above|below|wellunder|wellover|slightlybelow|alittlebelow|abitbelow|farunder|justshy|ashadebelow|smoothing|normalisation|normalised|normalizing|prorating|apportioning|interpolating|extrapolating|imputing|adjusted|adjustment|seasonally|annualised|annualized|runrate|proforma|illustrative|scenario|sensitivity|unaudited|rounding|slightlyover|alittleover|exceeding|maximum|apportionment|extrapolation|imputation|underlying|roundish|rounded|roundfigures?|roundnumbers?|roughfigures?|magnitudeorder|justbelow|justabove|slightlyunder|abitunder|intheregion|inthevicinity|atminimum|atmaximum|minimum|ceiling|floorvalue|closish|roughish|prorated|prorata|apportioned|interpolated|extrapolated|imputed|smoothed|normalized|interpolation|roundly|guesstimate|neighbourhood|neighborhood|justunder|justover|giveortake|plusorminus|upto|atmost|atleast|provisional|preliminary|tentative|nominal|guidance|target|budget|outlook|closeenough|orderofmagnitude|inroundfigures?|roundedto|roundingto|closeinvalue|justshyof|ashadeunder|ashadeover|northof|southof|inexcessof|nomorethan|nolessthan|atthemost|attheleast|provisionally|preliminarily|tentatively|nominally|guidancevalue|targetvalue|budgeted|outlookvalue|"
                   + _UNIT_FRONT_MODIFIER[3:-1] + r")")
 _UNIT_FRONT_RE = re.compile(
     r"^(.*?)(" + _UNIT_CORE2 + r")(.*)$")
@@ -2202,6 +2217,22 @@ def _label_units(texts):
                     or re.search(
                         r"[A-Za-z]{1,}(?:Ha|hA|HA|kG|KG|kM|KM|cM|CM|mM|MM|"
                         r"Kw|kW|hZ|HZ|pA|PA|Db|DB|PPM|kw|hz)$", t)
+                    or re.search(
+                        r"[A-Za-z]{3,}(?:[A-Z][A-Za-z0-9]*|"
+                        r"[0-9][A-Za-z0-9]*)$", t)
+                    or re.search(
+                        r"[一-龥ァ-ヶーぁ-ん][A-Za-z][0-9]", t)
+                    or re.search(
+                        r"[一-龥ァ-ヶーぁ-ん][A-Za-z]{2,}"
+                        r"[一-龥ァ-ヶーぁ-ん]", t)
+                    or re.match(
+                        r"[A-Za-z0-9]+[A-Za-z]" + _BRACKET_OPEN
+                        + r"[^（）]*" + core_re, t,
+                        re.IGNORECASE)
+                    or re.search(
+                        _MODIFIER_WORD,
+                        re.sub(r"(?<=[A-Za-z])[0-9]+(?=[A-Za-z])",
+                               "", t), re.IGNORECASE)
                     or re.search(_UNIT_PREFIX + r"[0-9A-Za-z]", t)
                     or re.search(
                         _MODIFIER_WORD
@@ -2260,6 +2291,15 @@ def _label_units(texts):
                         _BRACKET_OPEN + r"[A-Za-z]{2,3}" \
                         + _BRACKET_CLOSE, t) \
                     or re.search( \
+                        r"[A-Za-z]{3,}(?:[A-Z][A-Za-z0-9]*|" \
+                        r"[0-9][A-Za-z0-9]*)$", t) or re.search( \
+                        r"[一-龥ァ-ヶーぁ-ん][A-Za-z][0-9]", t) \
+                    or re.search( \
+                        r"[一-龥ァ-ヶーぁ-ん][A-Za-z]{2,}" \
+                        r"[一-龥ァ-ヶーぁ-ん]", t) or re.match( \
+                        r"[A-Za-z0-9]+[A-Za-z]" + _BRACKET_OPEN \
+                        + r"[^（）]*" + core_re, t, \
+                        re.IGNORECASE) or re.search( \
                         r"[A-Za-z]{1,}(?:Ha|hA|HA|kG|KG|kM|KM|cM|CM|mM|MM|" \
                         r"Kw|kW|hZ|HZ|pA|PA|Db|DB|PPM|kw|hz)$", t) or re.search( \
                         r"(?:高|額|益|損|費|原価|価値|残高|金額|"
