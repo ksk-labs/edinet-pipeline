@@ -3432,6 +3432,160 @@ def _normal_label(text):
     _sep2 = r"[^一-龥ぁ-んァ-ヶーA-Za-z0-9()（）]*"
     _orgend = r"(?:事業|部門|会社|グループ|本部|工場)"
     _term = r"(?:$|" + _orgend + r"|売上高|収益|利益|残高)"
+    # 一般閉鎖（反転形）: 説明できない要素（既知通貨語・未知
+    # カタカナ語・助数詞字・単字カタカナ・英字コード）を含む
+    # ラベルは、同居語が宣言・動作名詞か、その同義語か、終端が
+    # 組織名詞・指標語か、その他の名詞か、間に挟み語があるかに
+    # よらず、通常複合語として説明できる形（修飾語＋通貨語で
+    # 終わる形、未知語＋組織名詞で終わる形、略語＋組織名詞等）
+    # 以外は金額ラベルとして通さない。句点のある散文は対象外
+    if "。" not in (text or ""):
+        _mod = {"為替", "平均", "期末", "期首", "期中", "換算",
+                "予約", "金利", "割引", "実効", "法定", "負担",
+                "政策", "基準", "公定", "市場", "実勢", "日本",
+                "韓国", "台湾", "中国", "香港", "英国", "米国",
+                "欧州", "米", "豪", "英", "独", "仏", "千", "百",
+                "万", "億", "新", "旧", "高", "低", "日", "月", "年"}
+        _geo = {"海外", "国内", "日本", "米国", "欧州", "アジア",
+                "北米", "南米", "中国", "韓国", "台湾", "香港",
+                "英国", "全社", "連結", "個別"}
+        _orgx = (r"(?:事業|部門|会社|グループ|本部|工場|"
+                 r"株式会社|有限会社|合同会社|関連事業|関連会社)")
+        _unitk_list = ("ドル", "ユーロ", "レート", "ポンド",
+                       "ウォン", "バーツ", "ルピー", "フラン")
+
+        def _kata_known(run):
+            if run in _KATA_OK:
+                return True
+            reach = {0}
+            for i in range(len(run)):
+                if i in reach:
+                    for j in range(i + 2, len(run) + 1):
+                        if run[i:j] in _KATA_OK:
+                            reach.add(j)
+            return len(run) in reach
+
+        def _seg_ok(txt, vocab):
+            reach = {0}
+            for i in range(len(txt)):
+                if i in reach:
+                    for w in vocab:
+                        if txt.startswith(w, i):
+                            reach.add(i + len(w))
+            return len(txt) in reach
+
+        for _m in re.finditer(r"[ァ-ヶー]{2,}", s):
+            _run = _m.group(0)
+            _before, _after = s[:_m.start()], s[_m.end():]
+            # 既知通貨語が許可語彙の要素として現れる形
+            for _u in _unitk_list:
+                _i = _run.find(_u)
+                if _i < 0:
+                    continue
+                _left, _right = _run[:_i], _run[_i + len(_u):]
+                if (_left and not _kata_known(_left)) or \
+                        (_right and not _kata_known(_right)):
+                    continue
+                _aft = _right + _after
+                _aft_c = re.sub(
+                    r"^[・、\s/／\-:：;；|｜=_]*"
+                    r"(?:等|その他)?[・、\s/／\-:：;；|｜=_]*$",
+                    "", _aft)
+                if len(_aft_c) > 1 and not re.fullmatch(
+                        _orgx + r"|売上高|収益|利益|残高", _aft):
+                    return False
+                for _k in re.findall(r"[一-龥]+", _before):
+                    if not _seg_ok(_k, _mod):
+                        return False
+                if _before and re.search(r"[ぁ-ん]", _before) \
+                        and re.search(r"[一-龥]", _before):
+                    return False
+            # 未知カタカナ語が漢字複合語と同居する形
+            if _kata_known(_run) or any(
+                    _run == _u or _run.endswith(_u)
+                    for _u in _unitk_list):
+                continue
+            if re.fullmatch(r"[・、\s]?その他(?:[・、\s]"
+                            + _orgx + r")?", _after):
+                continue
+            if re.fullmatch(_orgx, _after) and (
+                    not _before
+                    or _before[-1] in "・、 ／/-"
+                    or re.search(r"[・、／/＆&]", _before)
+                    and re.search(r"[ァ-ヶー]{2,}", _before)
+                    or re.fullmatch(r"[一-龥]+", _before)
+                    and _seg_ok(_before, _geo)
+                    or re.fullmatch(
+                        r"[一二三四五六七八九十][輪輌]車用",
+                        _before)):
+                continue
+            if re.fullmatch(
+                    r"[一二三四五六七八九十][輪輌]車用",
+                    _before) and not _after:
+                continue
+            # 区切りを挟む複合事業名（未知語・産業プロダクツ事業等）
+            if (not _before or _before[-1] in "・、 ／/-＆&") \
+                    and re.match(r"[・、／/＆&]", _after) \
+                    and re.search(r"[ァ-ヶー]{2,}", _after) \
+                    and re.search(_orgx + r"$", _after):
+                continue
+            if (not _before or _before[-1] in "・、 ／/-＆&") \
+                    and re.fullmatch(r"(?:及び|並びに|および)"
+                                     + _orgx, _after):
+                continue
+            if re.match(r"[一-龥]{2,}", _after) or \
+                    re.search(r"[一-龥]{2,}$", _before) or \
+                    len(s) <= 40 and re.search(
+                        r"[一-龥]", _before + _after):
+                return False
+        # 助数詞字が通常複合語の許可形を除いて残る形
+        _rest_g = re.sub(_allow, "",
+                         s.replace("百分比", "").replace(
+                             "百分率", ""))
+        _counter_g = ("斤勺畝里間尺寸朱才毛糸忽尋丈町石両分厘"
+                      "反歩貫匁俵升合斗坪畳膳砲艦艇輌顆斛駄塊錠"
+                      "剤滴軒封茎艘駒翼錘桁枡桝圭抄掬挺領把杯皿"
+                      "梱帖釜樽函匙鉢壺籠椀掴握摘撮畦陌錙銖鎰鈞"
+                      "仞咫跬双対包刻幅揃軸銭頃尾脚折棹階門輪葉"
+                      "房層枝服粒号番頁秤盞桶黍盃櫃甕槽粟壷匣篭"
+                      "箪笥櫓")
+        if len(s) <= 40:
+            if any(c in _counter_g for c in _rest_g) and len(
+                    re.sub(r"[^一-龥ぁ-んァ-ヶーA-Za-z0-9]",
+                           "", _rest_g)) > 1:
+                return False
+        elif re.search("[" + _counter_g + r"][一-龥]{2,}|"
+                       r"[一-龥]{2,}[" + _counter_g + "]", s) \
+                and any(c in _counter_g for c in _rest_g):
+            return False
+        # 単字カタカナが漢字複合語と隣接する形
+        for _m in re.finditer(
+                r"(?<![ァ-ヶー])([ァ-ヶー])(?![ァ-ヶー])", s):
+            if _m.group(1) in "ヶヵ":
+                continue
+            _before, _after = s[:_m.start()], s[_m.end():]
+            if _m.group(1) == "カ" and _after.startswith("月"):
+                continue
+            if re.match(r"[一-龥]{2,}", _after) or \
+                    re.search(r"[一-龥]{2,}$", _before):
+                return False
+        # 英字コードが組織名詞以外の漢字複合語と同居する形
+        _abbr = {"IFRS", "IAS", "IFRIC", "ASU", "FVTPL",
+                 "FVTOCI", "EBITDA", "IT", "DX", "AI", "USA",
+                 "AG", "NV", "SA", "LLC", "LTD", "INC"}
+        for _m in re.finditer(
+                r"(?<![A-Za-z0-9])(?:[A-Z]+(?:[-./][A-Z0-9]+)+"
+                r"|[A-Z] [A-Z]|[A-Z]{2,3}\d*|[A-Z]\d)"
+                r"(?![A-Za-z0-9])", s):
+            if _m.group(0).rstrip("0123456789") in _abbr:
+                continue
+            _rest_c = re.sub(r"第\d+号", "",
+                             s[:_m.start()] + s[_m.end():])
+            _kanji = re.findall(r"[一-龥]+", _rest_c)
+            if _kanji and sum(len(k) for k in _kanji) >= 2 \
+                    and not (len(_kanji) == 1 and re.fullmatch(
+                        _orgx, _kanji[0])):
+                return False
     for _m in re.finditer(r"[ァ-ヶー]{2,}", s):
         _run = _m.group(0)
         if _run in _KATA_OK:
