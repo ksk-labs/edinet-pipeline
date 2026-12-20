@@ -3185,7 +3185,8 @@ def _whitelist_label_units(t, original=None):
             or _extra_element_stop61(m.group(1))
             or _extra_element_stop62(m.group(1))
             or _extra_element_stop63(m.group(1))
-            or _extra_element_stop64(m.group(1))) and not (
+            or _extra_element_stop64(m.group(1))
+            or _extra_element_stop65(m.group(1))) and not (
             # 日本目安（百万円）のように修飾の形で終わる名前は
             # 通常の列見出し単位後置形として通さない
             re.search(r"[安位値感的仮凡約概]$|[感的][A-Z0-9]$", m.group(1))
@@ -3210,6 +3211,7 @@ def _whitelist_label_units(t, original=None):
     if m and _normal_name(m.group(1)) and not \
             _extra_element_stop63(m.group(1)) and not \
             _extra_element_stop64(m.group(1)) and not \
+            _extra_element_stop65(m.group(1)) and not \
             re.search(r"\d$", m.group(1)) and \
             (re.fullmatch(r"[一-龥]+(?:業|上|高|額|益|損|費|計|社|部|門)[A-Z]", m.group(1))
              or re.search(r"(?:高|額|益|損|費|原価|残高|金額|計|"
@@ -4227,6 +4229,158 @@ def _extra_element_stop64(s):
         and sk[1:3] in _END64 and sk[3:] in _SCOPE64
 
 
+# 接続要素の剥離と要素位置の一般形: ひらがな句の連数・および
+# 等の接続語・中点等の区切り・所有格の後置・散文述語の言い
+# 換えは素通し経路にしない。接続要素と述語を取り除いた骨格を
+# 要素（宣言・単字宣言・範囲修飾・地理修飾・終端・終端変形
+# （施設・機関・地域・グループ・組織接尾の部課室体等）・既知
+# 名詞・未知要素）へ分け、修飾要素の対＋終端、修飾要素＋終端
+# ＋未知要素、未知要素＋修飾要素＋終端、終端変形と修飾要素と
+# 余分な要素の同居、宣言＋終端＋範囲修飾、区切りに隣接する
+# 範囲修飾と既知名詞と終端の同居は、要素の字面・位置・接続の
+# 字形によらず止める。核だけの通常形、確立した複合語（個別
+# 開示項目・公表市場価格・基準表示科目等）、所有格の通常構成
+# （内訳等の既知尾）、長い散文は通す
+_ENDVAR65 = frozenset("施設 機関 組織 単位 法人 地域 拠点 窓口".split())
+_END65 = frozenset(_END64) | _ENDVAR65
+_GEO65 = frozenset(
+    "アジア ヨーロッパ アメリカ オセアニア アフリカ ユーラシア "
+    "中東 北米 南米 欧州 米国 英国 中国 韓国 台湾 香港".split())
+
+
+def _skeleton65(s):
+    t = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
+    t = re.sub(r"(?:は|が|を|も|と|にて|において|における|に関して|"
+               r"に関する|につき|については|に|へ)?"
+               r"(?:上記|下記|以下|次|別紙|添付|後述)(?:の)?"
+               r"(?:とおり|通り|項目|事項)?"
+               r"(?:です|ます|である|であります|ください|参照)?$",
+               "", t)
+    t = re.sub(r"(?:を|は|が)?(?:ご)?(?:参照|覧|確認)"
+               r"(?:ください|下さい|願います)?$", "", t)
+    t = re.sub(r"(?:です|ます|である|であります|ください|下さい|"
+               r"願います|となります|になります)$", "", t)
+    t = re.sub(r"および|及び|又は|または|並びに|ならびに|その他|"
+               r"株式会社|有限会社|合同会社", "", t)
+    t = re.sub(r"\([^()]*\)", "", t)
+    t = re.sub(r"[^一-龥ァ-ヶーA-Za-z0-9]", "", t)
+    if re.search(r"(?:百万円|千円)(?:相当)?$", t):
+        t = re.sub(r"(?:売上高|営業利益|経常利益|純利益|収益|金額|"
+                   r"残高)?(?:百万円|千万円|万円|千円|円)(?:相当)?$",
+                   "", t)
+    m = re.search(r"(?:売上高|営業利益|経常利益|純利益|収益|金額|"
+                  r"残高)$", t)
+    if m and m.start() >= 4:
+        t = t[:m.start()]
+    return t
+
+
+def _elements65(sk):
+    # 既知語の被覆を最大化する分割（未知2字・単字宣言は罰則）
+    n = len(sk)
+    best = [(10 ** 9, None)] * (n + 1)
+    best[n] = (0, [])
+    for i in range(n - 1, -1, -1):
+        cand = []
+        m = re.match(r"[ァ-ヶー]+", sk[i:])
+        if m:
+            w = m.group(0)
+            cand.append((0, "endvar" if w == "グループ" else
+                         "geo" if w in _GEO65 else "kata", w))
+        m = re.match(r"[A-Za-z0-9]+", sk[i:])
+        if m:
+            cand.append((0, "code", m.group(0)))
+        if i + 2 < n and sk[i + 2] in "部課室体" \
+                and sk[i:i + 2] not in _END65 \
+                and sk[i:i + 3] not in _KNOWN64:
+            cand.append((0, "endvar", sk[i:i + 3]))
+        for el in (4, 3, 2):
+            w = sk[i:i + el]
+            if len(w) == el and (w in _DALL64 or w in _SCOPE64
+                                 or w in _END65 or w in _KNOWN64):
+                cand.append((0, "geo" if w in _GEO65 else
+                             "decl" if w in _DALL64 else
+                             "scope" if w in _SCOPE64 else
+                             "endvar" if w in _ENDVAR65 else
+                             "end" if w in _END65 else "known", w))
+        if sk[i] in _DCHAR60:
+            cand.append((1, "decl1", sk[i]))
+        cand.append((2, "unknown", sk[i:i + 2]))
+        for cost, kind, w in cand:
+            j = i + len(w)
+            if j <= n and cost + best[j][0] < best[i][0]:
+                best[i] = (cost + best[j][0],
+                           [(kind, w)] + best[j][1])
+    return best[0][1]
+
+
+def _extra_element_stop65(s):
+    core = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
+    if not core or len(core) > 24:
+        return False
+    m = re.fullmatch(r"(.+)の(?:その他)?(.{1,2})",
+                     re.sub(r"\([^()]*\)", "", core))
+    if m:
+        psk, tail = _skeleton65(m.group(1)), m.group(2)
+        if len(psk) <= 7 and tail not in _KNOWN64 \
+                and tail not in _TAIL62 and not _seg62(tail) \
+                and any(d in psk for d in _DALL64) \
+                and (any(e in psk for e in _END65)
+                     or psk[-1:] in "項所部課室体"):
+            return True
+    sk = _skeleton65(core)
+    if not sk or len(sk) > 13 or sk in ("個別開示項目", "公表市場価格") \
+            or sk.endswith(("基準表示科目", "基準計上科目")):
+        return False
+    els = _elements65(sk)
+    kinds = tuple(k for k, _ in els)
+    mod = ("decl", "scope", "geo", "decl1")
+    for a, b, c in zip(kinds, kinds[1:], kinds[2:]):
+        if a == "decl" and b in ("end", "endvar") and c == "scope":
+            return True
+    if len(els) == 3:
+        a, b, c = kinds
+        if c in ("end", "endvar") and ((a, b) in (
+                ("decl", "scope"), ("scope", "decl"), ("decl", "decl"),
+                ("decl", "geo"))
+                or (a, b) == ("decl1", "scope")
+                and els[0][1] not in _AFFIX60):
+            return True
+        if c in ("end", "endvar") and (a, b) in (
+                ("scope", "known"), ("known", "scope")) and re.search(
+                r"(?:^|[・、/／:：;；|｜-])(?:"
+                + "|".join(_SCOPE64) + r")[・、/／:：;；|｜-]|"
+                r"[・、/／:：;；|｜-](?:" + "|".join(_SCOPE64) + r")",
+                core):
+            return True
+        if a in mod and b in ("end", "endvar") and (
+                c == "code" or c == "unknown" and len(els[2][1]) >= 2):
+            return True
+        if a == "unknown" and (b in ("decl", "geo")
+                               and c in ("end", "endvar")
+                               or b == "scope" and c == "endvar"):
+            return True
+        if "endvar" in kinds and any(k in mod for k in kinds) and (
+                "unknown" in kinds or "code" in kinds
+                or kinds[0] in ("decl", "scope", "geo")
+                and kinds[1] in mod):
+            return True
+    if len(els) == 4 and kinds[0] in mod \
+            and kinds[1] in ("end", "endvar") \
+            and kinds[2] == kinds[3] == "unknown":
+        return True
+    if len(els) == 4 and "endvar" in kinds and "unknown" in kinds \
+            and any(k in ("decl", "scope", "geo") for k in kinds):
+        return True
+    if len(els) <= 4 and "end" in kinds:
+        ei = kinds.index("end")
+        if ei >= 2 and any(k == "unknown" and len(w) >= 2
+                           for k, w in els[ei + 1:]) and any(
+                k in ("unknown", "decl") for k in kinds[:ei]):
+            return True
+    return False
+
+
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
@@ -4241,6 +4395,8 @@ def _normal_label(text):
     if _extra_element_stop63(s):
         return False
     if _extra_element_stop64(s):
+        return False
+    if _extra_element_stop65(s):
         return False
     # 長いラベル・句点後置でも未知単位語の判定は省略しない
     # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
