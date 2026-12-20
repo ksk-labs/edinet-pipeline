@@ -16,7 +16,9 @@ v1 のまま残し、台帳へ v1由来 (二次情報) の印と理由を記録�
 - 原形は一定件数ごとにまとめてアップロードし、成功した分だけ ok を
   台帳へ書いて台帳も push する。途中で落ちても、ok が実体より先に
   進むことはない。1書類の失敗で全体を止めず、失敗は理由つきで
-  台帳へ記録して次回実行で再試行する。
+  台帳へ記録して次回実行で再試行する。アップロード (flush) 自体が
+  再試行を尽くして失敗した場合は、理由を summary と diag ファイルへ
+  残して stopped_early で止め、自動再dispatchが台帳から続ける。
 - リクエスト間隔は discovery と同じ 1.1 秒。429 は HTTP 200 + JSON
   ボディの StatusCode で判定され、discovery のクライアントが再試行
   する。
@@ -116,7 +118,7 @@ def run_reacquire(months, work_dir, repo=DEFAULT_REPO, client=None,
                "listed": 0, "downloaded": 0, "skipped_done": 0,
                "expired": 0, "withdrawn": 0, "undisclosed": 0,
                "failed": 0, "failures": [], "list_failed": 0,
-               "stopped_early": False}
+               "flush_failures": [], "stopped_early": False}
     attempted = 0
     deadline = (time.monotonic() + time_budget_sec
                 if time_budget_sec else None)
@@ -136,6 +138,8 @@ def run_reacquire(months, work_dir, repo=DEFAULT_REPO, client=None,
         ledger = JsonlLedger(ledger_local, _key)
         acq = JsonlLedger(acq_local, _key)
         pending_ok, pending_failed, staged_docs = [], [], 0
+        raw_done = appended = False
+        flush_failures_before = len(summary["flush_failures"])
 
         def push_ledger():
             _upload_file(api, repo, ledger_local,
@@ -143,18 +147,54 @@ def run_reacquire(months, work_dir, repo=DEFAULT_REPO, client=None,
                          f"reacquire {month}: ledger")
 
         def flush():
+            """raw→台帳の順で push する。失敗したら理由を残して False。
+
+            アップロード自体の再試行は discovery 側 (_with_retry) が
+            行う。ここでは再試行を尽くした失敗で全体を落とさず、
+            summary と diag ファイルへ理由を残し、呼び出し側が
+            stopped_early で止めて自動再dispatchに続きを委ねる。
+            ok の台帳行は raw アップロード成功後にだけ追記するため、
+            失敗しても ok が実体より先行することはない。再dispatch時は
+            台帳に ok が無い分を再取得して上書きする (冪等)。
+            """
             nonlocal pending_ok, pending_failed, staged_docs
-            if pending_ok:
-                _upload_folder(api, repo, os.path.join(stage_dir, "raw/edinet"),
-                               "raw/edinet", f"reacquire {month}: raw")
-                for entry in pending_ok:
-                    ledger.append(entry)
-                shutil.rmtree(stage_dir, ignore_errors=True)
-                pending_ok, staged_docs = [], 0
-            for entry in pending_failed:
-                ledger.append(entry)
-            pending_failed = []
-            push_ledger()
+            nonlocal raw_done, appended
+            try:
+                if pending_ok and not raw_done:
+                    _upload_folder(api, repo,
+                                   os.path.join(stage_dir, "raw/edinet"),
+                                   "raw/edinet", f"reacquire {month}: raw")
+                    raw_done = True
+                if not appended:
+                    for entry in pending_ok + pending_failed:
+                        ledger.append(entry)
+                    appended = True
+                push_ledger()
+            except Exception as e:
+                diag = {"month": month, "error_kind": type(e).__name__,
+                        "error": client._sanitize(f"{e}")[:500],
+                        "pending_ok": len(pending_ok),
+                        "pending_failed": len(pending_failed),
+                        "raw_done": raw_done, "updated_at": _now()}
+                summary["flush_failures"].append(diag)
+                print(f"flush {month} failed: {diag}", file=sys.stderr)
+                try:
+                    diag_local = os.path.join(state_dir, "diag.json")
+                    with open(diag_local, "w", encoding="utf-8") as f:
+                        json.dump(diag, f, ensure_ascii=False)
+                    stamp = diag["updated_at"].replace("-", "").replace(
+                        ":", "").replace("+00:00", "Z")
+                    _upload_file(api, repo, diag_local,
+                                 f"reacquire/month={month}/diag-{stamp}.json",
+                                 f"reacquire {month}: flush diag")
+                except Exception as diag_error:
+                    print(f"diag {month} failed: {diag_error!r}",
+                          file=sys.stderr)
+                return False
+            shutil.rmtree(stage_dir, ignore_errors=True)
+            pending_ok, pending_failed, staged_docs = [], [], 0
+            raw_done = appended = False
+            return True
 
         for day in _dates_of_month(month):
             if summary["stopped_early"]:
@@ -250,9 +290,15 @@ def run_reacquire(months, work_dir, repo=DEFAULT_REPO, client=None,
                         "source_id": doc_id, "fetched_at": _now(),
                         "redistribution": "allowed", "updated_at": _now()})
                     summary["downloaded"] += 1
-                if staged_docs >= batch_docs:
-                    flush()
-        flush()
+                if staged_docs >= batch_docs and not flush():
+                    # flush 失敗のまま取得を続けると stage が膨らみ、
+                    # HF 障害時に EDINET 取得だけが無駄になる。止めて
+                    # 自動再dispatch (台帳から再開) に委ねる。
+                    summary["stopped_early"] = True
+                    break
+        if (len(summary["flush_failures"]) == flush_failures_before
+                and not flush()):
+            summary["stopped_early"] = True
     summary["finished_at"] = _now()
     summary["requests"] = client.request_count
     return summary

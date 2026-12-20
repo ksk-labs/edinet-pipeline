@@ -12,8 +12,17 @@ from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from pipeline import discovery, reacquire
+from pipeline import discovery, hf_sync, reacquire
 from tests.test_discovery import FakeHfApi, make_hf_download, read_ledger
+
+
+class LedgerFailApi(FakeHfApi):
+    """台帳アップロードだけが失敗する偽 HfApi (diag は通る)。"""
+
+    def upload_file(self, path_or_fileobj, path_in_repo, **kw):
+        if path_in_repo.endswith("ledger.jsonl"):
+            raise RuntimeError("ledger conflict boom")
+        return super().upload_file(path_or_fileobj, path_in_repo, **kw)
 
 
 def make_doc(doc_id, submit="2026-11-16 09:00", **kw):
@@ -89,8 +98,9 @@ class RunReacquireTest(unittest.TestCase):
         self.work = os.path.join(self.tmp.name, "work")
         self.cache = os.path.join(self.tmp.name, "cache")
 
-    def run_it(self, client, remote=None, **kw):
-        api = FakeHfApi(remote if remote is not None else {})
+    def run_it(self, client, remote=None, api=None, **kw):
+        if api is None:
+            api = FakeHfApi(remote if remote is not None else {})
         with mock.patch.object(
                 discovery, "hf_hub_download",
                 make_hf_download(api.remote, self.cache)):
@@ -166,6 +176,40 @@ class RunReacquireTest(unittest.TestCase):
         self.assertTrue(summary["stopped_early"])
         self.assertEqual(client.doc_calls, [])
 
+    def test_flush_failure_recorded_and_stops_early(self):
+        # 台帳アップロード失敗で全体を落とさず、理由を summary と
+        # diag へ残して stopped_early で止める。ok 台帳は遠隔に
+        # 出ない (実体より先行しない)。再実行で再取得される。
+        client = FakeClient({"2026-11-16": [make_doc("D1")]})
+        summary, api = self.run_it(client, api=LedgerFailApi({}))
+        self.assertTrue(summary["stopped_early"])
+        self.assertEqual(len(summary["flush_failures"]), 1)
+        self.assertIn("ledger conflict boom",
+                      summary["flush_failures"][0]["error"])
+        self.assertIn("raw/edinet/2026/11/16/zip/D1.zip", api.remote)
+        self.assertNotIn("reacquire/month=2026-11/ledger.jsonl",
+                         api.remote)
+        diag = [p for p in api.remote
+                if p.startswith("reacquire/month=2026-11/diag-")]
+        self.assertEqual(len(diag), 1)
+        self.assertIn("ledger conflict boom",
+                      api.remote[diag[0]].decode("utf-8"))
+
+    def test_batch_flush_failure_stops_downloading(self):
+        client = FakeClient(
+            {"2026-11-16": [make_doc("D1"), make_doc("D2")]})
+        summary, _ = self.run_it(client, api=LedgerFailApi({}),
+                                 batch_docs=1)
+        self.assertTrue(summary["stopped_early"])
+        self.assertEqual({doc for doc, _ in client.doc_calls}, {"D1"})
+
+    def test_retryable_includes_commit_conflict(self):
+        for status, expected in ((409, True), (412, True), (429, True),
+                                 (503, True), (400, False), (403, False)):
+            exc = RuntimeError("x")
+            exc.response = mock.Mock(status_code=status)
+            self.assertEqual(hf_sync._retryable(exc), expected, status)
+
     def test_workflow_shards_concurrency_and_redispatch(self):
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         with open(os.path.join(root, ".github/workflows/reacquire.yml"),
@@ -176,6 +220,12 @@ class RunReacquireTest(unittest.TestCase):
         self.assertIn("reacquire-${{ matrix.shard[0] }}", wf)
         self.assertIn("--time-budget-minutes 300", wf)
         self.assertIn("gh workflow run reacquire.yml", wf)
+        # 失敗・取消でも再dispatchし、max_docs 指定時はしない
+        self.assertIn("always() && inputs.max_docs == ''", wf)
+        # 全体並行度: ワークフロー単位 concurrency + queue: max
+        self.assertIn("group: reacquire\n  queue: max", wf)
+        # 無限再dispatch防止: 連続失敗の上限
+        self.assertIn("failures < 5", wf)
 
     def test_event_rows_skipped(self):
         client = FakeClient({"2026-11-16": [
