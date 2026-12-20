@@ -3450,6 +3450,38 @@ def _normal_label(text):
             r"[はがを].*(?:とおり|です|ます|である|"
             r"であります|ありません|ください|しております)",
             s))
+    if _prose:
+        # 散文例外は実ラベルの文形（主語句＋助詞＋以下の
+        # とおり等の述語）に限る。文末の助詞・述語と文頭の
+        # 助詞、長いひらがな述語を取り除いた核がラベルとして
+        # 止まる形は、述語の後置・前置では散文にならない
+        _core = re.sub(
+            r"(?:[はがを][ぁ-ん]{10,})?(?:[はがを]、?)?"
+            r"(?:以下の|次の|下記の)?(?:とおり)?"
+            r"(?:です|ます|である|であります|ありません|"
+            r"ください|しております|しています|であり)?$",
+            "", s)
+        _core = re.sub(r"^[はがを]", "", _core)
+        # 核に文の構造（助詞・読点・括弧・動詞句）がある
+        # 実ラベルの文は散文として通し、構造の無いラベル形の
+        # 核と、構造を除いた骨格に宣言・動作名詞＋終端名詞
+        # を含む核だけを一般閉鎖へ回す（主要な為替レートは
+        # 以下のとおり等の実文は通す）
+        _skel = re.sub(r"[^一-龥ァ-ヶーA-Za-z]", "", _core)
+        if len(_core) >= 2 and _core != s and (
+                not re.search(
+                    r"[はがをにへとでのもやな、，\u300c\u300d"
+                    r"\u300e\u300f()（）]|[ぁ-ん]{2,}", _core)
+                or len(_skel) <= 12 and re.search(
+                    r"(?:申告|報告|標記|公示|告知|通知|決済|"
+                    r"取得|売却|仕入|連絡|購買|調達|供給|輸出|"
+                    r"輸入|製造|買収|申請|承認|監査|保険|税金)"
+                    r"(?:営業所|事務所|事業部|売上高|事業|部門|"
+                    r"会社|費用|資産|負債|利益|収益|残高|工場|"
+                    r"支店|本社|本部|地域|店舗|分野|市場|売上|"
+                    r"金額|窓口|法人|割合|拠点|単位|比率)",
+                    _skel)) and not _normal_label(_core):
+            _prose = False
     if not _prose:
         s = re.sub(r"[。…‥]+", "", s)
         _mod = {"為替", "平均", "期末", "期首", "期中", "換算",
@@ -3544,12 +3576,15 @@ def _normal_label(text):
                 r"(?:及び|並びに|および)?" + _orgx, _after) \
                 if not _before or \
                 _before[-1] in "・、 ／/-＆&" else None
+            # 複合許可の修飾語は実ラベルで必要な形だけに限る
+            # （実測: ウエアラブル・産業プロダクツ事業の産業と
+            # 地理語のみ。猫龍・産業猫等の単独漢字を含む修飾語
+            # では許可しない）
             if _comp and _comp.group(2) not in (
                     "その他", "グループ") and (
                     not _comp.group(1)
-                    or len(_comp.group(1)) >= 2 and not re.search(
-                        r"申告|報告|標記|公示|告知|通知",
-                        _comp.group(1))):
+                    or _seg_ok(_comp.group(1),
+                               _geo | {"産業"})):
                 continue
             if (not _before or _before[-1] in "・、 ／/-＆&") \
                     and re.fullmatch(r"(?:及び|並びに|および)"
@@ -3586,18 +3621,52 @@ def _normal_label(text):
                     r"[一-龥][" + _counter_g + "]",
                     _rest_g)):
             return False
+        def _strip_filler(txt, rev=False):
+            # 隣接判定の挟み字（区切り・数字・記号・注記括弧・
+            # 助詞でないひらがな）は字数・字面によらず除く。
+            # 助詞（未行使のオ等）は文法の一部として残す
+            while txt:
+                if rev:
+                    _bm = re.search(r"\([^()]*\)$", txt)
+                    if _bm:
+                        txt = txt[:_bm.start()]
+                        continue
+                    _c = txt[-1]
+                    if re.match(r"[^一-龥ァ-ヶーA-Za-zぁ-ん]",
+                                _c) or re.match(r"[ぁ-ん]", _c) \
+                            and _c not in "はがをにへとでのもや":
+                        txt = txt[:-1]
+                        continue
+                    break
+                _bm = re.match(r"\([^()]*\)", txt)
+                if _bm:
+                    txt = txt[_bm.end():]
+                    continue
+                _c = txt[0]
+                if re.match(r"[^一-龥ァ-ヶーA-Za-zぁ-ん]", _c) \
+                        or re.match(r"[ぁ-ん]", _c) \
+                        and _c not in "はがをにへとでのもや":
+                    txt = txt[1:]
+                    continue
+                break
+            return txt
+
         # 単字カタカナが漢字複合語と隣接する形。字形・区切り・
-        # 終端の長さ・尾の長さによらず、区切りを挟んでも
-        # 漢字複合語に隣接すれば止める。数詞＋ヶ月等の
-        # 期間表示だけを通す
+        # 挟み字の字数と字面・終端の長さ・尾の長さによらず、
+        # 挟み字を除いて漢字複合語に隣接すれば止める。
+        # 数詞＋ヶ月等の期間表示と、列挙記号＋文（イ．各…）
+        # だけを通す
         for _m in re.finditer(
                 r"(?<![ァ-ヶー])([ァ-ヶー])(?![ァ-ヶー])", s):
             _before, _after = s[:_m.start()], s[_m.end():]
             if _m.group(1) in "ヶヵカ" and _before[-1:].isdigit() \
                     and _after[:1] in "月年月日間":
                 continue
-            _b = re.sub(r"[・、／/\-&＆ ]$", "", _before)
-            _a = re.sub(r"^[・、／/\-&＆ ]?[ぁ-ん]?", "", _after)
+            if _m.start() == 0 and _after[:1] in "．、." \
+                    and len(s) > 25 and _hira_n >= 3:
+                continue
+            _b = _strip_filler(_before, True)
+            _a = _strip_filler(_after)
             if re.match(r"[一-龥]{2,}", _a) or \
                     re.search(r"[一-龥]{2,}$", _b):
                 return False
@@ -3612,11 +3681,37 @@ def _normal_label(text):
                 r"(?<![A-Za-z0-9])(?:[A-Z]+(?:[-./][A-Z0-9]+)+"
                 r"|[A-Z] [A-Z]|[A-Z]{2,3}\d*|[A-Z]\d|[A-Z])"
                 r"(?![A-Za-z0-9])", s):
+            # 英字コード・略語は同居する漢字複合語の字面
+            # （宣言・業務動作名詞かその同義語か）によらず、
+            # 挟み字を除いて隣接する漢字複合語が修飾語＋
+            # 終端名詞の形なら止める。終端名詞だけの通常形
+            # （事業A・AI事業・プランB・M&A関連コスト等）と
+            # 参照形（IAS第39号による期首残高）は通す
+            _cb = _strip_filler(s[:_m.start()], True)
+            _ca = _strip_filler(s[_m.end():])
+            _mb = re.search(r"[一-龥]+$", _cb)
+            _ma = re.match(r"[一-龥]+", _ca)
+            _core_c = (_mb.group(0) if _mb else "") + \
+                (_ma.group(0) if _ma else "")
+            if any(_core_c.endswith(_e)
+                   and len(_core_c) - len(_e) >= 2
+                   for _e in ("営業所", "事務所", "事業部",
+                              "売上高", "合計額", "事業", "部門",
+                              "会社", "費用", "資産", "負債",
+                              "現金", "数量", "単価", "価格",
+                              "件数", "総額", "内訳", "明細",
+                              "一覧", "情報", "状況", "推移",
+                              "動向", "利益", "収益", "残高",
+                              "工場", "支店", "本社", "本部",
+                              "地域", "店舗", "分野", "市場",
+                              "売上", "金額", "収入", "支出",
+                              "損益", "倉庫", "施設", "機関",
+                              "組織", "単位", "比率", "窓口",
+                              "法人", "割合", "拠点")):
+                return False
             # 英字コード・略語は字数・位置・空白・ひらがなや
             # 基準・関連・金融等の挟み語によらず、宣言・業務
-            # 動作名詞と同居すれば止める。動作名詞の無い通常
-            # 形（事業A・プランB・M&A関連コスト・AI事業等）
-            # は通す
+            # 動作名詞と同居すれば止める
             if re.search(_actx, s) and (len(s) <= 25 or re.match(
                     r"[^一-龥ァ-ヶーA-Za-z]*" + _actx,
                     s[_m.end():]) or re.search(
@@ -3662,15 +3757,21 @@ def _normal_label(text):
                  r"状況|推移|動向|利益|収益|残高|工場|支店|"
                  r"本社|本部|地域|店舗|分野|市場|売上|金額|"
                  r"収入|支出|損益|倉庫|施設|機関|組織|単位|"
-                 r"比率)")
+                 r"比率|窓口|法人|割合|拠点)")
         _ins = r"[^一-龥ァ-ヶーA-Za-z]*"
-        if re.search(r"[一-龥]" + _ins + _decl6 + _ins + _endx
-                     + r"[ぁ-んー.]*$", s) or \
+        # 尾の注記・数字・記号・ひらがなは字面によらず除いて
+        # 読む。終端名詞の字面（窓口・法人・割合・拠点等）に
+        # よらず、余分な漢字塊＋宣言語＋漢字複合語で止める
+        _tail = r"(?:\([^()]*\)|注記?)?[^一-龥ァ-ヶーA-Za-z]*$"
+        if re.search(r"(?:^|[^一-龥])[一-龥]" + _ins + _decl6
+                     + _ins + r"[一-龥]{2,}" + _tail, s) or \
+                re.search(r"[一-龥]" + _ins + _decl6 + _ins
+                          + _endx + _tail, s) or \
                 re.search(_decl6 + _ins + r"[一-龥]+" + _ins
-                          + _endx + r"[ぁ-んー.]*$", s) or \
+                          + _endx + _tail, s) or \
                 re.search(r"[一-龥]" + _ins + _endx
                           + r"[^一-龥ァ-ヶーA-Za-zぁ-ん]*"
-                          + _actx + r"[ぁ-んー.]*$", s):
+                          + _actx + _tail, s):
             return False
         # 単独漢字の構造閉鎖: 漢字だけのラベルは終端名詞を
         # 除いた修飾部が2字語と接頭・接尾・中間接辞（非・未・
@@ -3680,6 +3781,9 @@ def _normal_label(text):
         # 猫・申告営業所・猫配達営業所等。税引前利益・
         # 非流動資産・自動車機器事業等は分割できて通る）
         _kjs = re.sub(r"^[ぁ-んー]+|[ぁ-んー]+$", "", s)
+        _kjs = re.sub(
+            r"(?:\([^()]*\)|注記?)?"
+            r"[^一-龥ァ-ヶーA-Za-zぁ-ん]*$", "", _kjs)
         _kj = re.sub(r"[^一-龥]", "", _kjs) if re.fullmatch(
             r"[一-龥・、／/\- ]+", _kjs) else ""
         _modk = ""
@@ -4140,11 +4244,7 @@ def _normal_label(text):
         # ない。短いラベル形への句点・です・であるの後置や、
         # ひらがな句の無い長い漢字・カタカナ列は散文・文脈
         # 文字列として素通しさせず通常判定へ回す
-        if "。" in (text or "") and re.search(r"[ぁ-ん]{3,}", s) \
-                and (len(s) > 25 or re.search(
-                    r"[はがを].*(?:とおり|です|ます|である|"
-                    r"であります|ありません|ください|"
-                    r"しております)", s)):
+        if _prose and re.search(r"[ぁ-ん]{3,}", s):
             return True
         if len(s) > 40:
             # 列挙・括弧・ひらがな句のある長い文脈文字列は
