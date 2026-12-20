@@ -42,7 +42,8 @@ from huggingface_hub import HfApi
 
 from .discovery import (ARTIFACTS, DEFAULT_REPO, EdinetClient, EdinetError,
                         _download_if_exists, _now, _upload_file,
-                        _upload_folder, raw_path, sha256_bytes)
+                        _upload_folder, ensure_lfs_patterns, raw_path,
+                        sha256_bytes)
 from .ledger import JsonlLedger
 
 _KIND_BY_NAME = {a[0]: a for a in ARTIFACTS}
@@ -113,6 +114,11 @@ def run_reacquire(months, work_dir, repo=DEFAULT_REPO, client=None,
                   time_budget_sec=None):
     """対象月 (昇順) の全書類を再取得し、実行サマリ (dict) を返す。"""
     api = api or HfApi()
+    # 原形 (特に PDF) の LFS 追跡を汎用パターンに揃えてから上げる。
+    # 揃っていないと .gitattributes の個別行が増え続け、やがて
+    # 10 MiB を超えて raw の flush 自体が拒否される (discovery 参照)。
+    ensure_lfs_patterns(api, repo,
+                        os.path.join(work_dir, "state", "gitattributes"))
     wanted = [k for k in _KIND_BY_NAME if kinds is None or k in kinds]
     summary = {"months": list(months), "started_at": _now(),
                "listed": 0, "downloaded": 0, "skipped_done": 0,
