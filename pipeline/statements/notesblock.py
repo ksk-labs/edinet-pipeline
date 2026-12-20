@@ -3181,6 +3181,9 @@ def _whitelist_label_units(t, original=None):
         return None
     m = re.fullmatch(r"(.+?)[（(]([^（）()]+)[）)]", t)
     if m and _normal_name(m.group(1)) and not (
+            _extra_element_stop60(m.group(1))
+            or _extra_element_stop61(m.group(1))
+            or _extra_element_stop62(m.group(1))) and not (
             # 日本目安（百万円）のように修飾の形で終わる名前は
             # 通常の列見出し単位後置形として通さない
             re.search(r"[安位値感的仮凡約概]$|[感的][A-Z0-9]$", m.group(1))
@@ -3679,6 +3682,253 @@ def _extra_element_stop61(s):
 
 
 
+# 余分な要素の同居の一般形（位置と文法）: 終端名詞を核に、
+# 修飾部が既知の名詞複合語へ分割できず余分な要素（未知の
+# 2字語・長い前置や中置・及並を挟む前置・区切り要素・尾）
+# が同居する形、所有格の単字尾、英字コードと動作名詞の
+# 区切り同居、散文述語の主語に余分な要素が同居する形は、
+# 宣言語の同義語・尾の長さと字面・区切り字形・主語の長さ
+# と構成・述語の言い換えによらず止める。通常の名詞複合語
+# （医療機器事業・信用損失費用・金融費用の内訳等）と
+# 修飾語前置の通常形は通す
+_ORGEND62 = frozenset(
+    "営業所 事務所 事業部 営業部 事業 部門 会社 項目 費用 "
+    "拠点 店舗 工場 支店 本社 本部 地域 本店 支社 子会社 "
+    "関連会社 科目 価格 単価 窓口 施設 機関 組織 単位 法人".split())
+_ORGEND_B62 = frozenset(
+    "営業所 事務所 事業部 営業部 事業 部門 会社 項目 費用 "
+    "拠点 店舗 工場 支店 本社 本部 地域 本店 支社 子会社 "
+    "関連会社".split())
+_NOUN62 = frozenset(
+    "機器 医療 信用 損失 構造 改革 退職 所得 報酬 勤務 関係 "
+    "整理 住宅 損害 銀行 証券 戦略 制度 地球 環境 材料 融資 "
+    "個人 音響 統合 対照 貸借 有価 財政 経営 成績 業績 詳細 "
+    "変動 上昇 下落 統括 投資 取締役 従業員 合計 総額 純損益 "
+    "営業利益 経常利益 純利益 総利益 売上高 利益 金額 収益 "
+    "売上 損益 資産 負債 資本 現金 預金 商品 製品 債券 内訳 "
+    "明細 状況 内容 構成 一覧 情報 推移 動向 結果 状態 規模 "
+    "水準 程度 様式 形式 種類 部類 区分 分類 対象 範囲 期間 "
+    "時点 方法 基準 比率 割合 数量 件数 収入 支出 残高 株式 "
+    "借入 貸付 従業 店舗 工場 地域 部門 事業 会社 費用 項目 "
+    "科目 価格 単価 市場 分野 倉庫 施設 機関 組織 単位 窓口 "
+    "法人 拠点 本社 本部 支店 本店 支社 子会社 関連会社 "
+    "営業所 事務所 事業部 営業部 関係会社 親会社 商工業 "
+    "工業 商業 農業 林業 漁業 鉱業 建設業 製造業 卸売 小売 "
+    "運輸業 通信業 金融業 保険業 不動産業 飲食 運営 管理 "
+    "品質 総務 人事 広報 法務 企画 開発 研究 製造 販売 購買 "
+    "調達 物流 配送 顧客 対応 相談 連絡 代理 販売店 代理店 "
+    "相談所 研究部 管理部 開発部 開発室 課長 部長 社長 会長 "
+    "役員 株主 資金 生成 支配 共同 企業 事業体 持分 帰属 "
+    "非支配 実現 未実現 引当金 準備金 積立金 剰余金 資本金 "
+    "資本剰余 利益剰余 自己株式 新株 予約権 社債 借入金 "
+    "貸付金 売掛金 買掛金 受取手形 支払手形 棚卸資産 "
+    "有形固定 無形固定 固定資産 流動資産 流動負債 固定負債 "
+    "純資産 株主資本 評価換算 繰延税金 法人税 住民税 事業税 "
+    "所得税 消費税 固定資産税 償却費 減価償却 減損損失 "
+    "評価損 評価益 売却損 売却益 為替差損 為替差益 金利費用 "
+    "支払利息 受取利息 配当金 受取配当 支払配当 役員報酬 "
+    "従業員給付 退職給付 確定給付 確定拠出 年金費用 勤務費用 "
+    "利息費用 期待運用 数理計算 仮定 前提条件 割引率 昇給率 "
+    "退職率 死亡率 給付 持分法 適用 税引前 調整 耐用 年数 "
+    "見積 以外 長期 性質 包括 所在 差異 分析 認識 継続 "
+    "第三者 債務 保証 影響 品目 集合".split())
+_KNOWN62 = _MOD60 | _E60 | _NOUN62 | _DALL60
+_TAIL62 = frozenset(
+    "内訳 明細 一覧 状況 内容 構成 合計 総額 株式 資産 負債 "
+    "収入 関係 整理 統括 投資 取締役 従業員 有価証券 財政 "
+    "経営 成績 業績 詳細 情報 変動 上昇 下落 関連 金融 営業 "
+    "経常 純利益 総利益 売上高 利益 金額 収益 売上 損益 現金 "
+    "預金 資本 債券 数量 件数 支出 残高 比率 割合 推移 動向 "
+    "結果 状態 規模 水準 程度 様式 形式 種類 部類 区分 分類 "
+    "対象 範囲 期間 時点 方法 基準 名簿 名前 名称 税額 税率 "
+    "帯域".split())
+_AFFIX62 = frozenset(
+    "別資計非未不純対当総再既各本同他全新旧前後内外上下有無"
+    "住先年月日額金益損費率的料首動差表書簿税性化者体員用向"
+    "系型式点画線切間道所外高部課店室口場館院域区地及並等又"
+    "係主")
+
+
+def _sk62(s):
+    s = unicodedata.normalize("NFKC", s or "")
+    return re.sub(r"[^一-龥]", "", re.sub(r"\([^()]*\)", "", s))
+
+
+def _end62(sk, i, pool):
+    for el in (4, 3, 2):
+        if len(sk[i:i + el]) == el and sk[i:i + el] in pool:
+            return el
+    return 0
+
+
+def _seg62(sk, pool=_KNOWN62):
+    reach = {0}
+    for i in range(len(sk)):
+        if i not in reach:
+            continue
+        for el in (2, 3, 4):
+            if sk[i:i + el] in pool:
+                reach.add(i + el)
+        if sk[i] in _AFFIX62:
+            reach.add(i + 1)
+    return len(sk) in reach
+
+
+def _tail62(tail, prefix):
+    if tail in _ORGEND_B62 or tail in (
+            "価格", "単価", "科目", "連結", "個別", "備考"):
+        return False
+    if len(tail) == 1:
+        if tail in "数率額高費益損別名税帯他係関":
+            return True
+        return tail in "等及" and _seg62(prefix)
+    if tail[0] in "前後" and len(tail) >= 3 and tail[1:3] in \
+            _TAIL62 | {"営業", "経常"}:
+        return True
+    return _seg62(tail, _TAIL62 | _NOUN62 | _E60 | _MOD60)
+
+
+def _core62(s):
+    sk = _sk62(s)
+    n = len(sk)
+    if n < 4 or n > 24 or len(s) > 24:
+        return False
+    if sk.startswith("株式会社") or sk.endswith("株式会社"):
+        return False
+    if sk[:2] in _D60 and sk[-2:] in ("価格", "単価") and n > 4:
+        mid = sk[2:-2]
+        if not (len(mid) == 2 and mid in _MOD60):
+            return True
+    for i in range(2, min(5, n - 1)):
+        el = _end62(sk, i, _ORGEND62)
+        if el and i + el < n:
+            if sk[i:i + el] in ("価格", "単価") and \
+                    len(sk[i + el:]) == 1 and sk[i + el:] in "等及猫":
+                return True
+            if not _tail62(sk[i + el:], sk[:i]):
+                return True
+    for el in (3, 2):
+        if n - el >= 4 and sk[n - el:] in _ORGEND_B62:
+            if not _seg62(sk[:n - el]):
+                return True
+            break
+    for i in range(n - 3):
+        if sk[i:i + 2] in _DALL60:
+            el = _end62(sk, i + 2, _ORGEND_B62)
+            if el and i + 2 + el < n and not _tail62(
+                    sk[i + 2 + el:], sk[:i + 2]):
+                return True
+    if sk[:2] in _DALL60 and 6 <= n <= 9 and \
+            sk[-2] in "所部課店点域区地場館院室口" and \
+            sk[-1] not in "及並等" and _end62(sk, 2, _ORGEND62) == 0:
+        return True
+    return 7 <= n <= 8 and sk[2] in "及並" and \
+        sk[3:5] in _DALL60 and sk[5:] in ("項目", "費用")
+
+
+def _extra_element_stop62(s):
+    core = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
+    m = re.fullmatch(r"(.+)の(.)", re.sub(r"\([^()]*\)", "", core))
+    if m and re.search(r"[一-龥ァ-ヶーA-Za-z0-9]$", m.group(1)) and \
+            re.fullmatch(r"[一-龥ぁ-んァ-ヶーA-Za-z0-9]", m.group(2)):
+        pre = m.group(1)
+        psk = _sk62(pre)
+        if len(psk) >= 4 and len(core) <= 16 and (
+                psk[-2:] in _ORGEND_B62 or psk[-3:] in _ORGEND_B62):
+            return True
+        if len(psk) == 3 and psk[:2] in _D60 and \
+                psk[2] in "所部課店点域区地場館院室":
+            return True
+        if re.match(r"^[A-Za-z]+", pre) and psk in _ORGEND62:
+            return True
+    if re.fullmatch(r"[A-Za-z]{1,4}[^一-龥A-Za-z]{1,2}([一-龥]{2})",
+                    core) and re.search(
+                        r"([一-龥]{2})$", core).group(1) in _DALL60:
+        return True
+    if re.fullmatch(r"([一-龥]{2})[^一-龥A-Za-z]{1,2}[A-Za-z]{1,4}",
+                    core) and core[:2] in _DALL60:
+        return True
+    if re.match(r"^[A-Za-z]{1,4}[一-龥]{2}"
+                r"[・、,，;；:：=〜~\-/／|｜_]", core):
+        return True
+    sk = _sk62(core)
+    if re.search(r"[A-Za-z]", core) and len(core) <= 16 and \
+            len(sk) <= 10 and not re.search(r"[ぁ-ん]", core):
+        if any(w in sk for w in ("表示科目", "金融資産", "金融負債",
+                                 "移行日")) and sk not in (
+                "表示科目", "金融資産", "金融負債", "移行日"):
+            return True
+        if re.search(r"[A-Z][a-z]+|[a-z]+[A-Z]", core):
+            for i in range(len(sk) - 1):
+                if sk[i:i + 2] in _D60 and _end62(sk, i + 2, _ORGEND62):
+                    return True
+            if len(sk) >= 6 and any(
+                    _end62(sk, i, _ORGEND62)
+                    for i in range(2, len(sk) - 1)):
+                return True
+    body = re.sub(
+        r"^(?:その[0-9]+|第[0-9]+|注[0-9]+|[0-9]+|[ァ-ヶ]|"
+        r"[a-zA-Z]|[①-⑳])[．.、）)]", "", core)
+    body = re.sub(r"^\([^()]*\)", "", body)
+    pm = re.match(
+        r"^(.+?)(?:については|に関しては|につきましては|"
+        r"につきまして|には|は|が|も|を|と|に)(.+)$",
+        body) if len(core) <= 34 else None
+    subj = None
+    if pm and re.search(
+            r"です|ます|である|ございます|おります|ください|"
+            r"とおり|通り|該当|意味|称し|呼ん|示し|覧|当たります|"
+            r"なります|なって|あります", pm.group(2)):
+        subj = pm.group(1)
+    else:
+        m2 = re.match(
+            r"^(.+?)(である|であります|でございます|"
+            r"となっております|となりました|になります|"
+            r"に当たります|に該当いたします|を意味いたします|"
+            r"と称しております|と呼んでおります).*$",
+            body) if len(core) <= 34 else None
+        if m2:
+            subj = m2.group(1)
+    if subj is not None and len(subj) <= 16 and len(_sk62(subj)) <= 12:
+        ssk = _sk62(subj)
+        for el in (3, 2):
+            if len(ssk) - el == 3 and ssk[-el:] in _ORGEND_B62:
+                if not (el == 2 and ssk[-3:] in _ORGEND_B62):
+                    pre = ssk[:3]
+                    if pre[:2] in _DALL60 or not _seg62(pre):
+                        return True
+                break
+        if _core62(subj):
+            return True
+        if re.search(r"[A-Za-z]|[ァ-ヶー]{2,}", subj) and \
+                len(ssk) >= 4 and ssk[:2] in _DALL60 and \
+                _end62(ssk, 2, _ORGEND_B62) == len(ssk) - 2:
+            return True
+        for i in range(len(ssk) - 1):
+            if ssk[i:i + 2] in _DALL60:
+                el = _end62(ssk, i + 2, _ORGEND_B62)
+                if el and (i > 0 or i + 2 + el < len(ssk)) and not (
+                        i + 2 + el < len(ssk) and _tail62(
+                            ssk[i + 2 + el:], ssk[:i + 2])):
+                    return True
+        for i in range(2, len(ssk) - 1):
+            el = _end62(ssk, i, _ORGEND_B62)
+            if el and i + el < len(ssk) and not _tail62(
+                    ssk[i + el:], ssk[:i]):
+                return True
+    hruns = re.findall(r"[ぁ-ん]+", core)
+    particles = {"から", "まで", "より", "ほど", "だけ", "のみ",
+                 "など", "くらい", "ぐらい", "ばかり", "こそ",
+                 "さえ", "でも", "には", "では", "への", "との"}
+    if not re.search(r"です|ます|である|ございます|おります|"
+                     r"ください", core) and all(
+            len(r) == 1 or r in particles or
+            core.endswith(r) and len(r) <= 3 for r in hruns):
+        return _core62(core)
+    return False
+
+
+
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
@@ -3687,6 +3937,8 @@ def _normal_label(text):
     if _extra_element_stop60(s):
         return False
     if _extra_element_stop61(s):
+        return False
+    if _extra_element_stop62(s):
         return False
     # 長いラベル・句点後置でも未知単位語の判定は省略しない
     # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
