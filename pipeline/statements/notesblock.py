@@ -3447,8 +3447,8 @@ def _normal_label(text):
     # 字面によらず一般閉鎖で読む
     _prose = "。" in (text or "") and _hira_n >= 3 and (
         len(s) > 25 or re.search(
-            r"[はがを].*(?:とおり|です|ます|である|"
-            r"であります|ありません|ください|しております)",
+            r"[はがをに].*(?:とおり|です|ます|である|"
+            r"であります|ありません|ください|しております|該当)",
             s))
     if _prose:
         # 散文例外は実ラベルの文形（主語句＋助詞＋以下の
@@ -3468,6 +3468,56 @@ def _normal_label(text):
         # を含む核だけを一般閉鎖へ回す（主要な為替レートは
         # 以下のとおり等の実文は通す）
         _skel = re.sub(r"[^一-龥ァ-ヶーA-Za-z]", "", _core)
+        # 散文の節（読点・助詞で区切った単位）が、代理要素
+        # （通貨語・単字・英字コード・単独漢字）＋宣言・動作
+        # 名詞＋終端名詞、または宣言・動作名詞＋通貨語・単独
+        # 漢字＋終端名詞のラベル形で単独では止まる形は、長い
+        # 漢字列の前置・後置や述語の言い換え（参照ください・
+        # 該当します・につきまして・長いひらがな述語・括弧・
+        # 引用）で散文例外へ逃れられない。節の位置と長さに
+        # よらず同じ形で読む
+        _endp = (r"(?:営業所|事務所|事業部|売上高|事業|部門|"
+                 r"会社|費用|資産|負債|利益|収益|残高|工場|支店|"
+                 r"本社|本部|地域|店舗|分野|市場|売上|金額|窓口|"
+                 r"法人|割合|拠点|単位|比率|収入|支出|損益|倉庫|"
+                 r"施設|機関|組織)")
+        _currp = r"(?:レート|ドル|ユーロ|ポンド|ウォン|バーツ|ルピー|フラン)"
+        # 中間の2字語の字面（宣言・動作名詞かその同義語か）に
+        # よらず、代理要素＋2字語＋終端名詞の節で読む
+        _clause_re = re.compile(
+            r"^(?:(?:" + _currp
+            + r"|[ァ-ヶー]|[A-Za-z]{1,3}|[一-龥])"
+            + r"[一-龥]{2}" + _endp + r"|[一-龥]{2}"
+            + r"(?:" + _currp + r"|[一-龥])" + _endp
+            + r")(?:注記?)?$")
+        _enum = re.match(r"^[ァ-ヶー][．、.]", s)
+        _body = s[_enum.end():] if _enum else s
+        for _cl in re.split(r"[、，はがをに]", _core):
+            if re.search(r"[ぁ-ん]", _cl):
+                continue
+            _cl_skel = re.sub(
+                r"[^一-龥ァ-ヶーA-Za-z]", "",
+                re.sub(r"\([^()]*\)", "", _cl))
+            if _clause_re.match(_cl_skel) and not re.search(
+                    r"的|親会社|^注記?", _cl_skel) and not (
+                    _cl_skel[:1] in
+                    "非未不純対当総再既各本同他全新旧前後内外上下有無住"
+                    and re.match(r"[一-龥]{5}$", _cl_skel)) \
+                    and not _normal_label(
+                    _cl.strip("「」『』()（） ")):
+                return False
+        # 列挙記号＋文の例外は、列挙の直後の節が宣言・動作
+        # 名詞＋終端名詞のラベル形で始まる形には適用しない
+        # （イ、申告営業所は…・イ、猫申告営業所部門…は…等。
+        # イ．各セグメントの売上高は…等の実文は通す）
+        if _enum:
+            _first = re.split(r"[、，はがをに]", _body)[0]
+            _first_skel = re.sub(r"[^一-龥ァ-ヶーA-Za-z]", "",
+                                 _first)
+            if re.match(r"(?:" + _currp
+                        + r"|[ァ-ヶー]|[A-Za-z]{1,3}|[一-龥])?"
+                        + r"[一-龥]{2}" + _endp, _first_skel):
+                return False
         if len(_core) >= 2 and _core != s and (
                 not re.search(
                     r"[はがをにへとでのもやな、，\u300c\u300d"
@@ -3518,6 +3568,23 @@ def _normal_label(text):
                             reach.add(i + len(w))
             return len(txt) in reach
 
+        # 複合事業名の許可は、カタカナ語＋区切り＋修飾語＋
+        # カタカナ語＋組織名詞の形で修飾語が産業または地理語
+        # 1語だけの形に限る。修飾語の組合せ（産業＋地理語・
+        # 地理語同士・産業の繰り返し）や宣言・動作名詞・単独
+        # 漢字を含む修飾語は、頭語・後続語が既知語か未知語か、
+        # 区切りの字面によらず許可しない（実ラベルは
+        # ウエアラブル・産業プロダクツ事業の1形のみ）
+        _comp_all = re.fullmatch(
+            r"[ァ-ヶー]{2,}[・、/／&＆\-―]([一-龥]+)"
+            r"[ァ-ヶー]{2,}" + _orgx, s)
+        if _comp_all and _comp_all.group(1) not in (
+                _geo | {"産業"}):
+            return False
+        # 隣接する同じ漢字2字語の繰り返しは通常複合語では
+        # ない（決済決済営業所等。字面によらない）
+        if re.search(r"([一-龥]{2})\1[一-龥]{2,}", s):
+            return False
         for _m in re.finditer(r"[ァ-ヶー]{2,}", s):
             _run = _m.group(0)
             _before, _after = s[:_m.start()], s[_m.end():]
@@ -3583,8 +3650,7 @@ def _normal_label(text):
             if _comp and _comp.group(2) not in (
                     "その他", "グループ") and (
                     not _comp.group(1)
-                    or _seg_ok(_comp.group(1),
-                               _geo | {"産業"})):
+                    or _comp.group(1) in _geo | {"産業"}):
                 continue
             if (not _before or _before[-1] in "・、 ／/-＆&") \
                     and re.fullmatch(r"(?:及び|並びに|および)"
@@ -3623,8 +3689,9 @@ def _normal_label(text):
             return False
         def _strip_filler(txt, rev=False):
             # 隣接判定の挟み字（区切り・数字・記号・注記括弧・
-            # 助詞でないひらがな）は字数・字面によらず除く。
-            # 助詞（未行使のオ等）は文法の一部として残す
+            # ひらがな）は助詞かどうかによらず字数・字面に
+            # よらず除く（ドは申告営業所・申告営業所はド等。
+            # 未行使のオ等の所有格の形だけ下で除く）
             while txt:
                 if rev:
                     _bm = re.search(r"\([^()]*\)$", txt)
@@ -3632,9 +3699,8 @@ def _normal_label(text):
                         txt = txt[:_bm.start()]
                         continue
                     _c = txt[-1]
-                    if re.match(r"[^一-龥ァ-ヶーA-Za-zぁ-ん]",
-                                _c) or re.match(r"[ぁ-ん]", _c) \
-                            and _c not in "はがをにへとでのもや":
+                    if re.match(r"[^一-龥ァ-ヶーA-Za-z]",
+                                _c):
                         txt = txt[:-1]
                         continue
                     break
@@ -3643,9 +3709,7 @@ def _normal_label(text):
                     txt = txt[_bm.end():]
                     continue
                 _c = txt[0]
-                if re.match(r"[^一-龥ァ-ヶーA-Za-zぁ-ん]", _c) \
-                        or re.match(r"[ぁ-ん]", _c) \
-                        and _c not in "はがをにへとでのもや":
+                if re.match(r"[^一-龥ァ-ヶーA-Za-z]", _c):
                     txt = txt[1:]
                     continue
                 break
@@ -3663,7 +3727,35 @@ def _normal_label(text):
                     and _after[:1] in "月年月日間":
                 continue
             if _m.start() == 0 and _after[:1] in "．、." \
-                    and len(s) > 25 and _hira_n >= 3:
+                    and len(s) > 25 and _hira_n >= 3 and not \
+                    re.match(
+                        r"(?:レート|ドル|ユーロ|[ァ-ヶー]"
+                        r"|[A-Za-z]{1,3}|[一-龥])?"
+                        r"(?:申告|報告|標記|公示|告知|通知|決済|"
+                        r"取得|売却|仕入|連絡|購買|調達|供給|輸出|"
+                        r"輸入|製造|買収|申請|承認|監査|保険|税金)"
+                        r"(?:営業所|事務所|事業部|売上高|事業|部門|"
+                        r"会社|費用|資産|負債|利益|収益|残高|工場|"
+                        r"支店|本社|本部|地域|店舗|分野|市場|売上|"
+                        r"金額|窓口|法人|割合|拠点|単位|比率)",
+                        re.sub(r"[^一-龥ァ-ヶーA-Za-z]", "",
+                               re.split(r"[、，はがをに]",
+                                        _after[1:])[0])):
+                continue
+            # 所有格の単字（未行使のオ・契約上のキ）は、前の
+            # 複合語に宣言・動作名詞＋終端名詞の形が無い場合
+            # だけ通す（申告営業所のドは止める）
+            if _m.end() == len(s) and _before.endswith("の") \
+                    and not re.search(
+                        r"(?:申告|報告|標記|公示|告知|通知|決済|"
+                        r"取得|売却|仕入|連絡|購買|調達|供給|輸出|"
+                        r"輸入|製造|買収|申請|承認|監査|保険|税金)"
+                        r"(?:営業所|事務所|事業部|売上高|事業|部門|"
+                        r"会社|費用|資産|負債|利益|収益|残高|工場|"
+                        r"支店|本社|本部|地域|店舗|分野|市場|売上|"
+                        r"金額|窓口|法人|割合|拠点|単位|比率)",
+                        re.sub(r"[^一-龥ァ-ヶーA-Za-z]", "",
+                               _before)):
                 continue
             _b = _strip_filler(_before, True)
             _a = _strip_filler(_after)
@@ -3691,23 +3783,24 @@ def _normal_label(text):
             _ca = _strip_filler(s[_m.end():])
             _mb = re.search(r"[一-龥]+$", _cb)
             _ma = re.match(r"[一-龥]+", _ca)
-            _core_c = (_mb.group(0) if _mb else "") + \
-                (_ma.group(0) if _ma else "")
-            if any(_core_c.endswith(_e)
-                   and len(_core_c) - len(_e) >= 2
-                   for _e in ("営業所", "事務所", "事業部",
-                              "売上高", "合計額", "事業", "部門",
-                              "会社", "費用", "資産", "負債",
-                              "現金", "数量", "単価", "価格",
-                              "件数", "総額", "内訳", "明細",
-                              "一覧", "情報", "状況", "推移",
-                              "動向", "利益", "収益", "残高",
-                              "工場", "支店", "本社", "本部",
-                              "地域", "店舗", "分野", "市場",
-                              "売上", "金額", "収入", "支出",
-                              "損益", "倉庫", "施設", "機関",
-                              "組織", "単位", "比率", "窓口",
-                              "法人", "割合", "拠点")):
+            _core_c = re.split(
+                r"[及並]", (_mb.group(0) if _mb else "")
+                + (_ma.group(0) if _ma else ""))[0]
+            # 終端名詞の字面によらず、英字コードに隣接する
+            # 漢字複合語が修飾語＋終端名詞の長さ（4字以上、
+            # 短いラベルでは接辞でない単独漢字を含む3字）に
+            # なれば止める。終端名詞だけの通常形（事業A・
+            # AI事業・プランB・M&A関連コスト等）と会計基準の
+            # 略語（IFRS・IAS等）の参照形は通す
+            if _m.group(0).rstrip("0123456789") not in (
+                    "IFRS", "IAS", "IFRIC", "ASU", "FVTPL",
+                    "FVTOCI", "EBITDA") and (
+                    len(_core_c) >= 4 and (len(s) <= 25
+                    or re.search(_daword, _core_c))
+                    or len(_core_c) == 3
+                    and len(s) <= 25 and not (
+                        _core_c[0] in "非未不純対当総再既各本同他全新旧前後内外上下有無住"
+                        or _core_c[-1] in "前後末首性品料店用別系産車税子総益損純期業等間道所外高部")):
                 return False
             # 英字コード・略語は字数・位置・空白・ひらがなや
             # 基準・関連・金融等の挟み語によらず、宣言・業務
@@ -3757,16 +3850,44 @@ def _normal_label(text):
                  r"状況|推移|動向|利益|収益|残高|工場|支店|"
                  r"本社|本部|地域|店舗|分野|市場|売上|金額|"
                  r"収入|支出|損益|倉庫|施設|機関|組織|単位|"
-                 r"比率|窓口|法人|割合|拠点)")
+                 r"比率|窓口|法人|割合|拠点|項目|科目|区分|"
+                 r"分類|対象|範囲|期間|時点|方法|基準|内容|"
+                 r"結果|状態|規模|水準|程度|様式|形式|種類|"
+                 r"部類)")
         _ins = r"[^一-龥ァ-ヶーA-Za-z]*"
         # 尾の注記・数字・記号・ひらがなは字面によらず除いて
         # 読む。終端名詞の字面（窓口・法人・割合・拠点等）に
         # よらず、余分な漢字塊＋宣言語＋漢字複合語で止める
         _tail = r"(?:\([^()]*\)|注記?)?[^一-龥ァ-ヶーA-Za-z]*$"
-        if re.search(r"(?:^|[^一-龥])[一-龥]" + _ins + _decl6
-                     + _ins + r"[一-龥]{2,}" + _tail, s) or \
+        # 宣言・業務動作名詞の位置文法は宣言語6語に限らず
+        # 動作名詞の類全体で読む。余分な単独漢字（接辞でない
+        # もの）が動作名詞の前後に立ち、終端名詞の字面や
+        # 尾の漢字・数字・注記によらず漢字複合語が続く形と、
+        # 単独漢字＋注記字＋動作名詞＋終端名詞の形を止める
+        # （猫決済項目・決済猫項目・猫決済営業所備考・
+        # 猫注決済営業所等。未決済残高・購買事業・輸出事業等
+        # の通常形は余分な単独漢字が無く通る）
+        _affix = "非未不純対当総再既各本同他全新旧前後内外上下有無住先年月日額金益損費率的料首動差"
+        _declall = (r"(?:" + _daword
+                    + r"|公示|告知|通知|連絡|購買|調達|供給|輸出|"
+                    r"輸入|製造|買収|申請|承認|監査|保険|税金|"
+                    r"伝達|発信|案内|説明|紹介|掲載|提示|送付|"
+                    r"配布|公知|告示|申込|登記|認定|許可|認可|"
+                    r"審査|検査|調査|確認|検証|計算)")
+        _ins2 = r"[^一-龥ァ-ヶーA-Za-zぁ-ん]*"
+        if re.search(r"^[^一-龥ァ-ヶーA-Za-z]*(?!["
+                     + _affix + r"])[一-龥]" + _ins2 + _declall
+                     + _ins2 + _endx
+                     + r"(?:[一-龥]{2})?" + _tail, s) or \
+                re.search(r"(?:^|[^一-龥])[一-龥][注記備参添別付]"
+                          + _ins + _actx + _ins + _endx + _tail,
+                          s) or \
                 re.search(r"[一-龥]" + _ins + _decl6 + _ins
                           + _endx + _tail, s) or \
+                re.search(r"^[^一-龥ァ-ヶーA-Za-z]*" + _declall
+                          + _ins2 + r"(?!["
+                          + _affix + r"])[一-龥]" + _ins2 + _endx
+                          + r"(?:[一-龥]{2})?" + _tail, s) or \
                 re.search(_decl6 + _ins + r"[一-龥]+" + _ins
                           + _endx + _tail, s) or \
                 re.search(r"[一-龥]" + _ins + _endx
@@ -3822,6 +3943,35 @@ def _normal_label(text):
                     _segk(i + 3, True)
 
             if not _segk(0, False):
+                return False
+        # 漢字5字の複合語は、2字語と接尾字で終わる3字語と
+        # 接辞の単独漢字で分割できなければ、終端名詞の字面に
+        # よらず止める（猫開示窓口・開示猫項目・猫伝達法人等。
+        # 従業員給付・資本的支出・発行年月日・引当金形等は
+        # 3字語で分割できて通る）
+        if len(_kj) == 5:
+            _pre5 = set("非未不純対当総再既各本同他全新旧前後"
+                        "内外上下有無住被")
+            _suf5 = set("前後末首性品料店用別系産車税子総益損"
+                        "純期業等間道所外")
+            _mid5 = set("未性等前後金車的高権忠")
+            _suf3 = set("金額書表数員的日率他等法型系者体都区名"
+                        "権具品地帯定付費化下及能再計人高部払時枠"
+                        "超社年上状益") | _suf5
+            _reach = {0}
+            for _i in range(5):
+                if _i not in _reach:
+                    continue
+                if _i + 2 <= 5:
+                    _reach.add(_i + 2)
+                if _i + 3 <= 5 and _kj[_i + 2] in _suf3:
+                    _reach.add(_i + 3)
+                _c5 = _kj[_i]
+                if (_i == 0 and _c5 in _pre5
+                        or _i == 4 and _c5 in _suf5
+                        or 0 < _i < 4 and _c5 in _mid5):
+                    _reach.add(_i + 1)
+            if 5 not in _reach:
                 return False
     for _m in re.finditer(r"[ァ-ヶー]{2,}", s):
         _run = _m.group(0)
