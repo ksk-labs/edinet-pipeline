@@ -3183,7 +3183,8 @@ def _whitelist_label_units(t, original=None):
     if m and _normal_name(m.group(1)) and not (
             _extra_element_stop60(m.group(1))
             or _extra_element_stop61(m.group(1))
-            or _extra_element_stop62(m.group(1))) and not (
+            or _extra_element_stop62(m.group(1))
+            or _extra_element_stop63(m.group(1))) and not (
             # 日本目安（百万円）のように修飾の形で終わる名前は
             # 通常の列見出し単位後置形として通さない
             re.search(r"[安位値感的仮凡約概]$|[感的][A-Z0-9]$", m.group(1))
@@ -3206,6 +3207,7 @@ def _whitelist_label_units(t, original=None):
                      + _UNIT_CORE2 + r")"
                      r"(相当|換算後|表示|単位|額|ベース|建て)", t)
     if m and _normal_name(m.group(1)) and not \
+            _extra_element_stop63(m.group(1)) and not \
             re.search(r"\d$", m.group(1)) and \
             (re.fullmatch(r"[一-龥]+(?:業|上|高|額|益|損|費|計|社|部|門)[A-Z]", m.group(1))
              or re.search(r"(?:高|額|益|損|費|原価|残高|金額|計|"
@@ -3929,6 +3931,126 @@ def _extra_element_stop62(s):
 
 
 
+# 余分な要素の同居の一般形（位置と文法）: 宣言・動作名詞と
+# 終端名詞の核に、既知の修飾語・名詞、ひらがなの助動詞、
+# 接辞、及・並、長い既知語の列、所有格単字、英字コードの
+# 区切り同居、散文の主語構成、括弧単位の名前側など、余分な
+# 要素が前・中・後のどこに同居しても、要素の字面・長さ・
+# 述語の言い換えによらず止める。核だけの通常形（開示事業・
+# 調査事業等）と確立した複合語（個別開示項目・公表市場価格、
+# 会計基準略語＋表示科目・金融資産・金融負債の核だけの形）、
+# 動詞句を含む通常の散文・複合語（表示科目・計上科目・
+# 保険費用・税金費用・発行会社・取引価格、宣言＋修飾＋価格・単価の価格複合語等）は通す
+_DECL63 = (_D60 - frozenset(
+    "保険 税金 表示 表記 明記 記載 計上 算定 評価 測定 計測 "
+    "算出 計算 保有 保管 支払 受取 請求 見積 査定 鑑定 承認 "
+    "許可 認可 審査 検査 確認 検証 監査 登録 記録 申請 登記 "
+    "認定 申込 購買 調達 供給 輸出 輸入 製造 買収 配達 配送 "
+    "運送 郵送 入金 出金 送金 精算 換金 両替 受払 標記 掲記"
+    .split())) | frozenset(
+    "報知 披露 公開 掲示 送達 布告 宣伝 広告 通報 通告 周知 "
+    "配信".split())
+_ACT63 = _ACT60 - frozenset(
+    "前払 未払 前受 未収 繰延 繰越 引当 償却 減損 棚卸 在庫 "
+    "借入 貸付 預金 積立 利息 配賦 按分 集計 控除 加算 振替 "
+    "相場 対価 手形 為替 売掛 買掛 承継 担保 予算 実績 見込 "
+    "予想 計画 目標 増資 減資 分割 委託 受託 解約 更新 締結 "
+    "償還 処分 返済 引受 募集 仕入".split())
+_E_ACT63 = _ORGEND62 - {"会社", "価格", "単価", "科目"}
+_COPULA63 = re.compile(
+    r"^(?:です|ます|である|でした|ました|ですね|ますね|"
+    r"ございます|おります|ください|でしょう|あい|あいう|だ|"
+    r"だった|であろう|かもしれ|せん|ない|ありません|あります|"
+    r"なります|となります|いたします|の|は|を|が|も|に関して|"
+    r"につき|については|なお|あ|い|う|え|お)+$")
+_CODE_SEP63 = re.compile(
+    r"^[A-Za-z]{1,4}(?:[^一-龥A-Za-z]|\([^()]*\))+"
+    r"(?:" + "|".join(sorted(_DECL63 | _ACT63)) + r")$|"
+    r"^(?:" + "|".join(sorted(_DECL63 | _ACT63)) + r")"
+    r"(?:[^一-龥A-Za-z]|\([^()]*\))+[A-Za-z]{1,4}$")
+
+
+def _label_like63(t):
+    return all(_COPULA63.match(r)
+               for r in re.findall(r"[ぁ-ん]+", t))
+
+
+def _subject63(core):
+    t = re.sub(r"^(?:その[0-9]+|第[0-9]+|注[0-9]+|[0-9]+|"
+               r"[ァ-ヶぁ-んa-zA-Z]|[①-⑳])[．.、）)]", "", core)
+    t = re.sub(r"^(?:（注）|\(注\)|注記[:：]|※|【[0-9]+】|"
+               r"\[[0-9]+\]|（[0-9a-zA-Z]）|\([0-9a-zA-Z]\))",
+               "", t)
+    m = re.match(
+        r"^(.+?)(?:の内容は|の詳細については|に関して、|につき、|"
+        r"については|に関しては|につきましては|は以下の|は次の|"
+        r"は下記|は別紙|は後述|を参照|は省略|は添付|は別添|"
+        r"は、以下の|である。なお|です。なお)", t)
+    if m:
+        return m.group(1)
+    m = re.match(
+        r"^(.+?)[はがを](?:以下|次|下記|別|後述|参照|省略|添付|"
+        r"とおり|通り|です|ます|である|ございます|おります|"
+        r"ください|該当|意味|称し|呼び|示し|覧|当たります|"
+        r"なります|なって|あります|以下の項目|次の項目)", t)
+    return m.group(1) if m else t
+
+
+def _extra_element_stop63(s):
+    core = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
+    if not core:
+        return False
+    m = re.fullmatch(r"(.+)の(.)", re.sub(r"\([^()]*\)", "", core))
+    if m and re.fullmatch(r"[一-龥ぁ-んァ-ヶーA-Za-z0-9]",
+                          m.group(2)):
+        pre = m.group(1)
+        if len(pre) >= 4 and not re.search(r"[ぁ-ん]", pre) and \
+                any(_sk62(pre).endswith(e) for e in _ORGEND62):
+            return True
+    if re.search(r"[A-Za-z]", core):
+        if _CODE_SEP63.match(core):
+            return True
+        if len(core) <= 24 and _label_like63(core) and (
+                re.match(r"^(?:IFRS|IAS|IFRIC|ASU|FVTPL|FVTOCI|"
+                         r"EBITDA)[0-9]*(?:表示科目|金融資産|"
+                         r"金融負債).+$", core)
+                or re.match(r"^(?:表示科目|金融資産|金融負債)"
+                            r".+[A-Za-z][A-Za-z0-9]*$", core)):
+            return True
+    subj = re.sub(r"(?:\([^()]*\))+$", "", _subject63(core))
+    if re.fullmatch(r"(?:" + "|".join(sorted(_DECL63)) +
+                    r")[一-龥]{2}(?:価格|単価)", subj):
+        return False
+    if subj in ("個別開示項目", "公表市場価格") or re.match(
+            r"^個別開示項目(?:[前後]|\([^()]*\)[:：]?$)", subj) \
+            or re.match(r"^(?:個別開示項目|公表市場価格)"
+                        r"[ぁ-ん]+$", subj):
+        return False
+    if not _label_like63(subj):
+        return False
+    for i in range(len(subj) - 1):
+        d = subj[i:i + 2]
+        if d in _DECL63 and subj[i + 2:i + 3] == "の":
+            rest = subj[i + 3:]
+            for el in (4, 3, 2):
+                if rest[:el] in _ORGEND62 and (i > 0 or rest[el:]):
+                    return True
+        pool = _ORGEND62 if d in _DECL63 else \
+            _E_ACT63 if d in _ACT63 else None
+        if pool is None:
+            continue
+        rest = subj[i + 2:]
+        for j in range(len(rest) - 1):
+            gap = rest[:j]
+            if gap and not (re.fullmatch(r"[一-龥]+", gap)
+                            or _COPULA63.match(gap)):
+                continue
+            for el in (4, 3, 2):
+                if rest[j:j + el] in pool:
+                    return bool(subj[:i] or gap or rest[j + el:])
+    return False
+
+
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
@@ -3939,6 +4061,8 @@ def _normal_label(text):
     if _extra_element_stop61(s):
         return False
     if _extra_element_stop62(s):
+        return False
+    if _extra_element_stop63(s):
         return False
     # 長いラベル・句点後置でも未知単位語の判定は省略しない
     # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
