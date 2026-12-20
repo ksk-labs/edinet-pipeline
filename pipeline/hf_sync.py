@@ -44,12 +44,20 @@ def _prefix(month):
 
 
 def _retryable(exc):
-    """一時的な失敗 (429 / 5xx / 接続エラー) だけを再試行対象にする。"""
+    """一時的な失敗だけを再試行対象にする。
+
+    429 / 5xx / 接続エラーに加え、409 / 412 も対象にする。並行ジョブが
+    同じリポジトリへコミットすると、親コミットの競合でこの応答になる
+    ことがあり、再試行では最新の先頭を取り直して同じ内容を置くため
+    冪等である (2026-12-20、reacquire の raw コミット直後に台帳
+    アップロードが相次いで失敗した実測への対応。エラーコード自体は
+    ジョブログ取得不可のため未確認)。
+    """
     status = getattr(getattr(exc, "response", None), "status_code", None)
     if status is None:
         status = getattr(exc, "status_code", None)
     if status is not None:
-        return status == 429 or status >= 500
+        return status in (409, 412, 429) or status >= 500
     return isinstance(exc, OSError)
 
 

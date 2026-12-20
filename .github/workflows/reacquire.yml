@@ -10,7 +10,15 @@ name: reacquire
 # 1ジョブは1提出月分。繁忙月 (6月提出分は約10時間) は時間予算
 # 300分で止め、stopped_early なら同じシャードを自動で再dispatch
 # して台帳から続きを処理する (人の再dispatchなしに完了まで進む)。
-# 同一シャードの二重dispatchは concurrency で直列化する。
+# 失敗・取消・flush 失敗でも再dispatchする (always())。ただし
+# 連続失敗は5回までとし、上限到達時はジョブを失敗として表面化
+# させて無限再dispatchを防ぐ (ジョブ内のアップロード再試行6回と
+# 合わせ、恒常的な失敗は人の判断へ回す)。時間予算で止まった
+# 場合は前進しているため連続失敗数は数え直す。
+# 全体並行度はワークフロー単位の concurrency で抑える。再dispatch
+# された run は queue: max で待機し、同時実行は1 run (matrix の
+# max-parallel が全体上限) になる。同一シャードの二重dispatchは
+# ジョブ単位の concurrency でも直列化する。
 
 on:
   workflow_dispatch:
@@ -30,6 +38,18 @@ on:
         required: false
         type: string
         default: ""
+      failures:
+        description: "連続失敗回数 (自動再dispatch用。手動dispatchでは空)"
+        required: false
+        type: string
+        default: "0"
+
+# 再dispatch run が親 run と並行して全体並行度が max-parallel を
+# 超えるのを防ぐ。queue: max で待機 run は取消されず順に実行される。
+concurrency:
+  group: reacquire
+  queue: max
+  cancel-in-progress: false
 
 jobs:
   plan:
@@ -66,6 +86,7 @@ jobs:
       contents: read
     concurrency:
       group: reacquire-${{ matrix.shard[0] }}-${{ matrix.shard[1] }}
+      queue: max
       cancel-in-progress: false
     strategy:
       fail-fast: false
@@ -80,6 +101,7 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
       - name: Run reacquisition
+        id: run
         env:
           EDINET_API_KEY: ${{ secrets.EDINET_API_KEY }}
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
@@ -93,14 +115,36 @@ jobs:
           if [ -n "$MAX_DOCS" ]; then args+=(--max-docs "$MAX_DOCS"); fi
           python -m pipeline.reacquire "${args[@]}" | tee summary.json
       - name: Re-dispatch unfinished shard
-        if: ${{ inputs.max_docs == '' }}
+        # 失敗・取消でも連鎖を切らない。max_docs 指定時 (動作確認)
+        # は従来どおり再dispatchしない。
+        if: ${{ always() && inputs.max_docs == '' }}
         env:
           GH_TOKEN: ${{ github.token }}
           START_MONTH: ${{ matrix.shard[0] }}
           END_MONTH: ${{ matrix.shard[1] }}
+          FAILURES: ${{ inputs.failures }}
+          RUN_OUTCOME: ${{ steps.run.outcome }}
         run: |
           set -euo pipefail
-          if python3 -c "import json,sys; sys.exit(0 if json.load(open('summary.json')).get('stopped_early') else 1)"; then
+          next="$(python3 - <<'PY'
+          import json, os, sys
+          try:
+              summary = json.load(open("summary.json"))
+          except Exception:
+              summary = {}
+          failures = int(os.environ.get("FAILURES") or 0)
+          flush_failed = bool(summary.get("flush_failures"))
+          if summary.get("stopped_early") and not flush_failed:
+              print(0)
+          elif os.environ.get("RUN_OUTCOME") != "success" or flush_failed:
+              if failures < 5:
+                  print(failures + 1)
+              else:
+                  sys.exit(1)
+          PY
+          )" || { echo "連続失敗の上限 (5回) に達したため再dispatchしない"; exit 1; }
+          if [ -n "$next" ]; then
             gh workflow run reacquire.yml --ref "$GITHUB_REF_NAME" \
-              -f shards_json="[[\"$START_MONTH\",\"$END_MONTH\"]]"
+              -f shards_json="[[\"$START_MONTH\",\"$END_MONTH\"]]" \
+              -f failures="$next"
           fi
