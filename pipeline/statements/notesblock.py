@@ -3533,12 +3533,160 @@ def _extra_element_stop60(s):
 
 
 
+# 余分な要素の同居の境界（一般形）: 宣言名詞＋終端名詞の
+# 骨格に余分な要素（修飾語の後置・未知の終端・区切り要素・
+# 長い尾・所有格単字の区切り挿入・英字コードの分割同居・
+# 散文述語の言い換え）が同居する形は、要素の位置・字面・
+# 骨格長によらず止める。修飾語前置の通常形（個別開示項目・
+# 公表市場価格・専門店事業等）と所有格の通常形は通す
+_ORG_SUFFIX61 = "所部課店点域区地場館院態種"
+_END61 = _ORG60 | {"費用", "項目", "拠点"}
+
+
+def _a61(s, fallback=True):
+    if len(s) > 40 or re.search(
+            r"[ァ-ヶーA-Za-z]", s.replace("ヶ", "").replace("ヵ", "")):
+        return False
+    h = re.findall(r"[ぁ-ん]", s)
+    if h and not (len(h) == 1 and h[0] not in "のはがをにへとでもやな"):
+        return False
+    sk = re.sub(r"[^一-龥]", "", re.sub(r"\([^()]*\)", "", s))
+    n = len(sk)
+    if n < 5:
+        return False
+    if sk[:2] in _D60:
+        el = _e60_at(sk, 2)
+        if el and n > 2 + el:
+            tail, mid = sk[2 + el:], sk[2:2 + el]
+            if tail in ("及", "並", "等"):
+                pass
+            elif mid in _MOD60 and mid not in _ORG60 and tail in (
+                    "価格", "単価"):
+                pass
+            elif len(tail) == 1 or tail[:2] in _MOD60 or \
+                    tail[:2] not in _DALL60 | _E60 | _MOD60 or \
+                    len(tail) >= 3:
+                return True
+        if 5 <= n <= 7 and sk[-1] not in "及並等" and not el \
+                and sk[2:-1] not in _DALL60 | _E60 | _MOD60 \
+                and sk[-2] in _ORG_SUFFIX61:
+            return True
+        if 5 <= n <= 7 and sk[-1] in _ORG_SUFFIX61 \
+                and _e60_at(sk, 3) == 0 and len(sk[3:]) >= 2 \
+                and sk[3:] not in _DALL60 | _E60 | _MOD60:
+            return True
+        for i in range(3, n - 1):
+            el2 = _e60_at(sk, i)
+            if el2 and i + el2 in (n, n - 1) \
+                    and sk[i:i + el2] in _END61 and i - 2 <= 3:
+                return True
+    if sk[:2] not in _DALL60 | _E60 | _MOD60:
+        el = _e60_at(sk, 2)
+        if el and n == 2 + el + 1 and sk[-1] not in "及並等" \
+                and sk[2:2 + el] in _END61:
+            return True
+    for i in range(1, 11):
+        if i + 2 > n:
+            break
+        if sk[i:i + 2] in _D60:
+            prefix = sk[:i]
+            if len(prefix) == 2 and prefix in _MOD60:
+                continue
+            if prefix[-1] in "及並":
+                continue
+            rest = sk[i + 2:]
+            el = _e60_at(sk, i + 2)
+            if el and sk[i + 2:i + 2 + el] in _END61 \
+                    and i + 2 + el >= n - 1 and not (
+                        sk[i + 2 + el:] in ("等", "及", "並")
+                        and len(prefix) >= 2):
+                return True
+            el3 = _e60_at(sk, i + 3) if len(rest) >= 3 else 0
+            if el3 and sk[i + 3:i + 3 + el3] in _END61 \
+                    and i + 3 + el3 >= n - 1:
+                return True
+            if len(rest) >= 2 and rest[-1] in _ORG_SUFFIX61 \
+                    and rest not in _DALL60 | _E60 | _MOD60:
+                return True
+    if n == 5 and sk[3:5] == "項目":
+        return True
+    return fallback and _decl_extra60(sk)
+
+
+def _subj61(subj):
+    subj = re.sub(r"^\([^()]*\)", "", subj)
+    clause = subj.split("、")[-1].split("，")[-1]
+    sk = re.sub(r"[^一-龥]", "", re.sub(r"\([^()]*\)", "", clause))
+    if not 5 <= len(sk) <= 8 or len(clause) > 8 \
+            or clause.count("の") > 1 or re.search(
+                r"[ぁ-ん]", clause.replace("の", "")):
+        return False
+    if any(sk[i:i + 2] in _D60 for i in range(len(sk) - 1)) \
+            and _a61(sk, False):
+        return True
+    if sk[:2] in _D60:
+        el = _e60_at(sk, 2)
+        if el and sk[2:2 + el] in _ORG60 \
+                and _e60_at(sk, 2 + el) == len(sk) - 2 - el \
+                and sk[2 + el:] in _ORG60:
+            return True
+    return False
+
+
+def _extra_element_stop61(s):
+    core = s.rstrip("。")
+    m = re.match(r"^(.+)の[ァ-ヶー]$", core)
+    if m and len(re.sub(r"[^一-龥]", "", m.group(1))) >= 4:
+        return True
+    m = re.fullmatch(r"[A-Za-z]{1,2}[0-9]*([一-龥]{2})", core) or \
+        re.fullmatch(r"([一-龥]{2})[A-Za-z]{1,2}[0-9]*", core)
+    if m and m.group(1) not in _ORG60 | {"項目"}:
+        return True
+    m = re.match(r"^[A-Za-z]+[0-9]*([一-龥]{2})[・とや、の\-/]"
+                 r"[一-龥]{2,3}$", core) or re.match(
+                     r"^[一-龥]{2,3}[・とや、の\-/]([一-龥]{2})"
+                     r"[A-Za-z]+[0-9]*$", core)
+    if m and m.group(1) in _DALL60:
+        return True
+    for code in ("IFRS", "IAS", "IFRIC", "ASU", "FVTPL",
+                 "FVTOCI", "EBITDA"):
+        if code in core and len(core) <= 12:
+            sk = re.sub(r"[^一-龥]", "", core.replace(code, ""))
+            if re.search(r"表示科目|金融資産|金融負債", sk) and sk not in (
+                    "表示科目", "金融資産", "金融負債", "移行日"):
+                return True
+    if re.search(r"[A-Z][a-z]+", core) and len(core) <= 12:
+        sk = re.sub(r"[^一-龥]", "", core)
+        if len(sk) >= 4 and sk[:2] in _D60 and (
+                sk[2:4] in _E60 or sk[2:5] in _E60):
+            return True
+    enum = bool(re.match(r"^その[0-9]+[．.、]", core))
+    body = re.sub(r"^その[0-9]+[．.、]", "", s.strip())
+    m = re.match(r"^(.+?)(?:については|に関しては|につきましては|"
+                 r"につきまして|には|は|が|も)(.+)$", body) or re.match(
+                     r"^(.+?)(?:に該当|と称|と呼|を意味)(.*)$", body) \
+        or re.match(r"^(.+?)(である.*)$", body)
+    if m and re.search(r"です|ます|である|ください|とおり|通り|"
+                       r"該当|意味|称し|呼び|示し|覧", m.group(2)):
+        if _subj61(m.group(1)):
+            return True
+        if enum:
+            sk = re.sub(r"[^一-龥]", "", m.group(1))
+            if sk[:2] in _D60 and _e60_at(sk, 2) == len(sk) - 2 \
+                    and len(re.findall(r"[ぁ-ん]", m.group(2))) >= 8:
+                return True
+    return _a61(s)
+
+
+
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
     if not s:
         return True
     if _extra_element_stop60(s):
+        return False
+    if _extra_element_stop61(s):
         return False
     # 長いラベル・句点後置でも未知単位語の判定は省略しない
     # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
