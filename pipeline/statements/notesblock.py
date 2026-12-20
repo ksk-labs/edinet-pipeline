@@ -3404,7 +3404,7 @@ def _normal_label(text):
         r"対策|集合|統合|複合|分離|製剤|厨房|"
         r"折半|寸法|里程|毛糸|毛皮|刻印|尾行|包装|"
         r"言葉|暖房|薬剤|段階|車輪|金銭|対する|"
-        r"株式|決済型|組替|"
+        r"株式|決済型|組替|借入金|再測定|"
         r"[一二三四五六七八九十][輪輌][車駆]|第\d+号")
     _declword = (
         r"(?:申告|開示|公表|発表|報告|登録|記録|保管|保有|査定|"
@@ -3413,132 +3413,218 @@ def _normal_label(text):
         r"換金|両替|表示単位|値建て|建値|建て|換算|相当|表示|"
         r"単位|ベース|表記|明記|記載|計上|算定|評価|貨幣|通貨|"
         r"金額|明示|掲記|測定|計測|算出|受払|基準|準拠|方式)")
+    # 宣言・業務動作名詞の類。宣言隣接層は宣言語の強弱と
+    # 対象（未知語・既知通貨語・単字・助数詞・英字コード・
+    # ひらがな）によらず同じ位置文法で読み、長さ・散文・
+    # 列挙の接頭接尾でも省略しない。散文中の通常複合語は
+    # 助詞・複合語の後続位置で通し、終端・組織名詞・指標語
+    # の位置に立つ同居形だけを止める
+    _actword = (
+        r"(?:取得|売却|購入|販売|仕入|在庫|棚卸|取引|売買|譲渡|"
+        r"担保|借入|貸付|預金|積立|引当|償却|減損|決算|予算|"
+        r"実績|見込|予想|計画|目標|配当|増資|減資|分割|承継|"
+        r"委託|受託|契約|解約|更新|締結|発行|償還|利息|配賦|"
+        r"按分|集計|控除|加算|振替|繰越|繰延|前払|未払|前受|"
+        r"未収|買掛|売掛|手形|小切手|為替|建玉|券面|額面|相場|"
+        r"対価|残高|処分|返済|引受|募集)")
+    _daword = r"(?:" + _declword + r"|" + _actword + r")"
+    _sep = r"[^一-龥ぁ-んァ-ヶーA-Za-z0-9]*"
+    _sep2 = r"[^一-龥ぁ-んァ-ヶーA-Za-z0-9()（）]*"
+    _orgend = r"(?:事業|部門|会社|グループ|本部|工場)"
+    _term = r"(?:$|" + _orgend + r"|売上高|収益|利益|残高)"
+    for _m in re.finditer(r"[ァ-ヶー]{2,}", s):
+        _run = _m.group(0)
+        if _run in _KATA_OK:
+            continue
+        _reach = {0}
+        for _i in range(len(_run)):
+            if _i in _reach:
+                for _j in range(_i + 2, len(_run) + 1):
+                    if _run[_i:_j] in _KATA_OK:
+                        _reach.add(_j)
+        if len(_run) in _reach:
+            continue
+        _after = s[_m.end():]
+        _before = s[:_m.start()]
+        if re.match(_sep + r"(?:その他" + _sep + r")?"
+                    + _declword, _after) or \
+                re.match(_sep + _daword + _orgend, _after) or \
+                re.search(_daword + _sep + r"$", _before) \
+                and re.fullmatch(_orgend, _after):
+            return False
+        if re.search(_declword + _sep + r"(?:その他" + _sep
+                     + r")?$", _before) and (
+                len(s) <= 25 or not _after
+                or re.match(_orgend + r"|売上高|収益|利益|残高",
+                            _after)
+                or re.match(r"[一-龥]{2}", _after)
+                and not re.match(_daword, _after)):
+            return False
+    # 既知通貨語・単字カタカナも宣言・動作名詞と同居すれば
+    # 位置（終端・組織名詞・指標語・その他挟み）によらず
+    # 止める（ドル報告事業・報告レート・ドル・その他・申告・
+    # ド取得事業・申告ド事業等。換算レートは・米ドル建てで
+    # のような助詞後続の散文複合語は通す）
+    _unitk = r"(?:ドル|ユーロ|レート|ポンド|ウォン|バーツ|ルピー|フラン)"
+    if re.search(_unitk + _sep + r"(?:その他" + _sep + r")?"
+                 + _daword + _term, s) or \
+            re.search(_unitk + _sep + r"(?:その他" + _sep + r")?"
+                      + _daword
+                      + r"[^一-龥ぁ-んァ-ヶーA-Za-z0-9]", s) or \
+            re.search(_declword + _sep + r"(?:その他" + _sep
+                      + r")?" + _unitk + _term, s) or \
+            re.search(r"[ァ-ヶー]{2,}" + _sep + _declword
+                      + _term, s) or \
+            re.search(r"(?<![ァ-ヶー])[ァ-ヶー]" + _sep2
+                      + _daword + _term, s) or \
+            re.search(_daword + _sep2 + r"[ァ-ヶー](?:$|"
+                      + _orgend
+                      + r"|[^ァ-ヶー一-龥ぁ-んA-Za-z0-9])", s):
+        return False
+    _rest0 = re.sub(_allow, "", s)
+    _counter = ("[" + _KANJI_UNIT
+                + "頁秤桶黍盃櫃甕槽粟壷匣篭箪笥櫓束組締盛献品"
+                "種類型式点画線切]")
+    _counter_amt = (
+        "[斤勺畝里間尺寸朱才毛糸忽尋丈町石両分厘反歩貫匁俵升"
+        "合斗坪畳頁秤桶黍盃櫃甕槽粟壷匣篭箪笥櫓]")
+    _counter2 = ("[斤勺畝里間尺寸朱才毛糸忽尋丈町石両分厘反歩貫"
+                 "匁俵升合斗坪畳頁秤桶黍盃櫃甕槽粟壷匣篭箪笥櫓束]")
+    _counter3 = "[組締盛献品種類型式点画線切]"
     _declstrong = (
         r"(?:申告|開示|公表|発表|登録|保管|査定|鑑定|見積|請求|"
         r"入金|出金|送金|標記|決済|受け取り|受取り|届出|提出|"
         r"交付|受領|精算|表示単位|値建て|建値|建て|換算|表示|"
         r"単位|表記|明記|記載|計上)")
-    _sep = r"[・、\s/／\-:：;；|｜=_()（）]*"
-    if not (len(s) > 25 and (re.search(
-            r"。|です|ます|である|とおり|しております|ください|"
-            r"であります", s) or s.count("、") >= 2)):
-        for _m in re.finditer(r"[ァ-ヶー]{2,}", s):
-            _run = _m.group(0)
-            if _run in _KATA_OK:
-                continue
-            _reach = {0}
-            for _i in range(len(_run)):
-                if _i in _reach:
-                    for _j in range(_i + 2, len(_run) + 1):
-                        if _run[_i:_j] in _KATA_OK:
-                            _reach.add(_j)
-            if len(_run) in _reach:
-                continue
-            if re.match(_sep + r"(?:その他" + _sep + r")?"
-                        + _declword, s[_m.end():]) or re.search(
-                    _declword + _sep + r"(?:その他" + _sep
-                    + r")?$", s[:_m.start()]):
-                return False
-        # 既知カタカナ語でも宣言語で終わる・始まる形は止める
-        # （ドル申告・申告ドル等。資金生成単位グループのように
-        # 宣言語が末尾でない通常複合語は通す）
-        if re.search(r"[ァ-ヶー]{2,}" + _sep + _declstrong
-                     + r"$", s) or re.fullmatch(
-                r"(?:申告|開示|公表|発表|登録|保管|査定|鑑定|"
-                r"見積|請求|入金|出金|送金|標記|決済|受け取り|"
-                r"受取り|届出|提出|交付|受領|精算|表記|明記|"
-                r"記載|計上)" + _sep + r"[ァ-ヶー]{2,}", s) or \
-                re.search(_declword + _sep
-                          + r"[ァ-ヶ](?:$|[・、\s/／\-:：;；|｜"
-                          r"=_()（）])", s):
-            return False
-        _rest0 = re.sub(_allow, "", s)
-        _counter = ("[" + _KANJI_UNIT
-                    + "頁秤桶黍盃櫃甕槽粟壷匣篭箪笥櫓束組締盛献品"
-                    "種類型式点画線切]")
-        _counter_amt = (
-            "[斤勺畝里間尺寸朱才毛糸忽尋丈町石両分厘反歩貫匁俵升"
-            "合斗坪畳頁秤桶黍盃櫃甕槽粟壷匣篭箪笥櫓]")
-        if re.search(_counter + _sep + _declstrong, _rest0) or \
-                re.search(_declstrong + _sep + _counter,
-                          _rest0) or \
-                re.search(_counter_amt + _sep
-                          + r"(?:残高|売上高|収益|利益)",
-                          _rest0) or \
-                re.search(r"(?:残高|売上高|収益|利益)" + _sep
-                          + _counter_amt, _rest0) or \
-                re.search(
-                    r"(?:セグメント|事業部|営業部|事業|会社|部門|"
-                    r"地域|店舗|工場|支店|本社|本部|事務所|営業所)"
-                    r"間" + _sep + _declstrong, s):
-            return False
-        # 数詞＋助数詞は宣言・指標・終端・括弧・散文接尾の
-        # いずれでも止める（一束申告・（一秤）・壹束・I束等）
-        if re.search(
-                r"(?:一|二|三|四|五|六|七|八|九|十|壱|弐|参|肆|伍|"
-                r"陸|漆|捌|玖|壹|貳|參|柒|仟|拾|佰|阡|萬|\d|[IVX])"
-                + _counter
-                + r"(?:$|[）)]|" + _declword
-                + r"|売上|収益|利益|残高|です|ます|であります)",
-                _rest0):
-            return False
-        # 英字コードは前置・後置・散文接尾によらず、宣言語と
-        # 同居すれば止める（申告US-D・売上高US-D標記・US標記・
-        # U-D・標記・U申S申D標記等）。区切りコード単独でも
-        # 和語と同居すれば止める（US-Dです等。M&A・S.A.は通す）
-        _code = re.search(
-            r"([A-Z]+(?:[-./／][A-Z]+)+)", s)
-        if _code and len(re.sub(r"[^A-Za-z]", "",
-                                _code.group(1))) >= 3 and \
-                re.search(r"[一-龥ぁ-んァ-ヶー]", s):
-            return False
-        if re.search(
-                r"[A-Za-z]+(?:[^A-Za-z一-龥ぁ-んァ-ヶー]+"
-                r"[A-Za-z]+)+" + _sep + _declstrong, s):
-            return False
-        if re.search(r"(?<![A-Za-z])[A-Z]{2,3}(?![A-Za-z])"
-                     + _sep + _declstrong, s) or \
-                re.search(_declstrong + _sep
-                          + r"(?<![A-Za-z])[A-Z]{2,3}"
-                          r"(?![A-Za-z])", s) or \
-                re.search(r"(?:[A-Z][一-龥ぁ-ん]){2,}[A-Z]"
-                          + _sep + _declstrong, s):
-            return False
-        # ひらがな転写は助詞句・動詞句の許可形を除いた残りで
-        # 宣言語と隣接すれば止め、宣言・指標語の後の短い
-        # ひらがな末尾も止める（どどらんす標記・申告でな・
-        # 売上高どどら等。測定する・国内たばこ等は通す）
-        _hira0 = re.sub(
-            r"やその他|その他|うち|など|における|において|"
-            r"おける|おいて|その|それ|これ|この|にお|には|"
-            r"にも|では|とは|"
-            r"に対するもの|に対する|"
-            r"に関する|における|についての|について|として|"
-            r"による|により|によって|をもって|を用いて|"
-            r"をもとに|に係る|および|または|及び|又は|への|"
-            r"での|との|から|まで|より|にて|に依る|に拠る|"
-            r"に準じ|に則り|において|を通じて|にかかる|"
-            r"ごとの|ごとに|に基づいた|に基づいて|に基づき|"
-            r"に基づく|のための|のため|ことのない|"
-            r"とみなされる|みなされる|みられる|されている|"
-            r"される|られる|ている|てある|された|生じる|"
-            r"生ずる|生じた|当たり|こと|はありません|"
-            r"とおりです|とおり|であります|である|です|ます|"
-            r"ください|しております|しています|している|"
-            r"されない|された|され|れた|のに|ので|"
-            r"ありません|できない|できる|替えられない|"
-            r"替えられる|替えた|求められた|められた|等しい|"
-            r"となる|用いる|済みの|済み|応じた|ない|ある|"
-            r"する|した|して|けた|れる|もの|なし", "", s)
-        if re.search(r"[ぁ-ん]{2,}" + _sep + _declword,
-                     _hira0) or re.search(
-                _declword + _sep + r"[ぁ-ん]{2,}", _hira0) or \
-                re.search(
-                    r"(?:" + _declword
-                    + r"|売上高|売上|収益|利益|残高)"
-                    + _sep + r"[はがを]?(?![ぁ-ん]*"
-                    r"(?:たばこ|おむつ)$)[ぁ-ん]{2,3}$", _hira0):
-            return False
+    if re.search(_counter + _sep + _declstrong + _term,
+                 _rest0) or \
+            re.search(_declstrong + _sep + _counter + _term,
+                      _rest0) or \
+            re.search(_counter2 + _sep + _declword, _rest0) or \
+            re.search(_declword + _sep + _counter2, _rest0) or \
+            re.search(_counter3 + _sep + _declword + _term,
+                      _rest0) or \
+            re.search(_declword + _sep + _counter3 + _term,
+                      _rest0) or \
+            re.search(_counter_amt + _sep
+                      + r"(?:残高|売上高|収益|利益)", _rest0) or \
+            re.search(r"(?:残高|売上高|収益|利益)" + _sep
+                      + _counter_amt, _rest0) or \
+            re.search(
+                r"(?:セグメント|事業部|営業部|事業|会社|部門|"
+                r"地域|店舗|工場|支店|本社|本部|事務所|営業所)"
+                r"間" + _sep + _declword, s):
+        return False
+    # 単独で立つ漢字一字（未登録の助数詞・物名を含む）は
+    # 宣言・動作名詞と隣接すれば字面によらず止める
+    # （盞取得事業・盞・取得・取得盞・一盞申告等。計上額・
+    # 基準日・販売型のような接尾文法の字は通す）
+    _suffix = "高額益損費金日年月期度末率比社部門業店所場株件名人口個倍台戸本枚頭羽匹回席室棟筆巻着足丁張面箱袋缶瓶階層封葉枝茎房軒粒滴剤服錠輪尾脚門折号番頁付書上権前後型等法先数値的性化"
+    _m1 = re.search(
+        r"(?:^|[^一-龥ぁ-んァ-ヶーA-Za-z0-9]"
+        r"|[一二三四五六七八九十\d])([一-龥])" + _sep2
+        + _daword + _term, _rest0)
+    _m2 = re.search(_daword + _sep2 + r"([一-龥])" + _term,
+                    _rest0)
+    if (_m1 and _m1.group(1) not in
+            "年月日有未無非既再新旧各本前後同他全総純的性化書") or \
+            (_m2 and _m2.group(1) not in _suffix) or \
+            re.search(r"(?:一|二|三|四|五|六|七|八|九|十|\d)"
+                      r"[一-龥](?:売上高|収益|利益|残高)",
+                      _rest0) and not re.search(
+                r"(?:一|二|三|四|五|六|七|八|九|十|\d)"
+                r"[年月日号期度末](?:売上高|収益|利益|残高)",
+                _rest0) or \
+            re.search(r"[（(](?:一|二|三|四|五|六|七|八|九|十|\d)"
+                      r"[一-龥][）)]", _rest0) and not re.search(
+                r"[（(](?:一|二|三|四|五|六|七|八|九|十|\d)"
+                r"[年月日号期度末][）)]", _rest0):
+        return False
+    # 数詞＋助数詞は宣言・指標・終端・括弧・散文接尾の
+    # いずれでも止める（一束申告・（一秤）・壹束・I束等）
+    if re.search(
+            r"(?:一|二|三|四|五|六|七|八|九|十|壱|弐|参|肆|伍|"
+            r"陸|漆|捌|玖|壹|貳|參|柒|仟|拾|佰|阡|萬|\d|[IVX])"
+            + _counter
+            + r"(?:$|[）)]|" + _declword
+            + r"|売上|収益|利益|残高|です|ます|であります)",
+            _rest0):
+        return False
+    # 英字コードは前置・後置・散文接尾によらず、宣言・
+    # 動作名詞と同居すれば止める（U-D報告・取得UK事業・
+    # 申告US-D・US標記等。IFRS表示科目・FX取引は通す）。
+    # 区切りコード単独でも和語と同居すれば止める
+    _code = re.search(r"([A-Z]+(?:[-./／][A-Z]+)+)", s)
+    if _code and len(re.sub(r"[^A-Za-z]", "",
+                            _code.group(1))) >= 3 and \
+            re.search(r"[一-龥ぁ-んァ-ヶー]", s) and (
+            len(s) <= 25 or re.match(
+                _sep + _daword + _term, s[_code.end():])
+            or re.match(_sep + _orgend, s[_code.end():])):
+        return False
+    _codetok = (r"(?<![A-Za-z])(?:[A-Z]+(?:-[A-Z]+)+"
+                r"|[A-Z]{2,3})(?![A-Za-z])")
+    if re.search(_codetok + _sep + _declword, s) or \
+            re.search(_codetok + _sep + _actword
+                 + r"(?:$|" + _orgend
+                 + r"|売上高|収益|利益|残高|[一-龥]{2}"
+                 + r"|[ァ-ヶー]+間?" + _orgend + r")", s) or \
+            re.search(_daword + _sep + _codetok + _term, s) or \
+            re.search(r"[A-Za-z]+(?:[^A-Za-z一-龥ぁ-んァ-ヶー]+"
+                      r"[A-Za-z]+)+" + _sep + _declword + _term,
+                      s) or \
+            re.search(r"(?<![A-Za-z])[A-Z]{2,3}(?![A-Za-z])"
+                      + _sep + _declword + _term, s) or \
+            re.search(_declword + _sep
+                      + r"(?<![A-Za-z])[A-Z]{2,3}(?![A-Za-z])"
+                      + _term, s) or \
+            re.search(r"(?:[A-Z][一-龥ぁ-ん]){2,}[A-Z]"
+                      + _sep + _declword, s):
+        return False
+    # ひらがな転写は助詞句・動詞句の許可形を除いた残りで
+    # 宣言語と隣接すれば止め、宣言・指標語の後の短い
+    # ひらがな末尾も止める（どどらんす標記・申告でな・
+    # 売上高どどら等。測定する・国内たばこ等は通す）
+    _hira0 = re.sub(
+        r"やその他|その他|うち|など|よう|ることはできない|ることができない|ることもできない|ることができません|ることはできません|ることもできません|られます|求めて|使用される|使用する|それぞれ|ならびに|のれん|なお|また|ただし|すべて|ために|ため|あたり|となって|っており|ており|おりません|できません|いません|であり|しま|える|えて|いた|いて|てい|めて|じて|なる|った|えら|しい|おり|における|において|"
+        r"おける|おいて|その|それ|これ|この|にお|には|"
+        r"にも|では|とは|"
+        r"に対するもの|に対する|"
+        r"に関する|における|についての|について|として|"
+        r"による|により|によって|をもって|を用いて|"
+        r"をもとに|に係る|および|または|及び|又は|への|"
+        r"での|との|から|まで|より|にて|に依る|に拠る|"
+        r"に準じ|に則り|において|を通じて|にかかる|"
+        r"ごとの|ごとに|に基づいた|に基づいて|に基づき|"
+        r"に基づく|のための|のため|ことのない|"
+        r"とみなされる|みなされる|みられる|されている|"
+        r"される|られる|ている|てある|された|生じる|"
+        r"生ずる|生じた|当たり|こと|はありません|"
+        r"とおりです|とおり|であります|である|です|ます|"
+        r"ください|しております|しています|している|"
+        r"されない|された|され|れた|のに|ので|"
+        r"ありません|できない|できる|替えられない|"
+        r"替えられる|替えた|求められた|められた|等しい|"
+        r"となる|用いる|済みの|済み|応じた|ない|ある|"
+        r"する|した|して|けた|れる|もの|なし", "", s)
+    if re.search(r"[ぁ-ん]{3,}" + _sep + _declword + _term,
+                 _hira0) or \
+            re.search(r"[ぁ-ん]{4,}" + _sep + _declword
+                      + r"[一-龥]{2}", _hira0) or \
+            (len(s) <= 25 and re.search(
+                r"[ぁ-ん]{2,}" + _sep + _declword, _hira0)) or \
+            re.search(_declword + _sep
+                      + r"(?![をはがにのへともや])[ぁ-ん]"
+                      r"(?![はがをにのへともやで])[ぁ-ん]"
+                      r"(?=[一-龥])", _hira0) or \
+            (len(s) <= 25 and re.search(
+                _declword + _sep + r"[ぁ-ん]{2,}", _hira0)) or \
+            re.search(r"(?:" + _declword
+                      + r"|売上高|売上|収益|利益|残高)"
+                      + _sep + r"[はがを]?(?![ぁ-ん]*"
+                      r"(?:たばこ|おむつ)$)[ぁ-ん]{2,3}$",
+                      _hira0):
+        return False
     # 一般閉鎖: 未知単位語は宣言位置の言い換え（接尾・助詞句・
     # 括弧後置・単位前置の字面）によらず止める。未知カタカナ語
     # （許可語彙で分割できない語）に漢字・助詞・括弧・指標語が
