@@ -3303,11 +3303,243 @@ _KANJI_UNIT = (
     "錠服剤粒滴房軒階層封葉枝茎膳砲艦艇輌顆斛駄塊輪尾脚門折")
 
 
+# 宣言・動作名詞と終端名詞の位置文法（一般形）: 宣言・動作
+# 名詞＋終端名詞だけの通常形（購買事業・開示事業等）は通し、
+# 余分な要素（単独漢字・接辞・未知の2字修飾語・宣言の対・
+# 尾の漢字・助詞挟み・代理要素・英字コード・単字カタカナの
+# 所有格・期間表示・列挙と散文の述語）が同居する形は、要素の
+# 字面・位置・列挙字形・述語の言い換えによらず止める。
+# 修飾語として説明できる2字語（連結・個別・市場・繰延等）と
+# 所有格の通常形（未行使のオ等、前の複合語が3字以下）と
+# 会計基準略語の参照形（IFRS表示科目・FVTPL金融資産等）は通す
+_D60 = frozenset(
+    "申告 開示 公表 発表 報告 登録 記録 保管 保有 査定 鑑定 "
+    "見積 請求 入金 出金 送金 標記 決済 届出 提出 交付 受領 "
+    "支払 受取 精算 換金 両替 表示 表記 明記 記載 計上 算定 "
+    "評価 明示 掲記 測定 計測 算出 受払 公示 告知 通知 連絡 "
+    "購買 調達 供給 輸出 輸入 製造 買収 申請 承認 監査 保険 "
+    "税金 伝達 発信 案内 説明 紹介 掲載 提示 送付 配布 公知 "
+    "告示 申込 登記 認定 許可 認可 審査 検査 調査 確認 検証 "
+    "計算 配達 配送 運送 郵送".split())
+_ACT60 = frozenset(
+    "取得 売却 購入 販売 仕入 在庫 棚卸 取引 売買 譲渡 担保 "
+    "借入 貸付 預金 積立 引当 償却 減損 決算 予算 実績 見込 "
+    "予想 計画 目標 配当 増資 減資 分割 承継 委託 受託 契約 "
+    "解約 更新 締結 発行 償還 利息 配賦 按分 集計 控除 加算 "
+    "振替 繰越 繰延 前払 未払 前受 未収 買掛 売掛 手形 為替 "
+    "相場 対価 処分 返済 引受 募集".split())
+_DALL60 = _D60 | _ACT60
+_E60 = frozenset(
+    "営業所 事務所 事業部 売上高 合計額 事業 部門 会社 費用 "
+    "資産 負債 現金 数量 単価 価格 件数 総額 内訳 明細 一覧 "
+    "情報 状況 推移 動向 利益 収益 残高 工場 支店 本社 本部 "
+    "地域 店舗 分野 市場 売上 金額 収入 支出 損益 倉庫 施設 "
+    "機関 組織 単位 比率 窓口 法人 割合 拠点 項目 科目 区分 "
+    "分類 対象 範囲 期間 時点 方法 基準 内容 結果 状態 規模 "
+    "水準 程度 様式 形式 種類 部類 本店 支社 営業部 子会社 "
+    "関連会社 書類".split())
+_ORG60 = frozenset(
+    "事業 部門 会社 営業所 事務所 事業部 工場 本社 本部 支店 "
+    "店舗 地域 項目 支店 本店 営業部 子会社 関連会社".split())
+_MOD60 = frozenset(
+    "為替 平均 期末 期首 期中 換算 予約 金利 割引 実効 法定 "
+    "負担 政策 基準 公定 市場 実勢 日本 韓国 台湾 中国 香港 "
+    "英国 米国 欧州 海外 国内 アジア 北米 南米 全社 連結 個別 "
+    "産業 繰延 生命 残存 当期 当初 損益 減価 提供 制限 可能 "
+    "金融 営業 管理 一般 特別 経常 親会社 子会社 関連 対象 "
+    "重要 主要 新規 既存 将来 現在 過去 固定 流動 有形 無形 "
+    "自己 他社 当社 会社 事業 地域 部門 店舗 工場 本社 価格 "
+    "数量 金額 売上 収益 利益 費用 資産 負債 資本 株式 債券 "
+    "借入 貸付 預金 現金 商品 製品 原材料 仕掛 完成 半導体 "
+    "自動車 電子 機械 化学 食品 医薬 建設 不動産 運輸 通信 "
+    "情報 技術 研究 開発 製造 販売 購買 調達 物流 倉庫 "
+    "配送".split())
+_AFFIX60 = ("非未不純対当総再既各本同他全新旧前後内外上下有無"
+            "住先年月日額金益損費率的料首動差")
+_DCHAR60 = frozenset("".join(_DALL60))
+
+
+def _e60_at(sk, i):
+    for el in (3, 2):
+        if len(sk[i:i + el]) == el and sk[i:i + el] in _E60:
+            return el
+    return 0
+
+
+def _decl_extra60(sk, prose=False):
+    n = len(sk)
+    if n < 4 or n > 11:
+        return False
+    if sk[1:3] in _DALL60:
+        el = _e60_at(sk, 3)
+        if el:
+            tail = n - (3 + el)
+            if prose:
+                return True
+            if tail == 0 and (sk[3:3 + el] in _ORG60 or
+                              sk[3:3 + el] in
+                              ("書類", "損益", "金額", "価格")
+                              and sk[0] not in _AFFIX60):
+                return True
+            if tail >= 1 and sk[3:3 + el] in (
+                    "営業所", "事務所", "事業部", "支店", "本店"):
+                return True
+        if prose and n <= 7:
+            return True
+    if sk[:2] in _DALL60:
+        el = _e60_at(sk, 3)
+        if el:
+            tail = n - (3 + el)
+            if prose:
+                return True
+            if tail == 0 and (sk[3:3 + el] in _ORG60
+                              or sk[3:3 + el] == "書類"
+                              or sk[2] not in "益損差額金率費"
+                              and sk[3:3 + el] in
+                              ("損益", "金額", "価格")):
+                return True
+            if sk[3:3 + el] in ("営業所", "事務所", "事業部",
+                                "支店", "本店"):
+                return True
+        if prose and n <= 7:
+            return True
+    if n >= 6 and sk[:2] in _DALL60 and sk[2:4] in _DALL60 \
+            and sk[4:] in _ORG60:
+        return True
+    if n in (6, 7) and _e60_at(sk, 4) == n - 4:
+        if sk[2:4] in _DALL60 and sk[:2] not in _MOD60 \
+                and sk[:2] not in _DALL60:
+            return True
+        if sk[:2] in _DALL60 and sk[2:4] not in _MOD60 \
+                and sk[2:4] not in _DALL60:
+            return True
+    el = _e60_at(sk, 2) if sk[:2] in _DALL60 else 0
+    if el and n == 2 + el + 1 and (prose or sk[2:2 + el] in
+                                   ("営業所", "事務所", "事業部")):
+        return True
+    if prose:
+        if n in (4, 5) and sk[:2] in _DALL60 \
+                and _e60_at(sk, 2) == n - 2:
+            return True
+        if 5 <= n <= 7 and (sk[-3:] in _E60 or sk[-2:] in _E60):
+            if any(sk[i:i + 2] in _DALL60 for i in range(n - 1)):
+                return True
+            if n == 5 and sk[1] in _DCHAR60:
+                return True
+    return False
+
+
+def _extra_element_stop60(s):
+    if len(s) > 40:
+        return False
+    core = s.rstrip("。")
+    if re.fullmatch(r"[一-龥]{4,}の[ァ-ヶー]", core):
+        return True
+    if len(core) <= 16:
+        for m in re.finditer(
+                r"(?<![A-Za-z0-9])(?:[A-Z]+[0-9]*|[0-9]+[A-Z]+)"
+                r"(?![A-Za-z0-9])", core):
+            code = m.group(0)
+            runs = []
+            b = re.search(r"[一-龥及並]+$", core[:m.start()])
+            a = re.match(r"[一-龥及並]+", core[m.end():])
+            if b:
+                runs.append(b.group(0))
+            if a:
+                runs.append(a.group(0))
+            for run in runs:
+                rr = run.replace("及", "").replace("並", "")
+                exempt = code.rstrip("0123456789") in (
+                    "IFRS", "IAS", "IFRIC", "ASU", "FVTPL",
+                    "FVTOCI", "EBITDA")
+                if len(rr) >= 3:
+                    if exempt and (re.search(
+                            r"表示科目|金融資産|金融負債", rr)
+                            or rr == "移行日"):
+                        continue
+                    return True
+                if len(rr) == 2 and (rr in _D60 or len(code) == 1
+                                     and rr in _ACT60):
+                    return True
+    subj = None
+    pm = re.match(r"^(.+?)[はがを]([ぁ-ん、，]+)$", core)
+    if pm and re.search(r"とおり|です|ます|である|ください|該当|"
+                        r"参照|いいます|当たります", pm.group(2)):
+        subj = pm.group(1)
+    else:
+        m = re.match(
+            r"^(.+?)(?:につきましては以下のとおりです|"
+            r"をご参照ください|に該当いたします|に当たります|"
+            r"をいいます|は下記のとおりであります|でございます|"
+            r"となっております|となります|であります)$", core)
+        if m and not re.search(r"[はがを]", m.group(1)):
+            subj = m.group(1)
+    if subj is not None:
+        subj2 = re.sub(r"^\([^()]*\)", "", subj)
+        subj2 = re.sub(r"^[^一-龥ァ-ヶーA-Za-zぁ-ん]+", "", subj2)
+        subj2 = re.sub(r"^[ァ-ヶーA-Za-z0-9][．、.）):：\-・]",
+                       "", subj2)
+        clause = subj2.split("、")[-1].split("，")[-1]
+        kskel = re.sub(r"[^一-龥]", "", clause)
+        skel = re.sub(r"[^一-龥ァ-ヶーA-Za-z0-9]", "", clause)
+        if len(skel) <= 12:
+            if "の" in clause and not re.match(r"^[一-龥]の",
+                                               clause) \
+                    and not re.match(
+                        r"^[一-龥]{2}の(?:[ァ-ヶー]{2,}|[A-Z])",
+                        clause) \
+                    and not re.search(
+                        r"としての(?:[一-龥]{2}|[ァ-ヶー]{2,})",
+                        clause) \
+                    and not re.match(r"^[ァ-ヶー]{2,}の", clause) \
+                    and not re.match(
+                        r"^[ァ-ヶー]{2,}[一-龥]{2}の", clause):
+                pass
+            elif len(kskel) >= 6 and kskel[-4:-2] in _DALL60 \
+                    and _e60_at(kskel, len(kskel) - 2) == 2:
+                return True
+            elif _decl_extra60(kskel, True):
+                return True
+            elif re.search(r"[ァ-ヶー]{2,}", clause) \
+                    and len(kskel) >= 4 and any(
+                        kskel[i:i + 2] in _DALL60
+                        for i in range(len(kskel) - 1)) \
+                    and _e60_at(kskel, len(kskel) - 3) == 3:
+                return True
+    if len(core) <= 16 and "。" not in s and not re.search(
+            r"[ァ-ヶーA-Za-z]",
+            core.replace("ヶ", "").replace("ヵ", "")):
+        sk = re.sub(r"[^一-龥]", "", core)
+        if re.search(r"[0-9０-９三六]ヶ|ヶ月|ヵ月|カ月", core):
+            sk2 = re.sub(r"^[月年日間]|[月年日間]$", "", sk)
+            if _decl_extra60(sk2) or (
+                    len(sk2) in (4, 5) and sk2[:2] in _DALL60
+                    and _e60_at(sk2, 2) == len(sk2) - 2):
+                return True
+        if re.fullmatch(r"[一-龥]+[0-9]?", core):
+            if _decl_extra60(sk):
+                return True
+        elif re.fullmatch(
+                r"[一-龥]+(?:[のへとでもやなはがをに]|から|まで)"
+                r"[一-龥]+", core):
+            if re.search(r"の[一-龥]{2}$", core) \
+                    and not re.match(r"^[一-龥]の", core) \
+                    and not re.search(r"^[一-龥]{2}の[一-龥]",
+                                      core):
+                pass
+            elif _decl_extra60(sk):
+                return True
+    return False
+
+
+
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
     if not s:
         return True
+    if _extra_element_stop60(s):
+        return False
     # 長いラベル・句点後置でも未知単位語の判定は省略しない
     # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
     # 英字語は指標語と同居すれば位置によらず _english_ok で
