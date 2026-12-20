@@ -3184,7 +3184,8 @@ def _whitelist_label_units(t, original=None):
             _extra_element_stop60(m.group(1))
             or _extra_element_stop61(m.group(1))
             or _extra_element_stop62(m.group(1))
-            or _extra_element_stop63(m.group(1))) and not (
+            or _extra_element_stop63(m.group(1))
+            or _extra_element_stop64(m.group(1))) and not (
             # 日本目安（百万円）のように修飾の形で終わる名前は
             # 通常の列見出し単位後置形として通さない
             re.search(r"[安位値感的仮凡約概]$|[感的][A-Z0-9]$", m.group(1))
@@ -3208,6 +3209,7 @@ def _whitelist_label_units(t, original=None):
                      r"(相当|換算後|表示|単位|額|ベース|建て)", t)
     if m and _normal_name(m.group(1)) and not \
             _extra_element_stop63(m.group(1)) and not \
+            _extra_element_stop64(m.group(1)) and not \
             re.search(r"\d$", m.group(1)) and \
             (re.fullmatch(r"[一-龥]+(?:業|上|高|額|益|損|費|計|社|部|門)[A-Z]", m.group(1))
              or re.search(r"(?:高|額|益|損|費|原価|残高|金額|計|"
@@ -4051,6 +4053,180 @@ def _extra_element_stop63(s):
     return False
 
 
+
+# 余分な要素の同居の一般形（位置と文法）: 終端名詞を核に、
+# 範囲修飾語（連結・個別・日本・海外・産業・金融・国内・
+# 市場）や宣言・動作名詞（除外語彙・同義語を含む類全体）と
+# 余分な要素（範囲修飾語・未知語・ひらがな句・間隔の字種・
+# 数字・英字コード・所有格単字）が前・中・後のどこに同居
+# しても、要素の字面・終端の字形・例外経路・散文述語の
+# 言い換え・列挙字形・括弧単位や単位接尾の許可経路によらず
+# 止める。核だけの通常形と確立した複合語（個別開示項目・
+# 公表市場価格・生命保険費用・日本基準表示科目・医療機器
+# 事業等）、所有格・内訳等の通常構成、動詞句を含む通常の
+# 散文は通す。矛盾形「個別開示項目」は通常形として通す
+_SCOPE64 = frozenset("連結 個別 日本 海外 産業 金融 国内 市場".split())
+_END64 = (
+    "営業拠点", "事業拠点", "関連会社", "営業所", "事務所",
+    "事業部", "営業部", "子会社", "出張所", "連絡所", "営業課",
+    "事業課", "事業室", "営業室", "派出所", "駐在所", "研究所",
+    "実験室", "配送所", "管理部", "開発部", "研究部", "事業",
+    "部門", "会社", "項目", "費用", "価格", "単価", "科目",
+    "店舗", "工場", "支店", "本社", "本部", "本店", "支社",
+    "支局", "支部", "分室", "分所", "倉庫")
+_DALL64 = _DALL60 | _DECL63
+_KNOWN64 = _KNOWN62 | _MOD60 | _SCOPE64
+
+
+def _subject64(core):
+    t = re.sub(r"^(?:その|第|注)?[0-9]+[．.、）)]", "", core)
+    t = re.sub(r"^[^一-龥ぁ-んァ-ヶーA-Za-z0-9]{0,3}"
+               r"(?:[ァ-ヶぁ-んA-Za-z])[．.、）)]", "", t)
+    t = re.sub(r"^(?:（注）|\(注\)|注記[:：]|※|【[0-9]+】|"
+               r"\[[0-9]+\]|（[0-9a-zA-Z]）|\([0-9a-zA-Z]\))",
+               "", t)
+    t = re.sub(r"^なお", "", t)
+    m = re.match(r"^(.+?)(?:については|に関しては|につきましては|"
+                 r"は|が|を)(.+)$", t)
+    if m and re.search(
+            r"です|ます|である|とおり|通り|ください|参照|省略|"
+            r"割愛|であります|ございます|おります|ごとく|如く|"
+            r"ようで|形で|内容で|項目で|事項で|こと$|せよ$",
+            m.group(2)):
+        return m.group(1)
+    return t
+
+
+def _extra_element_stop64(s):
+    core = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
+    if not core:
+        return False
+    m = re.fullmatch(r"(.+)の(.)", re.sub(r"\([^()]*\)", "", core))
+    if m and len(m.group(1)) >= 4 and re.fullmatch(
+            r"[一-龥ぁ-んァ-ヶーA-Za-z0-9]", m.group(2)):
+        pre = m.group(1)
+        psk = _sk62(pre)
+        if not core.endswith("その他") and \
+                not pre.startswith("の") and \
+                not re.search(r"[ぁ-ん]{2,}", pre) and (
+                any(d in psk for d in _DALL64)
+                or any(e in psk for e in _END64)
+                or any(x in psk for x in _SCOPE64)):
+            return True
+    subj = re.sub(r"の詳細$", "", _subject64(core))
+    subj = re.sub(
+        r"^(?:[一-龥]{2})の(?=(?:申告|開示|公表|決済|報告|調査|"
+        r"取得|保険|表示))", "", subj)
+    subj = re.sub(r"(?:\([^()]*\))+$", "", subj)
+    if re.search(r"(?:百万円|千円)(?:相当)?$", subj):
+        subj = re.sub(
+            r"(?:売上高|営業利益|利益|収益|金額)?"
+            r"(?:百万円|千万円|万円|千円|円)(?:相当)?$", "", subj)
+    subj = re.sub(r"(?:売上高|営業利益|経常利益|純利益|収益|"
+                  r"金額|残高)$", "", subj) \
+        if re.search(r"(?:営業所|事業|項目|費用|部門|会社|価格|"
+                     r"単価|科目)(?:[ぁ-ん]+)?(?:売上高|営業利益|"
+                     r"経常利益|純利益|収益|金額|残高)$", subj) \
+        else subj
+    sk = _sk62(subj)
+    hira = re.findall(r"[ぁ-ん]+", subj)
+    if re.match(r"^(?:表示科目|金融資産|金融負債).+[A-Za-z]{2,}$",
+                subj) and "の" not in subj:
+        return True
+    if sk in ("個別開示項目", "公表市場価格"):
+        return bool(
+            (any(len(h) >= 2 for h in hira)
+             and not re.search(r"(?:がある|がない|のある|のない)",
+                               subj))
+            or re.search(r"[0-9A-Za-z]", subj))
+    ends = []
+    for e in _END64:
+        i = sk.find(e)
+        while i >= 0:
+            ends.append((i, e))
+            i = sk.find(e, i + 1)
+    if not ends:
+        return False
+    if "株式会社" in sk or "及び" in subj or "および" in subj \
+            or "以外" in subj or "又は" in subj:
+        return False
+    if len(subj) > 16 or len(sk) > 10 or "の" in subj \
+            or len(hira) >= 2:
+        return False
+    if re.search(r"[ァ-ヶー]{3,}", subj) and not re.search(
+            r"(?:日本|海外|連結|個別|産業|金融|国内|市場)$", sk):
+        return False
+    if "・" in subj and not any(d in sk for d in _DALL64):
+        return False
+    for i, e in ends:
+        pre, post = sk[:i], sk[i + len(e):]
+        extra = pre + post
+        has_scope = any(x in sk for x in _SCOPE64)
+        has_d = any(d in sk for d in _DALL64)
+        if has_d and len(extra) == 2 and extra in _DALL64:
+            if any(len(h) >= 2 for h in hira) \
+                    or re.search(r"[0-9]", subj):
+                return True
+        if has_scope and len(extra) >= 2 and not sk.endswith(
+                ("基準表示科目", "基準計上科目")):
+            rest = extra
+            for x in _SCOPE64:
+                if x in rest:
+                    rest = rest.replace(x, "", 1)
+                    break
+            if len(rest) == 2 or (post and len(rest) <= 3):
+                return True
+        if has_d and len(extra) >= 2 and not sk.endswith(
+                ("基準表示科目", "基準計上科目")):
+            rest = extra
+            for d in _DALL64:
+                if d in rest:
+                    rest = rest.replace(d, "", 1)
+                    break
+            if not rest:
+                continue
+            dpos = [sk.find(d) for d in _DALL64 if d in sk]
+            adjacent = any(
+                sk[j:j + 2 + len(e)] in
+                [d + e for d in _DALL64 if sk[j:j + 2] == d]
+                for j in dpos)
+            if post:
+                if post in ("及び", "及", "並", "等") or (
+                        len(post) == 1
+                        and post in "名数率額高費益損別税他係関"):
+                    continue
+                if post.startswith("者") or sk.endswith(
+                        ("引当金", "準備金", "積立金")):
+                    continue
+                if _seg62(post) and not any(
+                        x in post for x in _SCOPE64) \
+                        and post not in _SCOPE64 and len(post) >= 3:
+                    continue
+                return True
+            if any(x in rest for x in _SCOPE64):
+                return True
+            if rest not in _KNOWN64 and not _seg62(rest):
+                return True
+            if not adjacent:
+                if _seg62(pre) and e in ("科目", "項目", "費用",
+                                         "会社"):
+                    continue
+                return True
+            continue
+        if has_d and len(pre) >= 4 and not post and not sk.endswith(
+                ("基準表示科目", "基準計上科目")):
+            rest = pre
+            for d in _DALL64:
+                if d in rest:
+                    rest = rest.replace(d, "", 1)
+                    break
+            if len(rest) >= 2 and rest not in _KNOWN64 \
+                    and not _seg62(rest):
+                return True
+    return len(sk) == 5 and sk[0] in _DCHAR60 \
+        and sk[1:3] in _END64 and sk[3:] in _SCOPE64
+
+
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
@@ -4063,6 +4239,8 @@ def _normal_label(text):
     if _extra_element_stop62(s):
         return False
     if _extra_element_stop63(s):
+        return False
+    if _extra_element_stop64(s):
         return False
     # 長いラベル・句点後置でも未知単位語の判定は省略しない
     # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
