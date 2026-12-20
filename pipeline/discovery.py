@@ -285,6 +285,65 @@ def _upload_folder(api, repo, local_dir, path_in_repo, message):
         path_in_repo=path_in_repo, commit_message=message))
 
 
+def _lfs_gitattributes(text):
+    """原形の拡張子を一括で LFS 追跡する .gitattributes 本文を返す。
+
+    HF は、.gitattributes の汎用パターンに無い LFS ファイルを
+    コミットすると、そのファイル1件ごとの行を .gitattributes へ
+    追記する。*.pdf が無かったため PDF ごとに1行増え続け、
+    2026-12-20 実測で .gitattributes は 10,485,693 バイト
+    (10 MiB まで残り67バイト、PDF の個別行139,721件) に達し、
+    新しい PDF を含むコミットは .gitattributes 自体が 10 MiB を
+    超えるため拒否されるようになった (Offending files:
+    .gitattributes)。原形の全拡張子に汎用パターンを置けば
+    個別行は増えず、汎用パターンで覆われる個別行は消してよい
+    (対象ファイルは汎用パターンで LFS 追跡され続ける)。
+    覆われない行 (台帳 jsonl 等の個別行、コメント) は残す。
+    """
+    exts = sorted({a[3] for a in ARTIFACTS})
+    kept, present = [], set()
+    for line in text.splitlines():
+        parts = line.split()
+        if parts:
+            present.add(parts[0])
+            if (not any(c in parts[0] for c in "*?[")
+                    and parts[0].endswith(tuple(exts))
+                    and "filter=lfs" in parts):
+                continue
+        kept.append(line)
+    for ext in exts:
+        if f"*{ext}" not in present:
+            kept.append(f"*{ext} filter=lfs diff=lfs merge=lfs -text")
+    return "\n".join(kept) + "\n"
+
+
+def ensure_lfs_patterns(api, repo, local_path):
+    """HF 上の .gitattributes を _lfs_gitattributes の形に揃える。
+
+    既に揃っていれば何もしない (冪等)。並行ジョブが同時に
+    直そうとして競合 (409/412) したら、取り直して判定し直す
+    ため、他ジョブが直し終えていればそのまま終わる。
+    原形を上げる実行 (日次取得・再取得) の開始時に呼ぶ。
+    """
+    def attempt():
+        text = ""
+        if _download_if_exists(api, repo, ".gitattributes", local_path):
+            with open(local_path, encoding="utf-8") as f:
+                text = f.read()
+        new = _lfs_gitattributes(text)
+        if new == text:
+            return False
+        os.makedirs(os.path.dirname(local_path), exist_ok=True)
+        with open(local_path, "w", encoding="utf-8") as f:
+            f.write(new)
+        api.upload_file(
+            path_or_fileobj=local_path, path_in_repo=".gitattributes",
+            repo_id=repo, repo_type="dataset",
+            commit_message="lfs: track raw artifacts by extension")
+        return True
+    return _with_retry("ensure_lfs_patterns", attempt)
+
+
 def run_acquisition(date, work_dir, repo=DEFAULT_REPO, client=None,
                     max_docs=None, kinds=None):
     """対象日1日分の取得を行い、実行サマリ (dict) を返す。
@@ -301,6 +360,7 @@ def run_acquisition(date, work_dir, repo=DEFAULT_REPO, client=None,
     for d in (state_dir, stage_dir, out_dir):
         os.makedirs(d, exist_ok=True)
     api = HfApi()
+    ensure_lfs_patterns(api, repo, os.path.join(state_dir, "gitattributes"))
     summary = {
         "date": date, "started_at": _now(),
         "list_count": 0, "catalog_rows_appended": 0,

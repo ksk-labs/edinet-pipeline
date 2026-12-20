@@ -235,5 +235,101 @@ class RunReacquireTest(unittest.TestCase):
         self.assertEqual(client.doc_calls, [])
 
 
+class LfsGitattributesTest(unittest.TestCase):
+    """2026-12-20 実測の故障: *.pdf の汎用パターンが無く PDF ごとに
+    .gitattributes へ個別行が増え、10 MiB 直前まで肥大して新しい
+    PDF を含む flush が全件拒否された。その再発防止の故障ケース。
+    """
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.work = os.path.join(self.tmp.name, "work")
+        self.cache = os.path.join(self.tmp.name, "cache")
+
+    def test_prunes_covered_lines_and_is_idempotent(self):
+        bloated = (
+            "*.zip filter=lfs diff=lfs merge=lfs -text\n"
+            "raw/edinet/2026/11/16/pdf/D0.pdf"
+            " filter=lfs diff=lfs merge=lfs -text\n"
+            "reacquire/month=2026-11/ledger.jsonl"
+            " filter=lfs diff=lfs merge=lfs -text\n")
+        fixed = discovery._lfs_gitattributes(bloated)
+        self.assertIn("*.pdf filter=lfs diff=lfs merge=lfs -text\n", fixed)
+        self.assertNotIn("D0.pdf", fixed)
+        # 汎用パターンで覆われない個別行は残す
+        self.assertIn("ledger.jsonl filter=lfs", fixed)
+        self.assertEqual(discovery._lfs_gitattributes(fixed), fixed)
+
+    def test_flush_with_large_pdf_after_bloated_gitattributes(self):
+        class HfLikeApi(FakeHfApi):
+            """汎用パターンに無い PDF のコミットを拒否する偽 HF。"""
+
+            def upload_folder(self, folder_path, **kw):
+                attrs = self.remote.get(".gitattributes", b"").decode()
+                for root, _, files in os.walk(folder_path):
+                    if any(f.endswith(".pdf") for f in files) and (
+                            "*.pdf filter=lfs" not in attrs):
+                        raise RuntimeError(
+                            "push rejected: files larger than 10 MiB"
+                            " Offending files: - .gitattributes")
+                return super().upload_folder(folder_path, **kw)
+
+        class LargePdfClient(FakeClient):
+            def fetch_document(self, doc_id, type_):
+                if type_ == 2:
+                    return b"%PDF" + b"x" * (11 * 1024 * 1024)
+                return super().fetch_document(doc_id, type_)
+
+        per_file = "".join(
+            f"raw/edinet/2026/11/16/pdf/D{i}.pdf"
+            " filter=lfs diff=lfs merge=lfs -text\n" for i in range(2000))
+        remote = {".gitattributes": (
+            "*.zip filter=lfs diff=lfs merge=lfs -text\n"
+            + per_file).encode()}
+        api = HfLikeApi(remote)
+        client = LargePdfClient({"2026-11-16": [make_doc("D1")]})
+        with mock.patch.object(
+                discovery, "hf_hub_download",
+                make_hf_download(api.remote, self.cache)):
+            summary = reacquire.run_reacquire(
+                ["2026-11"], self.work, client=client, api=api)
+        self.assertEqual(summary["flush_failures"], [])
+        self.assertFalse(summary["stopped_early"])
+        self.assertGreater(
+            len(api.remote["raw/edinet/2026/11/16/pdf/D1.pdf"]),
+            10 * 1024 * 1024)
+        attrs = api.remote[".gitattributes"].decode()
+        self.assertIn("*.pdf filter=lfs", attrs)
+        self.assertNotIn("pdf/D", attrs)
+        rows = read_ledger(api.remote, "reacquire/month=2026-11/ledger.jsonl")
+        self.assertEqual(
+            len([r for r in rows if r["status"] == "ok"]), 2)
+
+    def test_ensure_retries_conflict_and_rereads(self):
+        # 並行ジョブが先に直して競合 (409) したら、取り直して終わる。
+        class ConflictApi(FakeHfApi):
+            def upload_file(self, path_or_fileobj, path_in_repo, **kw):
+                if path_in_repo == ".gitattributes":
+                    self.remote[".gitattributes"] = (
+                        "*.pdf filter=lfs diff=lfs merge=lfs -text\n"
+                        "*.zip filter=lfs diff=lfs merge=lfs -text\n"
+                    ).encode()
+                    exc = RuntimeError("conflict")
+                    exc.response = mock.Mock(status_code=409)
+                    raise exc
+                return super().upload_file(
+                    path_or_fileobj, path_in_repo, **kw)
+
+        api = ConflictApi({".gitattributes": b"*.zip filter=lfs\n"})
+        local = os.path.join(self.tmp.name, "state", "gitattributes")
+        with mock.patch.object(
+                discovery, "hf_hub_download",
+                make_hf_download(api.remote, self.cache)), \
+                mock.patch.object(hf_sync.time, "sleep", lambda s: None):
+            changed = discovery.ensure_lfs_patterns(api, "repo", local)
+        self.assertFalse(changed)
+
+
 if __name__ == "__main__":
     unittest.main()
