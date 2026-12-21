@@ -3187,7 +3187,8 @@ def _whitelist_label_units(t, original=None):
             or _extra_element_stop63(m.group(1))
             or _extra_element_stop64(m.group(1))
             or _extra_element_stop66(m.group(1))
-            or _extra_element_stop67(m.group(1))) and not (
+            or _extra_element_stop67(m.group(1))
+            or _extra_element_stop68(m.group(1))) and not (
             # 日本目安（百万円）のように修飾の形で終わる名前は
             # 通常の列見出し単位後置形として通さない
             re.search(r"[安位値感的仮凡約概]$|[感的][A-Z0-9]$", m.group(1))
@@ -3214,6 +3215,7 @@ def _whitelist_label_units(t, original=None):
             _extra_element_stop64(m.group(1)) and not \
             _extra_element_stop66(m.group(1)) and not \
             _extra_element_stop67(m.group(1)) and not \
+            _extra_element_stop68(m.group(1)) and not \
             re.search(r"\d$", m.group(1)) and \
             (re.fullmatch(r"[一-龥]+(?:業|上|高|額|益|損|費|計|社|部|門)[A-Z]", m.group(1))
              or re.search(r"(?:高|額|益|損|費|原価|残高|金額|計|"
@@ -4806,6 +4808,238 @@ def _extra_element_stop67(s, depth=0):
 
 
 
+# 説明できない要素の同居の一般形（位置と文法）: 文書・列挙の
+# 頭（内訳・明細・一覧・状況・構成）に要素が2つ以上前置する形、
+# 同種の修飾要素（宣言・範囲・地理）の積み重ねに頭が続く形、
+# 説明できない漢字対を含む未知要素が既知要素と同居する短い
+# ラベル形・長い要素列、片仮名の境界の残り字、その他・所有格
+# の尾、括弧内の修飾要素、散文の主語、免除表現の前部は、要素
+# の位置・接続語・区切り・括弧・助詞・述語の言い換えによらず
+# 止める。所有格の通常形（制度資産の内訳等）、動詞句を含む
+# 通常の散文、確立した複合語は通す
+_TAIL68 = {"内訳", "明細", "一覧", "状況", "構成"}
+_HIRA68 = tuple(sorted(_HIRA67 + (
+    "から", "まで", "より", "など", "くらい", "ほど", "へと",
+    "にて", "し", "その"), key=len, reverse=True))
+
+def _prose_like68(core):
+    h = "".join(re.findall(r"[ぁ-ん]+", core))
+    for a in _HIRA68:
+        h = h.replace(a, "")
+    return bool(h)
+
+def _pair_idx68(els):
+    # unexplained kanji pair inside an unknown element, or across
+    # an unknown element boundary
+    out = []
+    for i, (k, w) in enumerate(els):
+        if k == "unknown" and any(
+                a not in _CHAR67 and b not in _CHAR67
+                for a, b in zip(w, w[1:])):
+            out.append(i)
+    for i in range(len(els) - 1):
+        if "unknown" not in (els[i][0], els[i + 1][0]):
+            continue
+        a, b = els[i][1][-1:], els[i + 1][1][:1]
+        if a not in _CHAR67 and b not in _CHAR67 \
+                and re.fullmatch(r"[一-龥]", a) \
+                and re.fullmatch(r"[一-龥]", b):
+            out += [i, i + 1]
+    return sorted(set(out))
+
+def _els68(s):
+    return _elements67(_skeleton66(s))
+
+def _tail_rule68(core, els):
+    kinds = [k for k, _ in els]
+    pidx = _pair_idx68(els)
+    for i, (k, w) in enumerate(els):
+        if w in _TAIL68 and i >= 2 and not re.search(r"の" + w, core):
+            if len(els) <= 5 and not re.search(r"[へをがはもで]", core) \
+                    and (i == len(els) - 1
+                         or els[i + 1][0] in ("unknown", "kata", "code")):
+                return True
+            if pidx and any(kk in _MOD67 for kk in kinds) and \
+                    sum(1 for _, x in els if x in _TAIL68) >= 2:
+                return True
+    return False
+
+def _stacking68(core, els):
+    kinds = [k for k, _ in els]
+    if "および" in core or "ならびに" in core or len(els) > 5:
+        return False
+    for i in range(len(els) - 3):
+        if kinds[i] == kinds[i + 1] == kinds[i + 2] \
+                and kinds[i] in _MOD67:
+            return True
+    for i in range(len(els) - 2):
+        if kinds[i] == kinds[i + 1] and kinds[i] in _MOD67:
+            after = els[i + 2]
+            if after[1] in _TAIL68 or after[0] in ("end", "endvar"):
+                if i == 0 or kinds[i - 1] in ("known", "end", "kata", "endvar"):
+                    return True
+    return False
+
+def _pair_rule68(core, els):
+    kinds = [k for k, _ in els]
+    pidx = _pair_idx68(els)
+    if not pidx:
+        return False
+    label_like = not _prose_like68(core)
+    # short label: pair element with a document head / kata / known
+    if len(els) == 3 and label_like:
+        others = [els[i] for i in range(3) if i not in pidx]
+        if any(w in _TAIL68 for k, w in others) and pidx[-1] >= 1:
+            return True
+        if pidx[-1] == 2 and "の" not in core and \
+                any(k == "kata" for k, w in others):
+            return True
+    # label-like chain: modifiers + known-class elements + pair at end
+    if len(els) >= 4 and label_like and pidx[-1] == len(els) - 1 \
+            and sum(1 for k in kinds if k in _MOD67) >= 1 \
+            and all(k in _MOD67 + ("known", "end", "endvar", "kata")
+                    or i in pidx for i, k in enumerate(kinds)) \
+            and (sum(1 for _, w in els if w in _TAIL68) >= 2
+                 or sum(1 for k in kinds if k in _MOD67) >= 2
+                 or "kata" in kinds):
+        return True
+    # established-compound suffix with extra pair/modifier before it
+    sk = "".join(w for _, w in els)
+    if sk.endswith(("基準表示科目", "基準計上科目")) and len(els) >= 4:
+        return True
+    return False
+
+def _subj_stop68(subj):
+    els = _els68(subj)
+    kinds = [k for k, _ in els]
+    if len(els) < 4:
+        return False
+    pidx = _pair_idx68(els)
+    if not pidx or pidx[-1] != len(els) - 1:
+        return False
+    if any(k == "unknown" for k in kinds[:-1]) and \
+            not all(k in _MOD67 + ("known", "end", "kata") or
+                    (k == "unknown" and i == len(els) - 2)
+                    for i, k in enumerate(kinds[:-1])):
+        return False
+    if sum(1 for _, w in els if w in _TAIL68) >= 2:
+        return True
+    if any(kinds[i] == kinds[i + 1] and kinds[i] in _MOD67
+           for i in range(len(kinds) - 1)):
+        return True
+    if sum(1 for k in kinds if k in _MOD67) >= 2 and \
+            any(w in _TAIL68 for _, w in els):
+        return True
+    return False
+
+def _extra_element_stop68(s, depth=0):
+    core = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
+    if not core or depth > 3:
+        return False
+    if core.endswith(("株式会社", "有限会社", "合同会社", "有限公司")):
+        return False
+    m = re.match(r"(.+?)(?:に対する|に係る|による|への|として指定|指定した)(.*)$", core)
+    if m and len(_els68(m.group(1))) <= 6 \
+            and not _prose_like68(m.group(1)) \
+            and _extra_element_stop68(m.group(1), depth + 1):
+        return True
+    if re.search(r"です|ます|である|であります|ございます|おります|"
+                 r"ください|とおり|通り|いたします|なります|あります|参照", core):
+        subj = _subject64(core)
+        if subj == core:
+            subj = re.sub(r"(?:であります|でございます|となります|"
+                          r"になります|である|です|ます)$", "", core)
+        if subj != core and _subj_stop68(subj):
+            return True
+        if subj != core:
+            # still allow other rules on the whole core below
+            pass
+    # bracket contents count as part of the label when the inner
+    # part carries a modifier and the combined form is abnormal
+    inners = re.findall(r"[(\[（［｛{「『〈《〔【]([^()（）\[\]［］{}｛｝「」『』〈〉《》〔〕【】]*)[)\]）］｝}」』〉》〕】]", core)
+    if inners:
+        combined = re.sub(r"[()（）\[\]［］{}｛｝「」『』〈〉《》〔〕【】]", "", core)
+        cels = _els68(combined)
+        for inner in inners:
+            iels = _els68(inner)
+            if any(k in _MOD67 for k, _ in iels) and len(cels) >= 3 and \
+                    (_tail_rule68(combined, cels) or _pair_rule68(combined, cels)
+                     or _stacking68(combined, cels)):
+                return True
+    sk = _skeleton66(core)
+    if not sk or sk in ("個別開示項目", "公表市場価格"):
+        return False
+    els = _elements67(sk)
+    kinds = [k for k, _ in els]
+    label_like = not _prose_like68(core)
+    if label_like and _tail_rule68(core, els):
+        return True
+    if label_like and _stacking68(core, els):
+        return True
+    if _pair_rule68(core, els):
+        return True
+    if len(els) == 2 and kinds[0] in ("decl", "scope") and _pair_idx68(els) \
+            and re.search(r"[・、/／:；|＝〜\- ]", core):
+        return True
+    if "その他" in core and "その他の" not in core \
+            and len(els) <= 3 and _pair_idx68(els) and \
+            any(w in _TAIL68 or k == "kata" for k, w in els):
+        return True
+    # kata remainder with modifier + head, dot separators included
+    has_head = any(k in ("end", "endvar", "known") for k in kinds)
+    has_mod = any(k in _MOD67 for k in kinds)
+    if has_head and has_mod and label_like and len(els) <= 5:
+        for run in re.findall(r"[ァ-ヶー]+", core):
+            if run in _KATA_OK or run == "ユニクロ" or run in _GEO65:
+                continue
+            reach = {0}
+            for i in range(len(run)):
+                if i in reach:
+                    for p in _KATA67.get(run[i], ()):
+                        if run.startswith(p, i):
+                            reach.add(i + len(p))
+            if len(run) in reach:
+                continue
+            if any(p in run and len(p) < len(run)
+                   for p in _KATA_OK | _GEO65):
+                return True
+    m = re.fullmatch(r"(.+?)(?:その他の|その他)(.+)",
+                     re.sub(r"\([^()]*\)", "", core))
+    if m:
+        pre, tail = m.group(1), m.group(2)
+        pels = _els68(pre)
+        pk = [k for k, _ in pels]
+        if (label_like or re.fullmatch(r"[ぁ-ん]+", tail)) \
+                and "と" not in pre \
+                and len(els) <= 7 and 2 <= len(pels) <= 5 \
+                and pk[0] in _MOD67 \
+                and pk[1] in ("end", "known", "kata", "endvar") + _MOD67:
+            return True
+    if "その他その他" in core:
+        return True
+    m = re.fullmatch(r"(.+)の(.+)", re.sub(r"\([^()]*\)", "", core))
+    if m and label_like and "する" not in m.group(1):
+        pre, tail = m.group(1), m.group(2)
+        pels = _els68(pre)
+        pk = [k for k, _ in pels]
+        tels = _els68(tail)
+        if len(pels) <= 5 and "、" not in core \
+                and len(pels) >= 2 and pk[0] in _MOD67 and pk[-1] == "end":
+            return True
+        if len(pels) >= 3 and pk[0] == pk[1] and pk[0] in _MOD67 \
+                and pels[-1][1] in _TAIL68 and len(tels) >= 2 \
+                and all(k == "known" for k, _ in tels):
+            return True
+        if len(pels) >= 2 and pk[0] in _MOD67 and \
+                any(w in _TAIL68 for _, w in pels) and \
+                len(tels) == 1 and tels[0][0] in _MOD67 + ("kata",):
+            return True
+        if _pair_idx68(pels) and any(k in _MOD67 for k in pk) and \
+                len(tels) == 1 and tels[0][0] in _MOD67:
+            return True
+    return False
+
+
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
@@ -4824,6 +5058,8 @@ def _normal_label(text):
     if _extra_element_stop66(s):
         return False
     if _extra_element_stop67(s):
+        return False
+    if _extra_element_stop68(s):
         return False
     # 長いラベル・句点後置でも未知単位語の判定は省略しない
     # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
