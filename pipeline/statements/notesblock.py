@@ -3186,7 +3186,7 @@ def _whitelist_label_units(t, original=None):
             or _extra_element_stop62(m.group(1))
             or _extra_element_stop63(m.group(1))
             or _extra_element_stop64(m.group(1))
-            or _extra_element_stop65(m.group(1))) and not (
+            or _extra_element_stop66(m.group(1))) and not (
             # 日本目安（百万円）のように修飾の形で終わる名前は
             # 通常の列見出し単位後置形として通さない
             re.search(r"[安位値感的仮凡約概]$|[感的][A-Z0-9]$", m.group(1))
@@ -3211,7 +3211,7 @@ def _whitelist_label_units(t, original=None):
     if m and _normal_name(m.group(1)) and not \
             _extra_element_stop63(m.group(1)) and not \
             _extra_element_stop64(m.group(1)) and not \
-            _extra_element_stop65(m.group(1)) and not \
+            _extra_element_stop66(m.group(1)) and not \
             re.search(r"\d$", m.group(1)) and \
             (re.fullmatch(r"[一-龥]+(?:業|上|高|額|益|損|費|計|社|部|門)[A-Z]", m.group(1))
              or re.search(r"(?:高|額|益|損|費|原価|残高|金額|計|"
@@ -4229,18 +4229,15 @@ def _extra_element_stop64(s):
         and sk[1:3] in _END64 and sk[3:] in _SCOPE64
 
 
-# 接続要素の剥離と要素位置の一般形: ひらがな句の連数・および
-# 等の接続語・中点等の区切り・所有格の後置・散文述語の言い
-# 換えは素通し経路にしない。接続要素と述語を取り除いた骨格を
-# 要素（宣言・単字宣言・範囲修飾・地理修飾・終端・終端変形
-# （施設・機関・地域・グループ・組織接尾の部課室体等）・既知
-# 名詞・未知要素）へ分け、修飾要素の対＋終端、修飾要素＋終端
-# ＋未知要素、未知要素＋修飾要素＋終端、終端変形と修飾要素と
-# 余分な要素の同居、宣言＋終端＋範囲修飾、区切りに隣接する
-# 範囲修飾と既知名詞と終端の同居は、要素の字面・位置・接続の
-# 字形によらず止める。核だけの通常形、確立した複合語（個別
-# 開示項目・公表市場価格・基準表示科目等）、所有格の通常構成
-# （内訳等の既知尾）、長い散文は通す
+# 修飾要素の積み重ねの一般形: 接続句(助詞+漢字1字+平仮名の動詞句、
+# および等)を剥がし、骨格を宣言・範囲・地理の修飾要素、組織の頭
+# (語尾と組織接尾字の形)、既知名詞、未知要素へ分ける。修飾要素の
+# 積み重ね(地理どうしを含む)、修飾要素+片仮名・未知の余分、未知・
+# 組織の頭の後の修飾要素、宣言+組織の頭+余分、組織の頭+余分、
+# その他の所有表現は、要素数・接続語の反復・地理と範囲の組合せ・
+# 語尾類義語・組織接尾字・尾の長さによらず止める。宣言どうし・
+# 範囲どうしの複合、動詞活用や助詞でつながる修飾、既知の片仮名
+# 複合、単字の接尾、確立した複合語は通す。
 _ENDVAR65 = frozenset("施設 機関 組織 単位 法人 地域 拠点 窓口".split())
 _END65 = frozenset(_END64) | _ENDVAR65
 _GEO65 = frozenset(
@@ -4275,109 +4272,272 @@ def _skeleton65(s):
     return t
 
 
-def _elements65(sk):
-    # 既知語の被覆を最大化する分割（未知2字・単字宣言は罰則）
+_GEOKATA66 = tuple(g for g in _GEO65 if re.fullmatch(r"[ァ-ヶー]+", g))
+_ORGSUF66 = "部課室体所店社場館院局庁省会組班係門区県市町村港駅校園団合地"
+_MOD66 = ("decl", "scope", "geo")
+_EXTRA66 = ("kata", "unknown", "code", "decl1")
+_HEAD66 = ("end", "endvar", "known")
+
+
+def _skeleton66(s):
+    t = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
+    # connective verb phrase: particle + single kanji stem + hiragana
+    t = re.sub(r"(?<=[をにへとがはも])[一-龥](?=[ぁ-ん])", "", t)
+    t = re.sub(r"(?<=[一-龥ァ-ヶー])[一-龥]"
+               r"(?=(?:せて|して|わせて|めて|けて))", "", t)
+    sk = _skeleton65(t)
+    return re.sub(r"[等及並]+$", "", sk) if len(sk) > 2 else sk
+
+
+def _elements66(sk):
     n = len(sk)
-    best = [(10 ** 9, None)] * (n + 1)
+    best = [(10**9, None)] * (n + 1)
     best[n] = (0, [])
     for i in range(n - 1, -1, -1):
         cand = []
         m = re.match(r"[ァ-ヶー]+", sk[i:])
         if m:
             w = m.group(0)
-            cand.append((0, "endvar" if w == "グループ" else
-                         "geo" if w in _GEO65 else "kata", w))
+            if w not in _KATA_OK and any(
+                    w.startswith(g) and len(w) - len(g) >= 2
+                    for g in _GEOKATA66):
+                g = max((g for g in _GEOKATA66
+                         if w.startswith(g) and len(w) - len(g) >= 2),
+                        key=len)
+                cand.append((0, "geo", g))
+            elif w not in _KATA_OK and any(
+                    w.endswith(g) and len(w) - len(g) >= 2
+                    for g in _GEOKATA66):
+                g = max((g for g in _GEOKATA66
+                         if w.endswith(g) and len(w) - len(g) >= 2),
+                        key=len)
+                cand.append((0, "kata", w[:-len(g)]))
+            else:
+                cand.append((0, "endvar" if w == "グループ" else
+                             "geo" if w in _GEO65 else "kata", w))
         m = re.match(r"[A-Za-z0-9]+", sk[i:])
         if m:
             cand.append((0, "code", m.group(0)))
-        if i + 2 < n and sk[i + 2] in "部課室体" \
-                and sk[i:i + 2] not in _END65 \
-                and sk[i:i + 3] not in _KNOWN64:
-            cand.append((0, "endvar", sk[i:i + 3]))
-        for el in (4, 3, 2):
-            w = sk[i:i + el]
-            if len(w) == el and (w in _DALL64 or w in _SCOPE64
-                                 or w in _END65 or w in _KNOWN64):
-                cand.append((0, "geo" if w in _GEO65 else
-                             "decl" if w in _DALL64 else
-                             "scope" if w in _SCOPE64 else
-                             "endvar" if w in _ENDVAR65 else
-                             "end" if w in _END65 else "known", w))
+        # modifier/head words before known, known before suffix forms
+        for pool in ("mod", "known"):
+            for el in (4, 3, 2):
+                w = sk[i:i+el]
+                if len(w) != el:
+                    continue
+                if pool == "mod" and (w in _DALL64
+                                      or w in _SCOPE64
+                                      or w in _END65
+                                      or w in _GEO65):
+                    cand.append((0, "geo" if w in _GEO65 else
+                                 "decl" if w in _DALL64 else
+                                 "scope" if w in _SCOPE64 else
+                                 "endvar" if w in _ENDVAR65 else
+                                 "end", w))
+                if pool == "known" and w in _KNOWN64 \
+                        and w not in _DALL64 \
+                        and w not in _SCOPE64 \
+                        and w not in _END65 \
+                        and w not in _GEO65:
+                    # known org-suffix compound reads as endvar
+                    kind = "endvar" if el == 3 and w[2] in _ORGSUF66 \
+                        and w[:2] in _KNOWN64 | _END65 \
+                        else "known"
+                    cand.append((0, kind, w))
+        if i + 2 < n and sk[i+2] in _ORGSUF66 \
+                and sk[i+1] not in _ORGSUF66 \
+                and sk[i:i+3] not in _KNOWN64 \
+                and sk[i:i+2] not in _DALL64 \
+                and sk[i:i+2] not in _SCOPE64 \
+                and sk[i:i+2] not in _GEO65:
+            cand.append((0 if sk[i+2] in "部課室体" and sk[i:i+2] in _KNOWN64 | _END65 else 1, "endvar", sk[i:i+3]))
+        if i + 1 < n and sk[i+1] in _ORGSUF66 \
+                and sk[i:i+2] not in _KNOWN64 \
+                and sk[i:i+2] not in _DALL64 \
+                and sk[i:i+2] not in _SCOPE64 \
+                and sk[i:i+2] not in _GEO65:
+            cand.append((1, "endvar", sk[i:i+2]))
         if sk[i] in _DCHAR60:
             cand.append((1, "decl1", sk[i]))
-        cand.append((2, "unknown", sk[i:i + 2]))
+        for el, cost in ((2, 2), (1, 2), (3, 3)):
+            if i + el <= n:
+                cand.append((cost, "unknown", sk[i:i+el]))
+        cand.sort(key=lambda c: c[1] == "endvar" and c[0] == 1)
         for cost, kind, w in cand:
             j = i + len(w)
             if j <= n and cost + best[j][0] < best[i][0]:
-                best[i] = (cost + best[j][0],
-                           [(kind, w)] + best[j][1])
+                best[i] = (cost + best[j][0], [(kind, w)] + best[j][1])
     return best[0][1]
 
 
-def _extra_element_stop65(s):
+def _kata_ok_like66(w):
+    return w in _KATA_OK or w == "ユニクロ" or any(
+        len(p) >= 3 and (w.startswith(p) or w.endswith(p))
+        for p in _KATA_OK)
+
+
+def _extra_element_stop66(s, prose=True):
     core = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
-    if not core or len(core) > 24:
+    if not core:
         return False
+    if prose and len(core) <= 40 and re.search(
+            r"です|ます|である|であります|ございます|おります|"
+            r"ください|とおり|通り|いたします|なります|あります|"
+            r"参照|該当いたします|意味いたします", core):
+        subj = _subject64(core)
+        if subj != core:
+            if len(_elements66(_skeleton66(subj))) > 4:
+                return False
+            return _extra_element_stop66(subj, prose=False)
+    # sonota possessive: modifier+org head before, any tail
+    m = re.fullmatch(r"(.+?)その他の(.+)", re.sub(r"\([^()]*\)", "", core))
+    if m:
+        pels = _elements66(_skeleton66(m.group(1)))
+        pk = [k for k, _ in pels]
+        if len(pels) == 2 and pk[0] in _MOD66 \
+                and pk[1] in ("end", "endvar"):
+            return True
     m = re.fullmatch(r"(.+)の(?:その他)?(.{1,2})",
                      re.sub(r"\([^()]*\)", "", core))
     if m:
-        psk, tail = _skeleton65(m.group(1)), m.group(2)
+        psk, tail = _skeleton66(m.group(1)), m.group(2)
         if len(psk) <= 7 and tail not in _KNOWN64 \
                 and tail not in _TAIL62 and not _seg62(tail) \
                 and any(d in psk for d in _DALL64) \
-                and (any(e in psk for e in _END65)
+                and (any(0 <= psk.find(d) < psk.find(e)
+                         for d in _DALL64 if d in psk
+                         for e in _END65 if e in psk)
                      or psk[-1:] in "項所部課室体"):
             return True
-    sk = _skeleton65(core)
-    if not sk or len(sk) > 13 or sk in ("個別開示項目", "公表市場価格") \
+    sk = _skeleton66(core)
+    if not sk or len(sk) > 24 \
+            or sk.startswith(("個別開示項目", "公表市場価格")) \
             or sk.endswith(("基準表示科目", "基準計上科目")):
         return False
-    els = _elements65(sk)
-    kinds = tuple(k for k, _ in els)
-    mod = ("decl", "scope", "geo", "decl1")
-    for a, b, c in zip(kinds, kinds[1:], kinds[2:]):
-        if a == "decl" and b in ("end", "endvar") and c == "scope":
+    els = _elements66(sk)
+    kinds = [k for k, _ in els]
+    if len(els) == 2:
+        a, b = kinds
+        if a in _MOD66 and b in _MOD66 and a != b and re.search(
+                r"(?:残高|売上高|営業利益|経常利益|純利益|利益|"
+                r"収益|金額|百万円|千円)$",
+                re.sub(r"[^一-龥ァ-ヶーA-Za-z0-9]", "", core)):
             return True
-    if len(els) == 3:
-        a, b, c = kinds
-        if c in ("end", "endvar") and ((a, b) in (
-                ("decl", "scope"), ("scope", "decl"), ("decl", "decl"),
-                ("decl", "geo"))
-                or (a, b) == ("decl1", "scope")
-                and els[0][1] not in _AFFIX60):
-            return True
-        if c in ("end", "endvar") and (a, b) in (
-                ("scope", "known"), ("known", "scope")) and re.search(
+        return any(kinds[i] in _MOD66
+                   and kinds[1 - i] == "endvar"
+                   and els[1 - i][1] not in _ENDVAR65
+                   and len(els[1 - i][1]) == 3
+                   for i in (0, 1))
+    if len(els) < 3 or len(els) > 7:
+        return False
+    # modifier stacking (decl+decl / scope+scope compounds pass)
+    if kinds[0] in _MOD66 and kinds[1] in _MOD66 and not (
+            kinds[0] == kinds[1] and kinds[0] != "geo") and not (
+            kinds[2] == "unknown"
+            and els[2][1][:1] in "系名計書料前後者向先") and not re.match(
+            re.escape(els[0][1])
+            + r"(?:する|した|される|された|に|の|へ|を|が|は|も|と|で)"
+            + re.escape(els[1][1]), core):
+        return True
+    # modifier + kata/code extra
+    if kinds[0] in _MOD66 and kinds[1] == "kata" and not (
+            _kata_ok_like66(els[1][1]) and (
+                kinds[2] in _HEAD66 or len(els) > 3
+                or kinds[2] == "unknown"
+                and len(els[2][1]) == 1
+                or kinds[2] == "decl1")):
+        return True
+    if kinds[0] in _MOD66 and kinds[1] == "code" \
+            and kinds[2] != "known":
+        return True
+    if kinds[0] in ("scope", "geo") and kinds[1] == "unknown" \
+            and kinds[2] in ("end", "endvar"):
+        return True
+    # unknown/decl1 + modifier + kata/org head
+    if kinds[1] in _MOD66 and (
+            kinds[2] in ("end", "endvar") and (
+                len(els) == 3 or kinds[3] in _EXTRA66 + _MOD66)
+            or kinds[2] == "kata" and len(els) == 3
+            and len(els[0][1]) == 2 and len(els[2][1]) >= 4) and (
+            kinds[0] == "unknown" and len(els[0][1]) >= 2
+            or kinds[0] == "decl1"
+            and els[0][1] not in _AFFIX60) and not re.match(
+            re.escape(els[0][1]) + r"[なのでに]"
+            + re.escape(els[1][1]), core):
+        return True
+    # kata/endvar + decl + extra/head (kata_ok compound passes)
+    if kinds[1] == "decl" and kinds[0] == "endvar" \
+            and (len(els[0][1]) >= 3 or els[0][1] == "グループ") \
+            and kinds[2] in _EXTRA66 + _HEAD66:
+        return True
+    if kinds[1] == "decl" and kinds[0] == "kata" \
+            and not _kata_ok_like66(els[0][1]) \
+            and (kinds[2] in ("end", "endvar", "kata", "code")
+                 or kinds[2] == "unknown" and len(els[2][1]) >= 2):
+        return True
+    # scope/geo second after unknown/kata/org head, head/extra third
+    if kinds[1] in ("scope", "geo") \
+            and kinds[0] in ("unknown", "kata", "end", "endvar") \
+            and len(els[0][1]) >= 2 \
+            and not (kinds[0] == "endvar" and len(els[0][1]) < 3) \
+            and not (kinds[0] == "unknown" and len(els) > 3) \
+            and kinds[2] in ("end", "endvar", "kata", "unknown",
+                             "code") \
+            and not (kinds[0] == "kata" and kinds[2] == "kata") \
+            and not re.match(re.escape(els[0][1]) + r"[なのでに]"
+                             + re.escape(els[1][1]), core):
+        return True
+    # dot-separated scope + known + org head (fix65 form)
+    if len(els) == 3 and kinds[2] in ("end", "endvar") and \
+            set(kinds[:2]) == {"scope", "known"} and re.search(
                 r"(?:^|[・、/／:：;；|｜-])(?:"
                 + "|".join(_SCOPE64) + r")[・、/／:：;；|｜-]|"
-                r"[・、/／:：;；|｜-](?:" + "|".join(_SCOPE64) + r")",
-                core):
-            return True
-        if a in mod and b in ("end", "endvar") and (
-                c == "code" or c == "unknown" and len(els[2][1]) >= 2):
-            return True
-        if a == "unknown" and (b in ("decl", "geo")
-                               and c in ("end", "endvar")
-                               or b == "scope" and c == "endvar"):
-            return True
-        if "endvar" in kinds and any(k in mod for k in kinds) and (
-                "unknown" in kinds or "code" in kinds
-                or kinds[0] in ("decl", "scope", "geo")
-                and kinds[1] in mod):
-            return True
-    if len(els) == 4 and kinds[0] in mod \
-            and kinds[1] in ("end", "endvar") \
-            and kinds[2] == kinds[3] == "unknown":
+                r"[・、/／:：;；|｜-](?:"
+                + "|".join(_SCOPE64) + r")", core):
         return True
-    if len(els) == 4 and "endvar" in kinds and "unknown" in kinds \
-            and any(k in ("decl", "scope", "geo") for k in kinds):
+    # decl + org head + extra
+    if kinds[0] == "decl" and kinds[1] in ("end", "endvar") and (
+            kinds[2] in _MOD66 or kinds[2] == "code"
+            or kinds[2] == "kata" and not _kata_ok_like66(els[2][1])
+            or kinds[2] == "unknown" and len(els[2][1]) >= 2
+            or any(k in _MOD66 or k == "code"
+                   or k == "unknown" and len(w) >= 2
+                   or k == "kata" and not _kata_ok_like66(w)
+                   for k, w in els[3:])):
         return True
-    if len(els) <= 4 and "end" in kinds:
-        ei = kinds.index("end")
-        if ei >= 2 and any(k == "unknown" and len(w) >= 2
-                           for k, w in els[ei + 1:]) and any(
-                k in ("unknown", "decl") for k in kinds[:ei]):
+    # decl anywhere + org head + extra/modifier
+    for i, k in enumerate(kinds[:-2]):
+        if k == "decl" and kinds[i + 1] in ("end", "endvar") and els[i][1] + els[i + 1][1] not in _KNOWN64 and (
+                kinds[i + 2] in ("scope", "geo") or kinds[i + 2] == "code"
+                or kinds[i + 2] == "unknown" and len(els) <= 5
+                and len(els[i + 2][1]) >= 2
+                or kinds[i + 2] == "kata"
+                and not _kata_ok_like66(els[i + 2][1])):
             return True
+    # org head preceded by unknown, modifier before the unknown
+    for i, k in enumerate(kinds):
+        if k == "endvar" and i >= 2 \
+                and kinds[i - 1] == "unknown" \
+                and len(els[i - 1][1]) >= 2 and any(
+                    kk in _MOD66 for kk in kinds[:i - 1]):
+            return True
+    if len(els) == 4 and kinds[0] in ("known", "unknown") \
+            and kinds[1] == "unknown" and kinds[2] in ("end", "endvar") \
+            and kinds[3] == "unknown" and "における" in core:
+        return True
+    # org head followed by extra, modifier before it
+    if len(els) <= 5:
+        for i, k in enumerate(kinds[:-1]):
+            if k in ("end", "endvar") and kinds[i + 1] in (
+                    "unknown", "code", "kata") and not (
+                    kinds[i + 1] == "unknown"
+                    and (len(els[i + 1][1]) < 2
+                         or els[i + 1][1] in _TAIL62)) and not (
+                    kinds[i + 1] == "kata"
+                    and _kata_ok_like66(els[i + 1][1])) and any(
+                    kk in _MOD66 for kk in kinds[:i]) and not (
+                    i >= 2 and kinds[i - 1] == "known"
+                    and kinds[0] != "decl"):
+                return True
     return False
 
 
@@ -4396,7 +4556,7 @@ def _normal_label(text):
         return False
     if _extra_element_stop64(s):
         return False
-    if _extra_element_stop65(s):
+    if _extra_element_stop66(s):
         return False
     # 長いラベル・句点後置でも未知単位語の判定は省略しない
     # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
