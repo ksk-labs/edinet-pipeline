@@ -3186,7 +3186,8 @@ def _whitelist_label_units(t, original=None):
             or _extra_element_stop62(m.group(1))
             or _extra_element_stop63(m.group(1))
             or _extra_element_stop64(m.group(1))
-            or _extra_element_stop66(m.group(1))) and not (
+            or _extra_element_stop66(m.group(1))
+            or _extra_element_stop67(m.group(1))) and not (
             # 日本目安（百万円）のように修飾の形で終わる名前は
             # 通常の列見出し単位後置形として通さない
             re.search(r"[安位値感的仮凡約概]$|[感的][A-Z0-9]$", m.group(1))
@@ -3212,6 +3213,7 @@ def _whitelist_label_units(t, original=None):
             _extra_element_stop63(m.group(1)) and not \
             _extra_element_stop64(m.group(1)) and not \
             _extra_element_stop66(m.group(1)) and not \
+            _extra_element_stop67(m.group(1)) and not \
             re.search(r"\d$", m.group(1)) and \
             (re.fullmatch(r"[一-龥]+(?:業|上|高|額|益|損|費|計|社|部|門)[A-Z]", m.group(1))
              or re.search(r"(?:高|額|益|損|費|原価|残高|金額|計|"
@@ -4541,6 +4543,269 @@ def _extra_element_stop66(s, prose=True):
     return False
 
 
+# 説明できない要素の同居の一般形（位置と文法）: 骨格を強い宣言・
+# 範囲・地理の修飾要素、終端・既知名詞、既知片仮名、未知要素へ
+# 分け直し（確立した複合語を優先）、既知語彙の字で説明できない
+# 漢字対を含む未知要素が修飾要素と同居する形、同種修飾語の積み
+# 重ねに既知の尾が続く形、修飾要素と未知語幹の組織接尾形、既知
+# 片仮名・地理片仮名の境界に余分な要素がある形、その他の所有
+# 表現と組織核の所有格に余分な尾がある形は、要素数・接続語・
+# 区切り・括弧・助詞・接頭単字・単位接尾の許可経路・散文述語・
+# 長い前置や尾によらず止める。会社名形、動詞句を含む通常の
+# 散文、区切りで並ぶ通常の事業名、確立した複合語は通す。
+_STRONG67 = _DECL63 | _ACT63
+_KNOWN67 = _KNOWN64 | {"貨幣"}
+_CHAR67 = set(_AFFIX62) | set(_ORGSUF66) | _DCHAR60 | set(_AFFIX60)
+for _pool67 in (_KNOWN67, _DALL64, _SCOPE64, _END65, _MOD60,
+                _NOUN62, _TAIL62, _E60, _ORGEND62, _GEO65):
+    for _w67 in _pool67:
+        _CHAR67.update(_w67)
+_KATA67 = {}
+for _p67 in list(_KATA_OK) + list(_GEO65) + ["ユニクロ", "グループ"]:
+    _KATA67.setdefault(_p67[0], []).append(_p67)
+_MOD67 = ("decl", "scope", "geo")
+
+
+def _elements67(sk):
+    n = len(sk)
+    best = [((10**9, 0, 0), None)] * (n + 1)
+    best[n] = ((0, 0, 0), [])
+    for i in range(n - 1, -1, -1):
+        cand = []
+        m = re.match(r"[ァ-ヶー]+", sk[i:])
+        if m:
+            w = m.group(0)
+            for p in _KATA67.get(w[0], ()):
+                if w.startswith(p):
+                    cand.append((0, "geo" if p in _GEO65 else
+                                 "endvar" if p == "グループ"
+                                 else "kata", p))
+            cand.append((1, "kataunk", w))
+        m = re.match(r"[A-Za-z0-9]+", sk[i:])
+        if m:
+            cand.append((0, "code", m.group(0)))
+        for el in (4, 3, 2):
+            w = sk[i:i + el]
+            if len(w) != el:
+                continue
+            if w in _GEO65:
+                cand.append((0, "geo", w))
+            elif w in _STRONG67:
+                cand.append((0, "decl", w))
+            elif w in _SCOPE64:
+                cand.append((0, "scope", w))
+            elif w in _END65:
+                cand.append((0, "endvar" if w in _ENDVAR65
+                             else "end", w))
+            elif w in _KNOWN67:
+                cand.append((0, "known", w))
+        cand.sort(key=lambda c: -(len(c[2])
+                                  if c[1] == "known" else 0))
+        if i + 2 < n and sk[i + 2] in _ORGSUF66 \
+                and sk[i + 1] not in _ORGSUF66 \
+                and sk[i:i + 3] not in _KNOWN67 \
+                and sk[i:i + 2] not in _DALL64 | _SCOPE64 | _GEO65:
+            cand.append((1, "endvar", sk[i:i + 3]))
+        if i + 1 < n and sk[i + 1] in _ORGSUF66 \
+                and sk[i:i + 2] not in _KNOWN67 \
+                and sk[i:i + 2] not in _DALL64 | _SCOPE64 | _GEO65:
+            cand.append((1, "endvar", sk[i:i + 2]))
+        if sk[i] in _DCHAR60:
+            cand.append((1, "decl1", sk[i]))
+        for el, cost in ((2, 2), (1, 2), (3, 3)):
+            if i + el <= n:
+                cand.append((cost, "unknown", sk[i:i + el]))
+        for cost, kind, w in cand:
+            j = i + len(w)
+            if j <= n:
+                val = (cost + best[j][0][0],
+                       best[j][0][1] - (kind in _MOD67
+                                         or kind in ("known",
+                                                     "kata")),
+                       best[j][0][2] + 1)
+                if val < best[i][0]:
+                    best[i] = (val, [(kind, w)] + best[j][1])
+    return best[0][1]
+
+
+def _unexpl_pair67(els):
+    seq = [ch for _, w in els for ch in w]
+    return any(c1 not in _CHAR67 and c2 not in _CHAR67
+               and re.fullmatch(r"[一-龥]", c1)
+               and re.fullmatch(r"[一-龥]", c2)
+               for c1, c2 in zip(seq, seq[1:]))
+
+
+def _kata_stop67(core, kinds):
+    has_mod = any(k in _MOD67 for k in kinds)
+    has_head = any(k in ("end", "endvar", "known") for k in kinds)
+    for run in re.findall(r"[ァ-ヶー]+", core):
+        if run in _KATA_OK or run == "ユニクロ" \
+                or run in _GEO65:
+            continue
+        reach = {0}
+        for i in range(len(run)):
+            if i in reach:
+                for p in _KATA67.get(run[i], ()):
+                    if run.startswith(p, i):
+                        reach.add(i + len(p))
+        if len(run) in reach:
+            continue
+        if has_head and any(
+                p in run and len(p) < len(run)
+                for p in _GEO65
+                if re.fullmatch(r"[ァ-ヶー]+", p)):
+            return True
+        if has_mod and has_head:
+            return True
+    return False
+
+
+_HIRA67 = ("および", "ならびに", "または", "併せて", "あわせて",
+           "とともに", "に加えて", "を通じて", "に当たり",
+           "に際し", "を踏まえ", "に伴い", "に応じて", "に基づき",
+           "に関して", "について", "に対して", "により",
+           "によって", "をもって", "を用いて", "における",
+           "に関する", "として", "その他の", "その他", "する",
+           "した", "される", "された", "かつ", "の", "に", "へ",
+           "を", "が", "は", "も", "と", "で")
+
+
+def _prose_like67(core):
+    h = "".join(re.findall(r"[ぁ-ん]+", core))
+    for a in sorted(_HIRA67, key=len, reverse=True):
+        h = h.replace(a, "")
+    return bool(h)
+
+
+def _extra_element_stop67(s, depth=0):
+    core = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
+    if not core or depth > 2:
+        return False
+    if core.endswith(("株式会社", "有限会社", "合同会社",
+                      "有限公司")):
+        return False
+    if re.search(r"に対する|に係る|による|への|として指定|"
+                 r"指定した", core):
+        return False
+    outer_els = _elements67(
+        _skeleton66(re.sub(r"\([^()]*\)", "", core)))
+    for inner in re.findall(r"\(([^()]*)\)", core):
+        if inner and len(core) <= 24 \
+                and _extra_element_stop67(inner, depth + 1):
+            return True
+        if inner and len(core) <= 20 and len(outer_els) <= 3 \
+                and len(_elements67(_skeleton66(inner))) <= 4 \
+                and any(k in _MOD67 + ("known",)
+                        for k, _ in outer_els) \
+                and _unexpl_pair67(
+                    _elements67(_skeleton66(inner))):
+            return True
+    if re.search(r"です|ます|である|であります|ございます|"
+                 r"おります|ください|とおり|通り|いたします|"
+                 r"なります|あります|参照", core):
+        subj = _subject64(core)
+        if subj != core:
+            if len(_elements67(_skeleton66(subj))) <= 6 \
+                    and len(_skeleton66(subj)) <= 16 \
+                    and not _prose_like67(subj) \
+                    and "、" not in subj:
+                return _extra_element_stop67(subj, depth + 1)
+            return False
+    sk = _skeleton66(core)
+    if not sk or sk.startswith(("個別開示項目", "公表市場価格")) \
+            or sk.endswith(("基準表示科目", "基準計上科目")):
+        return False
+    els = _elements67(sk)
+    kinds = [k for k, _ in els]
+    has_mod = any(k in _MOD67 for k in kinds)
+    if has_mod and (len(els) >= 3 or kinds[0] in _MOD67) \
+            and _unexpl_pair67(els):
+        pair_idx = [i for i, (k, w) in enumerate(els)
+                    if any(a not in _CHAR67 and b not in _CHAR67
+                           for a, b in zip(w, w[1:]))]
+        for i in range(len(els) - 1):
+            if els[i][1][-1:] not in _CHAR67 \
+                    and els[i + 1][1][:1] not in _CHAR67 \
+                    and re.fullmatch(r"[一-龥]", els[i][1][-1:]) \
+                    and re.fullmatch(r"[一-龥]",
+                                     els[i + 1][1][:1]):
+                pair_idx += [i, i + 1]
+        mod_idx = [i for i, k in enumerate(kinds) if k in _MOD67]
+        if len(els) > 7 and re.search(r"[ぁ-ん]", core):
+            close = False
+        elif "・" in core and len(els) > 5:
+            close = False
+        elif len(els) == 2 and core.endswith(els[1][1]):
+            close = False
+        elif kinds[-1] in _MOD67 and "の" in core \
+                and pair_idx and max(pair_idx) < len(els) - 1:
+            close = False
+        elif pair_idx and max(pair_idx) == len(els) - 1 \
+                and len(els) >= 2 and kinds[-2] in _MOD67 \
+                and core.endswith("の" + els[-1][1]):
+            close = False
+        else:
+            close = any(
+                hi - lo <= 4 or all(
+                    kinds[t] in ("known", "end", "endvar",
+                                 "kata", "decl1")
+                    for t in range(lo + 1, hi))
+                for i in pair_idx for j in mod_idx
+                for lo, hi in [(min(i, j), max(i, j))])
+        if close and (len(els) <= 5 or not _prose_like67(core)):
+            return True
+    if len(els) >= 3 and kinds[0] == kinds[1] \
+            and kinds[0] in _MOD67 \
+            and kinds[2] in ("known", "kata") \
+            and els[0][1] + els[1][1] in core \
+            and not _prose_like67(core) and "の" not in core \
+            and (len(els) <= 5 or all(
+                k in ("known", "end", "kata") for k in kinds[2:])):
+        return True
+    if has_mod and len(els) <= 7 and any(
+            k == "endvar" and len(w) == 2
+            and w[0] not in _CHAR67 for k, w in els):
+        return True
+    if _kata_stop67(core, kinds) and "・" not in core \
+            and (len(els) <= 7 or not _prose_like67(core)):
+        return True
+    m = re.fullmatch(r"(.+?)その他の(.+)",
+                     re.sub(r"\([^()]*\)", "", core))
+    if m:
+        pre, tail = m.group(1), m.group(2)
+        yels = _elements67(_skeleton66(tail))
+        pels = _elements67(_skeleton66(pre))
+        if _unexpl_pair67(yels) and len(els) <= 7 \
+                and not re.search(r"[ぁ-ん]", pre):
+            return True
+        if pels and not re.search(r"[ぁ-ん]", pre + tail) \
+                and "、" not in pre + tail:
+            if len(yels) >= 2 and all(
+                    k in ("known", "end", "endvar")
+                    for k, _ in yels) and len(els) <= 6:
+                return True
+            if len(yels) == 1 and yels[0][0] == "known" \
+                    and len(pels) >= 2 and any(
+                        k in _MOD67 for k, _ in pels):
+                return True
+    m = re.fullmatch(r"(.+)の(.+)",
+                     re.sub(r"\([^()]*\)", "", core))
+    if m and not _prose_like67(core.replace("の", "")):
+        pels = _elements67(_skeleton66(m.group(1)))
+        yels = _elements67(_skeleton66(m.group(2)))
+        pk = [k for k, _ in pels]
+        if len(yels) == 1 and yels[0][0] == "known" and pk \
+                and pk[-1] == "end" and pels[-1][1] in (
+                    "営業所", "事業", "部門", "会社", "店舗",
+                    "工場", "支店", "本社", "本部", "事業部",
+                    "営業部") and any(k in _MOD67 for k in pk) \
+                and len(pels) <= 3:
+            return True
+    return False
+
+
+
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
@@ -4557,6 +4822,8 @@ def _normal_label(text):
     if _extra_element_stop64(s):
         return False
     if _extra_element_stop66(s):
+        return False
+    if _extra_element_stop67(s):
         return False
     # 長いラベル・句点後置でも未知単位語の判定は省略しない
     # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
