@@ -3188,7 +3188,8 @@ def _whitelist_label_units(t, original=None):
             or _extra_element_stop64(m.group(1))
             or _extra_element_stop66(m.group(1))
             or _extra_element_stop67(m.group(1))
-            or _extra_element_stop68(m.group(1))) and not (
+            or _extra_element_stop68(m.group(1))
+            or _extra_element_stop69(m.group(1))) and not (
             # 日本目安（百万円）のように修飾の形で終わる名前は
             # 通常の列見出し単位後置形として通さない
             re.search(r"[安位値感的仮凡約概]$|[感的][A-Z0-9]$", m.group(1))
@@ -3216,6 +3217,7 @@ def _whitelist_label_units(t, original=None):
             _extra_element_stop66(m.group(1)) and not \
             _extra_element_stop67(m.group(1)) and not \
             _extra_element_stop68(m.group(1)) and not \
+            _extra_element_stop69(m.group(1)) and not \
             re.search(r"\d$", m.group(1)) and \
             (re.fullmatch(r"[一-龥]+(?:業|上|高|額|益|損|費|計|社|部|門)[A-Z]", m.group(1))
              or re.search(r"(?:高|額|益|損|費|原価|残高|金額|計|"
@@ -5040,6 +5042,114 @@ def _extra_element_stop68(s, depth=0):
     return False
 
 
+# 次元修飾語の積み重ねと文書の頭への前置の一般形: 同種修飾
+# 要素（宣言・範囲・地理）の積み重ね、文書の頭（内訳・明細・
+# 一覧・状況・構成）に要素が2つ以上前置する形、説明できない
+# 漢字対を含む未知要素が片仮名・文書の頭と同居する形、片仮名
+# の残り字、その他・所有格の尾、括弧を外した結合形と括弧内、
+# 期間・範囲・活動・状態を表す次元修飾語が2つ積み重なり頭が
+# 続く形は止める。所有格の通常形、頭の後に述語が続く見出し、
+# 及びで並ぶ地理名、確立した複合語は通す
+_OBJECT69=set("当初 提供 制限 可能 親会社 子会社 関連 対象 会社 事業 地域 部門 店舗 工場 本社 価格 数量 金額 売上 収益 利益 費用 資産 負債 資本 株式 債券 預金 現金 商品 製品 原材料 仕掛 完成 半導体 自動車 電子 機械 化学 食品 医薬 建設 不動産 運輸 通信 情報 技術 倉庫 税金 保険 生命 損益 減価 適用".split())
+_EXTRA69=set("営業 調整 卸売 小売 継続 見通し 見通 前期 通期 四半期 中間 期初 累計 単独 合算 消去 直営 加盟 生産 廃止 推定 確定 未定 予定 通常 特殊 臨時 一般 特定 指定 運営 総務 人事 広報 法務 企画 顧客 対応 相談 連絡 代理 支配 共同 持分 帰属 実現 未実現 分析 認識 影響 集合 品目 上期 下期 前年 当年 翌期 来期 今期 昨期 年度 月次 年次 日次 週次 半期".split())
+_DIM69=(((_MOD60|_DALL60)-_TAIL62-_E60-_OBJECT69)|_EXTRA69)-_SCOPE64-_STRONG67
+_DIMWORDS69=sorted([w for w in _DIM69 if len(w)>=2],key=len,reverse=True)
+def _dim_at69(core,pos):
+    for w in _DIMWORDS69:
+        if core.startswith(w,pos): return w
+    m=re.match(r"(?:前|当|通|翌|来|今|昨|上|下|四半|半|月|年|日|週|中|累)(?:期|年|度|次|間|初|末|首|中|計)",core[pos:])
+    return m.group(0) if m and m.group(0) not in _OBJECT69 else None
+
+def _extra_element_stop69(s,depth=0):
+    core=unicodedata.normalize("NFKC",s or "").strip().rstrip("。")
+    if not core or len(core)>30 or depth>2: return False
+    if core.endswith(("株式会社","有限会社","合同会社","有限公司")): return False
+    if core in ("個別開示項目","公表市場価格"): return False
+    if re.search(r"[()（）\[\]［］{}｛｝「」『』〈〉《》〔〕]",core):
+        inners=re.findall(r"[(（\[［｛{「『〈《〔【]([^()（）\[\]［］{}｛｝「」『』〈〉《》〔〕]*)[)）\]］｝}」』〉》〕】]",core)
+        if not all(re.fullmatch(r"(注\d*|\d+|単位[:：].+|.+円相当|.+円)",i or "") for i in inners):
+            combined=re.sub(r"[()（）\[\]［］{}｛｝「」『』〈〉《》〔〕]","",core)
+            r=_extra_element_stop69(combined,depth+1)
+            if r: return True
+            for inner in inners:
+                r=_extra_element_stop69(inner,depth+1)
+                if r: return True
+                ie=_els68(inner.replace("一覧","明細"))
+                if _pair_idx68(ie) and len(inner)<=8 and "、" not in inner and (any(w in _TAIL68 for _,w in ie) or any(kk in _MOD67 for kk,_ in ie) or "その他" in inner or "の" in inner or (len(inner)>=4 and all(ch not in _CHAR67 for ch in inner))):
+                    return True
+    e=_els68(core.replace("一覧","明細")); k=[x for x,_ in e]; pidx=_pair_idx68(e)
+    for i in range(len(e)-1):
+        if k[i]==k[i+1] and k[i] in _MOD67 and e[i][1]!=e[i+1][1]:
+            if e[i][1]+e[i+1][1] not in core: continue
+            prev=e[i-1] if i else None
+            after=e[i+2] if i+2<len(e) else None
+            if prev is not None and prev[1] not in _TAIL68: continue
+            if after is not None and after[0] in ("known","unknown","code","kata")+_MOD67 and (e[i+1][1]+after[1] in core or (after[1]=="明細" and core.endswith("一覧"))):
+                return True
+            if after is None and prev is not None: return True
+            if after is None and re.search(r"(残高|収益|金額|売上高|営業利益|経常利益|純利益)$",core) and not core.endswith(e[i+1][1]):
+                return True
+            if after is None and _prose_like68(core) and re.search(r"[ぁ-ん]+$",core):
+                return True
+    for i in range(len(e)-2):
+        if k[i]==k[i+1]==k[i+2] and k[i] in _MOD67 and len({e[i][1],e[i+1][1],e[i+2][1]})>=2:
+            if k[i] in ("geo","scope") and re.search(r"及び|・|、",core): continue
+            return True
+    for i,(kk,w) in enumerate(e):
+        if w in _TAIL68 and i>=2:
+            if (("の"+w) in core or "の一覧" in core) and i==len(e)-1 and not pidx: continue
+            if re.search(re.escape(w)+r"[」』）)]?(項目|要素)?(は|が|に|に関する|について)[、,]?(以下|上記|下記|次の|とおり|通り|記載|であります|です|ます)",core): continue
+            if not pidx and re.search(re.escape(w)+r"(項目|要素)?(は|が|に|に関する|について).*(以下|上記|下記|次の|とおり|通り|記載|です|ます|であります)",core): continue
+            if re.search(re.escape(w)+r"(は|が|及び|および).*(以下|上記|下記|次の|とおり|通り|です|ます|であります)",core) and ("の"+w) in core: continue
+            if w=="構成" and i+1<len(e) and e[i+1][1]=="要素": continue
+            if ("を"+w+"する") in core or ("への該当"+w) in core: continue
+            return True
+    if pidx and len(e) in (2,3) and k[0] in ("kata","endvar") and 1 in pidx and len(e[1][1])==2 and (len(e)==2 or k[2] in ("known","end")) and not _prose_like68(core):
+        return True
+    if pidx and e and e[0][1] in _TAIL68 and len(e)<=5 and all(kk in ("known","decl","decl1","unknown") for kk in k):
+        return True
+    if len(e)==3 and e[1][1] in _TAIL68 and e[2][0]=="unknown" and len(e[2][1])==3 and e[2][1][0] not in _CHAR67 and e[2][1][2] not in _CHAR67 and k[0] in ("known","end","endvar","kata")+_MOD67:
+        return True
+    runs=re.findall(r"[ァ-ヶー]+",core)
+    if any(kk in _MOD67 for kk in k) and any(len(r)<=2 and r not in _KATA_OK and r not in _GEO65 for r in runs) and any(r in _KATA_OK or r in _GEO65 or r in ("ユニクロ","グループ") for r in runs):
+        return True
+    m=re.fullmatch(r"(.+?)(?:その他の|その他)(.+)",re.sub(r"\([^()]*\)","",core))
+    if m:
+        pre,tail=m.group(1),m.group(2)
+        if re.fullmatch(r"[ぁ-ん]+",tail): return True
+        if pidx and len(core)<=16 and not _prose_like68(core): return True
+        if pidx and len(core)<=24 and len(_els68(pre))>=3 and "の" not in pre and "、" not in core: return True
+        if len(_els68(pre))>=3 and "の" not in pre and "、" not in core and not _prose_like68(core) and len(_els68(tail.replace("一覧","明細")))<=1:
+            return True
+    m=re.fullmatch(r"(.+)の(.+)",re.sub(r"\([^()]*\)","",core))
+    if m:
+        pre,tail=m.group(1),m.group(2)
+        pe=_els68(pre); pk=[x for x,_ in pe]; te=_els68(tail.replace("一覧","明細"))
+        if "する" in pre and 2<=len(pe)<=3 and pk[0] in _MOD67 and pk[-1]=="end" and len(te)==1 and te[0][0] in _MOD67+("kata",):
+            return True
+        if len(pe)>=4 and sum(1 for _,w in pe if w in _TAIL68)>=2 and (pidx or (te and te[0][1] in _TAIL68)):
+            return True
+    pos=0
+    while True:
+        m=re.match(r"(内訳|明細|一覧|状況|構成|内容)",core[pos:])
+        if not m: break
+        pos+=len(m.group(0))
+    w1=_dim_at69(core,pos)
+    if w1:
+        p2=pos+len(w1)
+        conj=re.match(r"(および|ならびに|または|かつ)",core[p2:])
+        if conj: p2+=len(conj.group(0))
+        w2=_dim_at69(core,p2)
+        if w2 and not (w1=="年度" and w2 in ("期首","期末","期初","期中")) and w1+w2 not in _NOUN62|_TAIL62|_KNOWN67:
+            rest=core[p2+len(w2):]
+            if rest=="" and pos>0: return True
+            if re.fullmatch(r"(合計|資産|利益|価格|残高|収益|金額|内訳|明細|一覧|状況|構成)",rest): return True
+            if re.fullmatch(r"[へをがはもでにの](内訳|明細|一覧|状況|構成)",rest): return True
+            if rest=="見通し": return True
+            if len(rest)==2 and all(ch not in _CHAR67 for ch in rest): return True
+    return False
+
+
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
@@ -5060,6 +5170,8 @@ def _normal_label(text):
     if _extra_element_stop67(s):
         return False
     if _extra_element_stop68(s):
+        return False
+    if _extra_element_stop69(s):
         return False
     # 長いラベル・句点後置でも未知単位語の判定は省略しない
     # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
