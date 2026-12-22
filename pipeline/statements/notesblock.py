@@ -3189,7 +3189,8 @@ def _whitelist_label_units(t, original=None):
             or _extra_element_stop66(m.group(1))
             or _extra_element_stop67(m.group(1))
             or _extra_element_stop68(m.group(1))
-            or _extra_element_stop69(m.group(1))) and not (
+            or _extra_element_stop69(m.group(1))
+            or _extra_element_stop70(m.group(1))) and not (
             # 日本目安（百万円）のように修飾の形で終わる名前は
             # 通常の列見出し単位後置形として通さない
             re.search(r"[安位値感的仮凡約概]$|[感的][A-Z0-9]$", m.group(1))
@@ -3218,6 +3219,7 @@ def _whitelist_label_units(t, original=None):
             _extra_element_stop67(m.group(1)) and not \
             _extra_element_stop68(m.group(1)) and not \
             _extra_element_stop69(m.group(1)) and not \
+            _extra_element_stop70(m.group(1)) and not \
             re.search(r"\d$", m.group(1)) and \
             (re.fullmatch(r"[一-龥]+(?:業|上|高|額|益|損|費|計|社|部|門)[A-Z]", m.group(1))
              or re.search(r"(?:高|額|益|損|費|原価|残高|金額|計|"
@@ -5150,6 +5152,291 @@ def _extra_element_stop69(s,depth=0):
     return False
 
 
+# 要素の積み重ねと説明できない漢字対の残りの一般形: 長い散文は
+# 通し、説明できない漢字対が片仮名・文書の頭に隣接する形、短い
+# ラベルの末尾、長い非散文の要素列、同種修飾要素の積み重ね、
+# 文書の頭（内訳・明細・一覧・状況・構成・内容）への2要素以上
+# の前置、その他・所有格でするを含む前部、次元修飾語の積み重
+# なりに頭や説明できない尾が続く形、対象名詞と次元修飾語に
+# 合計・事業が続く形、片仮名の残り字、括弧を外した結合形と
+# 括弧内、確立した複合語にの・その他が続く形は止める。及びで
+# 並ぶ地理名、所有格の通常形、同一語の通常形は通す
+_DIM70 = set("予算 実績 見通し 見通 前期 当期 通期 四半期 中間 期末 期初 累計 単独 合算 調整 消去 全社 直営 加盟 卸売 小売 製造 物流 研究 開発 管理 営業 生産 購買 輸出 輸入 新規 既存 継続 廃止 譲渡 合併 分割 設立 解散 清算 増資 減資 借入 返済 投資 融資 保証 担保 引当 償却 評価 換算 表示 計上 算定 推定 確定 未定 予定 計画 目標 基準 標準 通常 特殊 臨時 経常 特別 一般 特定 指定 重要 主要 上期 下期 前年 当年 翌期 来期 今期 昨期 年度 月次 年次 日次 週次 半期 前年度 当年度 上半期 下半期 当四半期 前四半期 当月次 前年次 当期初 前期末".split())
+_DIMWORDS70 = sorted(_DIM70, key=len, reverse=True)
+_OBJ70 = sorted(set("売上 収益 利益 費用 資産 負債 資本 株式 預金 現金 商品 製品 価格 金額 事業 会社 部門 地域 店舗 工場".split()), key=len, reverse=True)
+_TAIL70 = _TAIL68 | {"内容"}
+_SEP70 = r"(?:の|・|、|と|や|及び|および|ならびに|または|かつ|[ぁ-ん]{1,3}|[一-龥])?"
+_HEAD70 = r"(合計|総額|残高|事業|部門|会社|営業所|費用|内訳|明細|一覧|状況|構成|内容|資産|利益|価格|収益|金額)"
+
+
+def _dim_at70(core, pos):
+    for w in _DIMWORDS70:
+        if core.startswith(w, pos):
+            return w
+    return None
+
+
+def _unexpl_run70(els):
+    out, run = [], []
+
+    def flush(run):
+        if run and sum(1 for i in run for ch in els[i][1]
+                       if ch not in _CHAR67
+                       and re.fullmatch(r"[一-龥]", ch)) >= 2:
+            out.extend(run)
+
+    for i, (k, w) in enumerate(els):
+        if k == "unknown":
+            run.append(i)
+        else:
+            flush(run)
+            run = []
+    flush(run)
+    return out
+
+
+def _extra_element_stop70(s, depth=0):
+    core = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
+    if not core or depth > 3:
+        return False
+    if core in ("個別開示項目", "公表市場価格"):
+        return False
+    if re.search(r"[()（）\[\]［］{}｛｝「」『』〈〉《》〔〕\u3010\u3011]", core):
+        inners = re.findall(
+            r"[(（\[［｛{「『〈《〔\u3010]([^()（）\[\]［］{}｛｝「」『』〈〉《》〔〕\u3010\u3011]*)[)）\]］｝}」』〉》〕\u3011]",
+            core)
+
+        def is_unit(i):
+            return bool(re.fullmatch(
+                r"(注\d*|\d+|単位[:：].+|.+円相当|.+円|百万円|千円|万円|円|%|％|収益|損失|△損失)",
+                i or ""))
+
+        bad = [i for i in inners if not is_unit(i)]
+        if bad and len(core) <= 24:
+            combined = re.sub(
+                r"[()（）\[\]［］{}｛｝「」『』〈〉《》〔〕\u3010\u3011]", "", core)
+            if _extra_element_stop70(combined, depth + 1):
+                return True
+            for inner in bad:
+                if _extra_element_stop70(inner, depth + 1):
+                    return True
+                ie = _els68(inner.replace("、", "").replace("一覧", "明細"))
+                if _unexpl_run70(ie) and any(w in _TAIL70 for _, w in ie):
+                    return True
+        core = re.sub(
+            r"[(（\[［｛{「『〈《〔\u3010][^()（）\[\]［］{}｛｝「」『』〈〉《》〔〕\u3010\u3011]*[)）\]］｝}」』〉》〕\u3011]",
+            "", core)
+        if not core:
+            return False
+    for comp in ("個別開示項目", "公表市場価格"):
+        if core.startswith(comp) and core[len(comp):] in ("の", "その他"):
+            return True
+    if len(core) > 24 and _prose_like68(core):
+        return False
+    e = _els68(core.replace("一覧", "明細"))
+    k = [x for x, _ in e]
+    pidx = _unexpl_run70(e)
+    if pidx and not _prose_like68(core) and len(e) >= 9 and all(
+            kk in _MOD67 + ("known", "end", "endvar", "kata")
+            or ii in pidx for ii, kk in enumerate(k)):
+        return True
+    if pidx and len(e) <= 6 and len(core) <= 24:
+        i, j = pidx[0], pidx[-1]
+        left = e[i - 1] if i else None
+        right = e[j + 1] if j + 1 < len(e) else None
+        runlen = sum(len(e[t][1]) for t in pidx)
+        if left and (left[0] == "kata" or left[1] in _TAIL70
+                     or left[1] == "グループ") and runlen <= 4 \
+                and "及び" not in core and "および" not in core:
+            return True
+        if right and right[1] in _TAIL70 and runlen <= 4 \
+                and (e[j][1] + "の" + right[1]) not in core \
+                and "の" not in core[:core.find(e[i][1])
+                                      if e[i][1] in core else len(core)]:
+            return True
+        if j == len(e) - 1 and 3 <= len(e) <= 4 and left \
+                and (runlen <= 2 or core.endswith(
+                    ("有限公司", "株式会社", "有限会社", "合同会社"))) \
+                and (left[1] in _TAIL70 or left[1] in ("合計", "総額")
+                     or any(w in _DIM70 for _, w in e[:i])
+                     or any(kk in _MOD67 for kk in k[:i])
+                     or (len(e) == 3
+                         and k[0] in ("known", "endvar", "code")
+                         and k[1] in ("known", "endvar", "code"))) \
+                and not _prose_like68(core):
+            return True
+        if right and right[0] == "end" and len(e) >= 4 \
+                and (any(w in _DIM70 for _, w in e[:i])
+                     or re.search(
+                         r"に対する|に関する|を用いて|に係る|による|を踏まえ|に伴|に応じ|に基づ|に際し|に当たり|を示す|を表す|と定める",
+                         core)):
+            return True
+    if len(core) <= 24 and len(e) >= 3 \
+            and any(kk == "kataunk" for kk in k) \
+            and any(kk in _MOD67 for kk in k) \
+            and (any(kk == "kata" for kk in k)
+                 or any(w.startswith("グループ")
+                        for kk, w in e if kk == "kataunk")) \
+            and k[-1] in ("end", "known"):
+        return True
+    for i in range(len(e) - 1 if len(core) <= 24
+                   or not re.search(r"[ぁ-ん]", core) else 0):
+        j = i + 1
+        if k[i] in _MOD67 and k[j] == "unknown" \
+                and len(e[j][1]) == 1 and j + 1 < len(e) \
+                and k[j + 1] == k[i]:
+            if (j + 2 < len(e)
+                    and k[j + 2] in ("known", "end", "endvar")) \
+                    or re.search(r"(残高|合計|売上高|営業利益|収益|金額)$",
+                                 core):
+                return True
+            continue
+        if k[i] == k[j] and k[i] in _MOD67:
+            w1, w2 = e[i][1], e[j][1]
+            m = re.search(
+                re.escape(w1)
+                + r"(の|・|、|と|や|及び|および|ならびに|または|かつ|における|において)"
+                + re.escape(w2), core)
+            sep = m.group(1) if m else None
+            after = e[j + 1] if j + 1 < len(e) else None
+            if sep in ("における", "において"):
+                continue
+            if sep in ("及び", "および", "ならびに"):
+                if w1 != w2 and ((after and after[0] == "known")
+                                 or re.search(r"(残高|合計)$", core)):
+                    return True
+                continue
+            if i >= 1 and k[i - 1] != "decl1" and w1 + w2 in core \
+                    and ((after and j + 1 == len(e) - 1
+                          and after[0] in ("known", "end",
+                                           "endvar", "kata"))
+                         or re.search(
+                             r"(残高|合計|売上高|営業利益|収益|金額)$", core)
+                         or (not after and w1 in _DECL63
+                             and w2 in _DECL63 and len(e) >= 4)):
+                return True
+            if sep and ((after
+                         and after[1] in _TAIL70 | {"合計", "残高"})
+                        or re.search(r"(残高|合計)$", core)):
+                return True
+            if after and after[0] == "known" \
+                    and after[1] in _TAIL70 | {"合計"}:
+                return True
+            if w1 == w2 and (w1 + w2 in core or sep) and (i >= 1 or after):
+                return True
+    if len(core) <= 24:
+        for i, (kk, w) in enumerate(e):
+            if w in _TAIL70 and i >= 2:
+                if "および" in core or "及び" in core:
+                    continue
+                wpos = core.find(w)
+                if wpos > 0 and "の" in core[:wpos]:
+                    continue
+                if any(kk == "unknown" for kk in k[:i]) and not (
+                        i >= 2 and k[0] == k[1] and k[0] in _MOD67):
+                    continue
+                if w == "内容":
+                    if "な" in core[:wpos]:
+                        continue
+                    pre2 = i == 2 and (
+                        (k[0] in _MOD67 and k[1] in ("kata", "end"))
+                        or (e[0][1] in _TAIL70 and e[1][1] in _TAIL70))
+                    if not (any(x in _DIM70 for _, x in e[:i])
+                            or (i >= 2 and k[i - 2] == k[i - 1]
+                                and k[i - 1] in _MOD67)
+                            or pidx or pre2):
+                        continue
+                poss = ("の" + w) in core \
+                    or (w == "明細" and "の一覧" in core)
+                if poss and not pidx:
+                    if i == len(e) - 1:
+                        continue
+                    if re.search(re.escape(w)
+                                 + r"(は|が|に|に関する|について)", core) \
+                            or (w == "明細"
+                                and re.search(r"一覧(は|が|に)", core)):
+                        continue
+                return True
+    m = re.fullmatch(r"(.+?)(?:その他の|その他)(.+)", core)
+    if m and ("する" in m.group(1) or "している" in m.group(1)) \
+            and len(_els68(m.group(1).replace("一覧", "明細"))) == 2 \
+            and len(_els68(m.group(2).replace("一覧", "明細"))) == 1:
+        return True
+    m = re.fullmatch(r"(.+)の(.+)", core)
+    if m and re.search(r"する|している", m.group(1)) \
+            and "に関する" not in m.group(1) and len(core) <= 18:
+        pe = _els68(m.group(1).replace("一覧", "明細"))
+        if 2 <= len(pe) <= 3 \
+                and all(kk != "unknown" for kk, _ in pe) \
+                and (pe[-1][0] == "end" or pe[-1][1] == "合計") \
+                and len(_els68(m.group(2).replace("一覧", "明細"))) == 1:
+            return True
+    if len(core) <= 12 and len(e) >= 2 \
+            and all(kk in ("known", "end") for kk in k) \
+            and re.fullmatch(r"[^ぁ-ん]+[ぁ-ん]{2}", core) \
+            and core[-2:] not in ("への", "には", "では", "とは", "から",
+                                  "まで", "より", "ので", "のに", "へは"):
+        return True
+    if len(core) <= 16 and re.search(r"状況[ぁ-ん]{2}$", core) \
+            and core[-2:] not in ("への", "には", "では", "とは", "から",
+                                  "まで", "より", "ので", "のに", "へは",
+                                  "である", "します"):
+        return True
+    for pos in range(len(core)):
+        w1 = _dim_at70(core, pos)
+        if not w1:
+            continue
+        p2 = pos + len(w1)
+        msep = re.match(_SEP70, core[p2:])
+        cand = [p2] + ([p2 + len(msep.group(0))]
+                       if msep and msep.group(0) else [])
+        cand = [c for c in cand if c == p2 or not (
+            len(core[p2:c]) == 1 and core[p2] in _CHAR67
+            and core[p2] not in "非未不")]
+        p3 = next((c for c in cand if _dim_at70(core, c)
+                   or any(core.startswith(o, c) for o in _OBJ70)),
+                  cand[-1])
+        w2 = _dim_at70(core, p3)
+        if w2 and not (w1 == "年度"
+                       and w2 in ("期首", "期末", "期初", "期中")):
+            rest = core[p3 + len(w2):]
+            if re.match(r"(?:の|・|、|[ぁ-ん]{1,3})?" + _HEAD70, rest) \
+                    and not (core[p2:p3] == "の" and "の" in rest):
+                return True
+            if pos == 0 and rest and len(rest) >= 2 \
+                    and len(core) <= 18 \
+                    and re.fullmatch(r"[一-龥ぁ-んA-Za-z0-9・、]+", rest) \
+                    and not re.match(r"(費|額|金|率|高|益|損)", rest):
+                re_els = _els68(rest.replace("一覧", "明細"))
+                if _unexpl_run70(re_els) \
+                        or re.fullmatch(r"[ぁ-ん]{2,}|[A-Za-z0-9]{2,}",
+                                        rest) \
+                        or (len(rest) == 2
+                            and any(ch not in _CHAR67 for ch in rest)
+                            and rest not in _KNOWN67):
+                    return True
+            if not rest and pos > 0 \
+                    and core[:pos].endswith(tuple(_TAIL70)):
+                return True
+        for o in _OBJ70:
+            if pos == 0 and core.startswith(o, p3):
+                if re.match(r"(合計|事業)", core[p3 + len(o):]):
+                    return True
+                break
+    for o in _OBJ70:
+        if core.startswith(o, 0):
+            p2 = len(o)
+            msep = re.match(_SEP70, core[p2:])
+            cand = [p2] + ([p2 + len(msep.group(0))]
+                           if msep and msep.group(0) else [])
+            p3 = next((c for c in cand if _dim_at70(core, c)), cand[-1])
+            w = _dim_at70(core, p3)
+            if w and re.match(r"(合計|事業)", core[p3 + len(w):]):
+                return True
+            break
+    return False
+
+
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
@@ -5172,6 +5459,8 @@ def _normal_label(text):
     if _extra_element_stop68(s):
         return False
     if _extra_element_stop69(s):
+        return False
+    if _extra_element_stop70(s):
         return False
     # 長いラベル・句点後置でも未知単位語の判定は省略しない
     # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
