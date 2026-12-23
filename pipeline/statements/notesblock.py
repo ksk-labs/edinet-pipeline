@@ -3194,7 +3194,8 @@ def _whitelist_label_units(t, original=None):
             or _extra_element_stop71(m.group(1))
             or _extra_element_stop72(m.group(1))
             or _extra_element_stop73(m.group(1))
-            or _extra_element_stop74(m.group(1))) and not (
+            or _extra_element_stop74(m.group(1))
+            or _extra_element_stop75(t)) and not (
             # 日本目安（百万円）のように修飾の形で終わる名前は
             # 通常の列見出し単位後置形として通さない
             re.search(r"[安位値感的仮凡約概]$|[感的][A-Z0-9]$", m.group(1))
@@ -3228,6 +3229,7 @@ def _whitelist_label_units(t, original=None):
             _extra_element_stop72(m.group(1)) and not \
             _extra_element_stop73(m.group(1)) and not \
             _extra_element_stop74(m.group(1)) and not \
+            _extra_element_stop75(m.group(1)) and not \
             re.search(r"\d$", m.group(1)) and \
             (re.fullmatch(r"[一-龥]+(?:業|上|高|額|益|損|費|計|社|部|門)[A-Z]", m.group(1))
              or re.search(r"(?:高|額|益|損|費|原価|残高|金額|計|"
@@ -7123,6 +7125,653 @@ def _extra_element_stop74(s, depth=0):
 
 
 
+
+# 修飾要素の積み重ね（頭名詞なしで集計尾辞・新見出し語に
+# 連なる形、見出し語の前置形）、カタカナ分野語と海外都市名
+# の積み重ね、接続詞・の連鎖、としての・における等の中間
+# 要素、単位換算括弧の悪用形と単位のみ括弧、複合語の前置・
+# 後置、長散文への埋め込み、丁寧な所有格を位置と文法の
+# 一般形で止める。頭名詞で終わる複合名詞、地理名の接続形、
+# 単位括弧の通常形、研究開発部門等の確立形は通す
+_DECL75 = set("申告 開示 公表 決済 報告 調査 取得 売却 購入 販売 取引 契約 発行 配当 提出 届出 承認 許可 登録 申請 請求 支払 受取 貸付 借入 返済".split())
+_SCOPE75 = set("連結 個別 日本 海外 産業 金融 国内 市場 単体 本社 支社 全店 国外 域内 域外 全社".split())
+_GEO75 = set("アジア ヨーロッパ アメリカ オセアニア アフリカ ユーラシア 中東 北米 南米 欧州 米国 英国 中国 韓国 台湾 香港 北海道 東北 関東 中部 近畿 四国 九州 沖縄 東京 大阪 名古屋 福岡 札幌 仙台 広島 京都".split())
+_DIM75 = set("予算 実績 見通し 見通 前期 当期 通期 四半期 中間 期末 期初 累計 単独 合算 調整 消去 直営 加盟 卸売 小売 製造 物流 研究 開発 管理 営業 生産 購買 輸出 輸入 新規 既存 継続 廃止 譲渡 合併 分割 設立 解散 清算 増資 減資 投資 融資 保証 担保 引当 償却 評価 換算 表示 計上 算定 推定 確定 未定 予定 計画 目標 基準 標準 通常 特殊 臨時 経常 特別 一般 特定 指定 重要 主要 上期 下期 前年 当年 翌期 来期 今期 昨期 年度 月次 年次 日次 週次 半期 前年度 当年度 上半期 下半期 当四半期 前四半期 当月次 前年次 当期初 前期末 月額 年額 日額 週額 月末 月初 年末 年初 前月 当月 翌月 前週 当週 単年 累年 半期末 四半期末 年度末".split())
+
+_METRIC75 = set("金額 数量 件数 人数 台数 割合 比率 原価 粗利 営業利益 経常利益 売上高 売上原価 販管費 現金 預金 売上 収益 利益 費用 資産 負債 資本 株式 商品 製品 価格 単価 収入".split())
+_HEAD75 = set("合計 総額 残高 事業 部門 会社 営業所 費用 内訳 明細 一覧 状況 構成 内容 資産 利益 価格 収益 金額 項目 科目 店舗 工場 支店 拠点 施設 窓口 部署 組織 内訳書 明細書 一覧表 状況表 構成比".split())
+_OBJ75 = set("売上 収益 利益 費用 資産 負債 資本 株式 預金 現金 商品 製品 価格 金額 地域 店舗 工場 部門 会社 事業".split())
+_KATA75 = set("ネットワーク セグメント システム サービス グループ デジタル ソリューション テクノロジー ロボット メディア ブランド ホテル エネルギー クラウド プラットフォーム モバイル オンライン コンテンツ ヘルスケア フィンテック ロジスティクス マーケティング サブスクリプション エレクトロニクス フランチャイズ ユニクロ トレード".split())
+_MOD75 = _DECL75 | _SCOPE75 | _GEO75 | _DIM75
+_MOD75 |= set("分析 監査 検査 審査 認定 判定 決定 決議 合意 締結 解約 更新 中止 開始 終了 完了 着手 竣工 開業 閉店 出店 退店 採用 退職 転勤 出向 昇進 賞与 昇給 降給 懲戒 表彰 税務 法務 人事 総務 経理 財務 企画 技術 品質 安全 環境 情報 通信 電力 鉄道 航空 海運 倉庫 不動産 建設 土木 化学 医薬 食品 飲料 衣料 家電 自動車 機械 電機 精密 素材 金属 鉱業 農業 水産 教育 医療 福祉 介護 観光 宿泊 飲食 広告 出版 印刷 放送 映画 神奈川 埼玉 千葉 兵庫 静岡 新潟 長野 岐阜 群馬 栃木 茨城 岡山 熊本 鹿児島 奈良 滋賀 山口 愛媛 長崎 青森 岩手 秋田 山形 福島 ドイツ フランス イタリア スペイン カナダ インド ブラジル メキシコ ロシア ベトナム タイ マレーシア シンガポール フィリピン ポーランド オランダ".split())
+_MOD75 |= set("降雨 降雪 積雪 猛暑 厳寒 台風 地震 津波 洪水 日照 湿度 気圧 気温 水温 風速 潮位 野球 柔道 剣道 相撲 水泳 陸上 体操 卓球 羽球 排球 籠球 庭球 弓道 馬術 射撃 登山 演奏 合唱 独唱 管弦 打楽 弦楽 声楽 舞踊 演劇 絵画 彫刻 陶芸 書道 茶道 華道 俳句 米穀 小麦 大豆 野菜 果実 牛肉 豚肉 鶏肉 魚介 調味 香辛 甘味 塩分 糖分 脂質 蛋白 血圧 脈拍 体温 呼吸 睡眠 栄養 筋力 骨格 関節 神経 血管 心臓 肝臓 腎臓 胃腸 皮膚 国語 算数 理科 社会 英語 数学 物理 生物 地学 歴史 地理 倫理 政治 美術 音楽 体育 横浜 神戸 川崎 北九州 浜松 相模原 船橋 八王子 川口 姫路 松山 東大阪 西宮 世田谷 大田 足立 オーストリア スイス ベルギー デンマーク ノルウェー スウェーデン フィンランド アイルランド ポルトガル ギリシャ トルコ エジプト ナイジェリア ケニア アルゼンチン チリ 重量 容積 面積 体積 速度 温度 濃度 密度 粘度 硬度 光度 音量 電圧 電流 抵抗 周波 メタバース ドローン ゲノム プロテイン カーボン アンモニア リチウム コバルト ニッケル チタン シリコン グラフェン".split())
+_METRIC75 |= set("重量 容積 面積 体積 速度 温度 濃度 密度 粘度 硬度 光度 音量 電圧 電流 抵抗 周波".split())
+_OBJ75 |= set("重量 容積 面積 体積 速度 温度 濃度 密度 粘度 硬度 光度 音量 電圧 電流 抵抗 周波".split())
+_HEAD75 |= set("総計 小計 平均 最大 最小 上限 下限 推移 変動 増減 差額 残額".split())
+_KATA75 |= set("オーストリア スイス ベルギー デンマーク ノルウェー スウェーデン フィンランド アイルランド ポルトガル ギリシャ トルコ エジプト ナイジェリア ケニア アルゼンチン チリ メタバース ドローン ゲノム プロテイン カーボン アンモニア リチウム コバルト ニッケル チタン シリコン グラフェン".split())
+_GEO75 = _GEO75 | set("神奈川 埼玉 千葉 兵庫 静岡 新潟 長野 岐阜 群馬 栃木 茨城 岡山 熊本 鹿児島 奈良 滋賀 山口 愛媛 長崎 青森 岩手 秋田 山形 福島 ドイツ フランス イタリア スペイン カナダ インド ブラジル メキシコ ロシア ベトナム タイ マレーシア シンガポール フィリピン ポーランド オランダ 横浜 神戸 川崎 北九州 浜松 相模原 船橋 八王子 川口 姫路 松山 東大阪 西宮 世田谷 大田 足立 オーストリア スイス ベルギー デンマーク ノルウェー スウェーデン フィンランド アイルランド ポルトガル ギリシャ トルコ エジプト ナイジェリア ケニア アルゼンチン チリ".split())
+_MOD75 |= set("船舶 車両 道路 橋梁 港湾 空港 駅舎 線路 隧道 踏切 信号 標識 駐車 貨物 野鳥 昆虫 哺乳 爬虫 両生 魚類 貝類 甲殻 家畜 猛獣 珍獣 害虫 益虫 渡鳥 海獣 霊長 惑星 恒星 彗星 流星 日食 月食 銀河 星雲 衛星 軌道 重力 引力 磁場 電場 波長 振幅 酸素 水素 窒素 炭素 硫黄 塩素 弗素 臭素 沃素 燐酸 硫酸 塩酸 硝酸 酢酸 乳酸 尿酸 赤色 青色 緑色 黄色 紫色 桃色 灰色 茶色 黒色 白色 金色 銀色 銅色 藍色 朱色 橙色 帽子 手袋 靴下 外套 着物 洋服 制服 作業着 水着 寝巻 下着 上着 背広 礼服 喪服 軍服 沼津 磐田 焼津 藤枝 掛川 袋井 島田 裾野 豊橋 岡崎 春日井 豊田 刈谷 安城 西尾 蒲郡 圧力 流量 回転 振動 騒音 照度 明度 彩度 弾性 塑性 靭性 脆性 透水 含水 比重 屈折 バイオマス ペロブスカイト ワクチン センサー サーバー アルゴリズム データベース ソフトウェア ハードウェア クラウド プラットフォーム ロボット".split())
+_METRIC75 |= set("圧力 流量 回転 振動 騒音 照度 明度 彩度 弾性 塑性 靭性 脆性 透水 含水 比重 屈折 個数".split())
+_OBJ75 |= set("圧力 流量 回転 振動 騒音 照度 明度 彩度 弾性 塑性 靭性 脆性 透水 含水 比重 屈折".split())
+_HEAD75 |= set("累計 合算 集計 概算 試算 換算 概数 約数 実数 個数 件数 台数".split())
+_KATA75 |= set("ペルー コロンビア ベネズエラ ウクライナ チェコ ハンガリー ルーマニア ブルガリア クロアチア セルビア スロバキア リトアニア ラトビア エストニア スロベニア バイオマス ペロブスカイト ワクチン センサー サーバー アルゴリズム データベース ソフトウェア ハードウェア".split())
+_MOD75 |= set("ペルー コロンビア ベネズエラ ウクライナ チェコ ハンガリー ルーマニア ブルガリア クロアチア セルビア スロバキア リトアニア ラトビア エストニア スロベニア".split())
+_GEO75 |= set("沼津 磐田 焼津 藤枝 掛川 袋井 島田 裾野 豊橋 岡崎 春日井 豊田 刈谷 安城 西尾 蒲郡 ペルー コロンビア ベネズエラ ウクライナ チェコ ハンガリー ルーマニア ブルガリア クロアチア セルビア スロバキア リトアニア ラトビア エストニア スロベニア".split())
+_COMPOUND75 = {"日本国内", "国内海外", "連結個別", "基準表示", "産業金融", "発行株式", "金融費用", "金融資産", "営業収益", "売上収益", "販売取引", "一般管理", "年度期末", "香港中国", "国内不動産"}
+_VOCAB75 = {}
+for cls, pool in (("mod", _MOD75), ("metric", _METRIC75), ("head", _HEAD75), ("obj", _OBJ75), ("kata", _KATA75)):
+    for w in pool:
+        _VOCAB75.setdefault(w, set()).add(cls)
+_WORDS75 = sorted(_VOCAB75, key=len, reverse=True)
+_SEP_OK75 = re.compile(r"^(?:[/／\-－&＆:：+＋~〜～|｜*＊=＝_＿;；・、\s.…‥]{1,3}|、の|の、)$")
+_PRED75 = re.compile(r"(?:は|こそ|さえ|まで|だけ|のみ|につきましては|の詳細は|に示した|で示す)?(?:以下|下記|左記|右記|別記|注記|上記|次|次の|以下に|次に|下表|別表|上表|次表|添付|以下の表に示す|下記の表|以下の表|別紙|添付資料|右表|左表|次頁|前頁|本表)?の?(?:とおり|通り)(?:です|であります|となります|とします|とみなします|であった|だ|でございます|でございました)?$")
+_NAADJ75 = re.compile(r"^(?:主要な|重要な|主な|大きな|小さな|新たな|主要的な|一般的な|具体的な|特定の|一定の|僅少な|顕著な|僅かな|大幅な|著しい|主たる|大きい|小さい|新しい|古い|多くの|少ない|顕著なる|主要なる|重要なる|新たなる|格別な|特段の|相当な|十分な|過大な|過小な|急激な|緩やかな|堅調な|軟調な|目覚ましい|際立った|突出した|顕在化した|潜在的な|構造的な|循環的な|季節的な|一時的な|恒常的な|例外的な|限定的な|包括的な)")
+
+
+_BYFIRST75 = {}
+for _w in _WORDS75:
+    _BYFIRST75.setdefault(_w[0], []).append(_w)
+
+
+def _tokens75(core):
+    out, i, n = [], 0, len(core)
+    while i < n:
+        w = next((w for w in _BYFIRST75.get(core[i], ())
+                  if core.startswith(w, i)), None)
+        if w:
+            out.append((i, i + len(w), w, _VOCAB75[w]))
+            i += len(w)
+        else:
+            i += 1
+    return out
+
+
+
+_CHAR75 = set("千捨四五佐川急伊藤忠雇次帳含欠注与概値使因倒授齢活至幹該礎勘素段際短訂降満諸殺力針伴致回感土占戻喪扱獲面累座採編止転賃今超乏例複幅邦指号毎元補独展納正母義執索判燃弧晒始列偶則角具暫被倍我速都併陣追議渉少進源免似銭円潜光低訴修泉途足停希薄考慮助言観察断直接大避行価決生先国健鉄油脂定枠最銘柄作翌釈近百万了由催普安置強参終討反映味早図階層遡像診履到携択律装復意選但滞問題兆候厚思較盤家纂欄協起留探兼松便天互耗波必難訟荷心述趣旨轄仲依億粧武田夢界豪創順籍群縮遅側令把握読空徴貢献府輪摘埋蔵著何慣乗身脱僅賞否瞭維任充軽微優款極望悪陥援踏措語災多石頼違滅功滑削淡船舶競争寄繊航衣築離劣裁散抑視是禁透良好妥秩序善防衛堅搬捗雑吸搭脆弱拡易狙")
+
+
+def _seqs75(core):
+    toks = _tokens75(core)
+    out, cur = [], []
+    for t in toks:
+        if cur:
+            gap = core[cur[-1][1]:t[0]]
+            if gap == "" or _SEP_OK75.match(gap):
+                cur.append(t)
+                continue
+            out.append(cur)
+        cur = [t]
+    if cur:
+        out.append(cur)
+    return toks, out
+
+
+def _stack_seq75(seq, core):
+    # whole sequence: >=2 mods (or metric/mod mix) + head/metric end
+    if len(seq) < 3:
+        return None
+    words = [t[2] for t in seq]
+    cls = [t[3] for t in seq]
+    if not (cls[-1] & {"head", "metric"}):
+        return None
+    if any(a + b in _COMPOUND75 for a, b in zip(words, words[1:])) \
+            and not (len(seq) >= 4 and all(
+                c & {"metric", "obj"} for c in cls[:-1])):
+        return None
+    if words[0] + words[1] == "研究開発" and words[-1] in ("部門", "事業", "費用"):
+        return None
+    mods = sum("mod" in c for c in cls[:-1])
+    if mods >= 2 and all(c & {"mod", "metric", "obj"} for c in cls[:-1]):
+        return "stack:" + "".join(words)
+    if mods == 1 and len(seq) >= 4 \
+            and all(c & {"mod", "metric", "obj"} for c in cls[:-1]) \
+            and any(c & {"metric", "obj"} for c in cls[:-1]):
+        return "mix:" + "".join(words)
+    if len(seq) >= 3 and all("kata" in c for c in cls[:-1]) \
+            and words[-1] == "内容":
+        return "kata-stack:" + "".join(words)
+    if all("metric" in c or "obj" in c for c in cls[:-1]) \
+            and (len(seq) >= 4 or (len(seq) == 3
+                                   and words[0] not in ("売上",))):
+        return "metric:" + "".join(words)
+    return None
+
+
+def _stack_stop75(core):
+    toks, ss = _seqs75(core)
+    for seq in ss:
+        # sequence must cover whole core except seps / trailing junk
+        start, end = seq[0][0], seq[-1][1]
+        pre, post = core[:start], core[end:]
+        if pre:
+            continue
+        if "".join(t[2] for t in seq).startswith(
+                ("公表市場価格", "個別開示項目")):
+            continue
+        if post and not (re.fullmatch(
+                r"等.*|あか|の|(?:各種|諸々|各々|様々|その他|諸般|各般|色々|種々|そのほか)(?:の)?.*", post)
+                or (re.fullmatch(r"[一-龥]{1,4}", post)
+                    and len(_unk75(post, _tokens75(post))) == len(post))
+                or re.fullmatch(r"(以下|次|下記|左記|右記)に?示す", post)
+                or (len(core) <= 24 and re.match(r"[ぁ-ん]", post))):
+            continue
+        r = _stack_seq75(seq, core)
+        if r:
+            return r
+        # interleave obj/mod/obj/head etc is covered by mods>=1 mix
+    # stack-rest: mod+mod + preposition + head/metric, whole
+    m = re.fullmatch(r"(.+?)(における|に関する|に対する|への|としての|として)"
+                     r"(合計|事業|残高|総額|内訳|明細|一覧|状況|構成|内容|部門|会社|営業所|店舗|工場|支店|拠点|施設|部署|組織|項目|科目|費用)", core)
+    if m:
+        tt = _tokens75(m.group(1))
+        if len(tt) >= 2 and tt[0][0] == 0 and tt[-1][1] == len(m.group(1)) \
+                and all("mod" in t[3] for t in tt) \
+                and not any(a[2] + b[2] in _COMPOUND75
+                            for a, b in zip(tt, tt[1:])):
+            return "stack-rest:" + m.group(1)
+    return None
+
+
+def _embedded_stack75(core):
+    toks = _tokens75(core)
+    for i in range(len(toks) - 2):
+        seq = toks[i:i + 3]
+        if seq[0][1] != seq[1][0] or seq[1][1] != seq[2][0]:
+            continue
+        words = [t[2] for t in seq]
+        if "".join(words) in ("公表市場価格", "個別開示項目"):
+            continue
+        if any(a + b in _COMPOUND75 for a, b in zip(words, words[1:])):
+            continue
+        if words[0] + words[1] == "研究開発" \
+                and words[2] in ("部門", "事業", "費用"):
+            continue
+        if all("mod" in t[3] for t in seq[:2]) \
+                and seq[2][3] & {"head", "metric"}:
+            if len(core) > 24:
+                a, b = seq[0][0], seq[-1][1]
+                if not (a == 0 or b == len(core)
+                        or re.match(r"[ぁ-ん]", core[a - 1:a])
+                        or (re.match(r"[ぁ-ん]", core[b:b + 1])
+                            and core[b:b + 1] not in "はの")
+                        or any(x[1] == a for x in toks)
+                        or (a > 0 and b < len(core)
+                            and core[a - 1] + core[b]
+                            in set(_VOCAB75) | {"成績", "会計", "財政",
+                                              "状態", "経営", "分析"})):
+                    continue
+            return "emb-stack:" + "".join(words)
+    for i in range(len(toks) - 3):
+        seq = toks[i:i + 4]
+        if any(seq[j][1] != seq[j + 1][0] for j in range(3)):
+            continue
+        words = [t[2] for t in seq]
+        if any(a + b in _COMPOUND75 for a, b in zip(words, words[1:])):
+            continue
+        if all(c & {"metric", "obj"} for c in [t[3] for t in seq[:3]]) \
+                and seq[3][3] & {"head", "metric"}:
+            return "emb-metric:" + "".join(words)
+    return None
+
+
+def _unk75(core, toks):
+    cov = set()
+    for a, b, w, c in toks:
+        cov.update(range(a, b))
+    return [p for p, ch in enumerate(core)
+            if p not in cov and re.fullmatch(r"[一-龥]", ch)
+            and ch not in _CHAR67 and ch not in _CHAR75]
+
+
+def _unknown_stop75(core):
+    toks = _tokens75(core)
+    unk = _unk75(core, toks)
+    if not unk:
+        return None
+    if len(core) > 24:
+        # embedded single/pair unknown kanji in prose, only when
+        # it is the sole unexplained kanji run
+        if len(unk) <= 2 and (len(unk) == 1 or unk[1] == unk[0] + 1):
+            return "unk-long"
+        return None
+    # short: _tokens75 + unk run (+ single hiragana / digits / sep)
+    cov = set()
+    for a, b, w, c in toks:
+        cov.update(range(a, b))
+    rest = [ch for i, ch in enumerate(core)
+            if i not in cov and i not in unk]
+    if any(re.fullmatch(r"[一-龥ァ-ヶ]", ch) for ch in rest):
+        # allow unknown katakana run handled separately
+        if not re.fullmatch(r"[ァ-ヶー]+", "".join(rest)):
+            return None
+    if len(toks) < 2:
+        return None
+    if not any(c & {"head", "kata", "mod"} for _, _, _, c in toks):
+        return None
+    if len(unk) > 2 or (len(unk) == 2 and unk[1] != unk[0] + 1):
+        return None
+    return "unk-whole"
+
+
+def _kata_run75(core):
+    for a, b, w, c in _tokens75(core):
+        if "kata" not in c:
+            continue
+        m = re.fullmatch(r"([ァ-ヶー]{2,6})(合計|事業|残高|総額|内訳|明細)",
+                         core[b:])
+        if m and m.group(1) not in _KATA75:
+            return "kata-run:" + m.group(1)
+    return None
+    pre = _tokens75(m.group(1))
+    if pre and pre[-1][1] == len(m.group(1)) \
+            and any("kata" in t[3] for t in pre) \
+            and m.group(2) not in _KATA75:
+        return "kata-run:" + m.group(2)
+    return None
+
+
+_BR75 = r"[()（）\[\]［］{}｛｝「」『』〈〉《》〔〕«»‹›“”‘’\"']"
+_BRIN75 = r"[(（\[［｛{「『〈《〔【«‹“‘\"']([^()（）\[\]［］{}｛｝「」『』〈〉《》〔〕«»‹›“”‘’\"']*)[)）\]］｝}」』〉》〕】»›”’\"']"
+_BRALL75 = r"[(（\[［｛{「『〈《〔【«‹“‘\"'][^()（）\[\]［］{}｛｝「」『』〈〉《》〔〕«»‹›“”‘’\"']*[)）\]］｝}」』〉》〕】»›”’\"']"
+
+
+def _stop75base(s, depth=0):
+    core = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
+    if not core or depth > 3:
+        return None
+    if core in ("個別開示項目", "公表市場価格"):
+        return None
+    if core.endswith(("株式会社", "有限会社", "合同会社", "有限公司")):
+        return None
+    if re.search(_BR75, core):
+        inners = re.findall(_BRIN75, core)
+        def is_unit(i):
+            return bool(re.fullmatch(
+                r"(注\d*|\d+|単位[:：].+|.+円相当|.+円|百万円|千円|万円|円|%|％|収益|損失|△損失)",
+                i or ""))
+        bad = [i for i in inners if not is_unit(i)]
+        if bad and len(core) <= 24:
+            combined = re.sub(_BR75, "", core)
+            r = _stop75base(combined, depth + 1)
+            if r:
+                return "bracket-combined:" + r
+            for inner in bad:
+                r = _stop75base(inner, depth + 1)
+                if r:
+                    return "bracket-inner:" + r
+        core = re.sub(_BRALL75, "", core)
+        if not core:
+            return None
+    m = _PRED75.search(core)
+    if m and 0 < m.start() <= 20:
+        r = _stop75base(core[:m.start()], depth + 1)
+        if r:
+            return "pred-subj:" + r
+    m = _NAADJ75.match(core)
+    if m:
+        r = _stack_stop75(core[m.end():])
+        if r:
+            return "na-" + r
+    _pv = re.search(r"(?:する|した|している|される|された|できる|できない)"
+                    r"(?:明細|部門|営業所|内訳|一覧|状況|構成|内容|事業|会社|店舗|工場|支店|拠点|施設|窓口|部署|組織|項目|科目|費用)の"
+                    r"(?:合計|残高|総額|事業|部門|会社|内訳|明細|一覧|状況|構成|内容|連結|個別|項目|科目|費用|営業所|店舗|工場)",
+                    core)
+    if _pv and _pv.start() <= 4 and "に関する" not in core:
+        return "poss-verb"
+    if re.search(r"(?:する|した|している|される|された|できる|できない)"
+                 r"[ァ-ヶー]+(?:事業|部門|会社|店舗|工場)(?:事業|部門|会社|店舗|工場)の"
+                 r"(?:合計|残高|総額|事業|部門|会社|内訳|明細|一覧|状況|構成|内容|連結|個別)",
+                 core):
+        return "poss-verb-kata"
+    if len(core) > 24:
+        return _embedded_stack75(core) or _unknown_stop75(core)
+    if re.search(r"[ぁ-ん]", core) and len(core) >= 8 \
+            and core[-3] in "計業高額" \
+            and len(_unk75(core, _tokens75(core))) >= 2 \
+            and _unk75(core, _tokens75(core))[-2:] == [len(core) - 2,
+                                                           len(core) - 1]:
+        return "hira-insert"
+    toks = _tokens75(core)
+    unk = _unk75(core, toks)
+    if unk and re.search(r"その他[一-龥]している[一-龥]$", core):
+        return "sonota-unk"
+    if unk and re.search(r"(?:の[一-龥]{2}){2}$|の(?:連結|個別)の[一-龥]{2}$",
+                         core) \
+            and re.search(r"する|している", core):
+        return "poss-chain"
+    if unk and (re.search(r"[ぁ-ん]", core) or "的" in core) \
+            and _embedded_stack75(core.replace("的", "")):
+        return "stack-unk-hira"
+    return _stack_stop75(core) or _unknown_stop75(core) or _kata_run75(core)
+
+
+_UNIT75 = r"(?:[十百千万億兆]*円(?:相当)?|千株|株|年|月|日|%|％|件|人|台|倍|ポイント|ドル|ユーロ)"
+def _stop75mid(s, depth=0):
+    core = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
+    if not core or core in ("個別開示項目", "公表市場価格"):
+        return None
+    if core.endswith(("株式会社", "有限会社", "合同会社", "有限公司")):
+        return None
+    # bracket unit abuse / new bracket types (NFKC maps small forms)
+    for inner in re.findall(_BRIN75, core):
+        m = re.fullmatch(r"単位[:：](.+)", inner or "")
+        if m and not re.fullmatch(_UNIT75, m.group(1)):
+            return "unit-abuse:" + inner
+        if re.fullmatch(r"注\d+[一-龥].*", inner or ""):
+            return "note-abuse:" + inner
+        if "換算済" in (inner or ""):
+            return "unit-converted:" + inner
+    _pre = re.match(r"^[(（\[［｛{「『〈《〔【]([^()（）\[\]［］{}｛｝「」『』〈〉《》〔〕]*)[)）\]］｝}」』〉》〕】]", core)
+    if _pre and len(core) > _pre.end() and re.fullmatch(
+            r"[十百千万億兆]*円単位.*", _pre.group(1)):
+        return "unit-preposed:" + _pre.group(1)
+    if re.search(r"[﹙﹚﹛﹜﹝﹞]", s or ""):
+        inners = re.findall(r"[﹙﹛﹝]([^﹚﹜﹞]*)[﹚﹜﹞]", s or "")
+        if any(_stop75mid(i, depth + 1) or len(_unk75(i, _tokens75(i))) >= 2
+               for i in inners):
+            return "bracket-newtype"
+    # stacked elements + toshite/niokeru + element + head
+    if len(core) <= 24:
+        _m = re.fullmatch(
+            r"(.+?)(?:としての|における|に関する|に対する)(.+?)の?"
+            r"(合計|残高|総額|内訳|明細|一覧|状況|構成|内容|部門|事業|"
+            r"会社|営業所|店舗|工場|支店|拠点|施設|部署|組織|項目|科目|費用)",
+            core)
+        if _m:
+            _a, _b = _tokens75(_m.group(1)), _tokens75(_m.group(2))
+            if len(_a) >= 2 and _a[0][0] == 0 \
+                    and _a[-1][1] == len(_m.group(1)) \
+                    and all("mod" in t[3] for t in _a) \
+                    and _b and _b[0][0] == 0 \
+                    and _b[-1][1] == len(_m.group(2)) \
+                    and all("mod" in t[3] for t in _b):
+                return "stack-rest-mid74"
+    # conjunction / no-chain between elements with aggregate tail
+    # (geography + business/department tail is a normal form)
+    if len(core) <= 24 and re.search(
+            r"(?:合計|残高|内訳|総額)$", core):
+        stripped = re.sub(
+            r"および|ならびに|並びに|又は|または|若しくは|もしくは|"
+            r"或いは|あるいは|及び|と|や", "", core)
+        _tt = _tokens75(stripped)
+        _geo = len(_tt) == 3 and all(t[2] in _GEO75 for t in _tt[:-1])
+        if stripped != core and not _geo and (_stack_stop75(stripped)
+                                 or _embedded_stack75(stripped)):
+            return "conj73"
+        if core.count("の") >= 2:
+            stripped = core.replace("の", "")
+            if _stack_stop75(stripped) or _embedded_stack75(stripped):
+                return "no-chain73"
+    # new aggregate head prefixed to stacked elements
+    if len(core) <= 24:
+        tt = _tokens75(core)
+        if len(tt) >= 3 and tt[0][0] == 0 and tt[-1][1] == len(core) \
+                and tt[0][2] in ("総計", "小計", "平均", "最大", "最小",
+                                 "上限", "下限", "推移", "変動", "増減",
+                                 "差額", "残額", "累計", "合算", "集計", "概算",
+                                 "試算", "換算", "概数", "約数", "実数",
+                                 "個数", "件数", "台数") \
+                and all(t[3] & {"mod", "metric", "obj"} for t in tt[1:]) \
+                and all(tt[j][1] == tt[j + 1][0]
+                        for j in range(len(tt) - 1)):
+            return "head-prefix73"
+    # separator long / mixed / or-particle between known elements
+    if re.search(r"[/／\-－&＆:：+＋~〜～|｜*＊=＝_＿;；・、\s.…‥]{4,}", core) \
+            and _tokens75(core):
+        return "sep-long"
+    if len(core) <= 24 and re.search(
+            r"(?:又は|または|若しくは|もしくは|或いは|あるいは)", core):
+        stripped = re.sub(r"又は|または|若しくは|もしくは|或いは|あるいは",
+                          "", core)
+        if _stack_stop75(stripped) or _embedded_stack75(stripped):
+            return "sep-or"
+    # compound exemption prefix/suffix with substantial remainder
+    for comp in _COMPOUND75:
+        for rest in (core[len(comp):] if core.startswith(comp) else None,
+                     core[:-len(comp)] if core.endswith(comp) else None):
+            if rest and len(rest) >= 2 and not rest.startswith("費"):
+                if _stack_stop75(rest) or _embedded_stack75(rest) \
+                        or len(_unk75(rest, _tokens75(rest))) >= 2 \
+                        or (len(rest) == 2 and rest in _VOCAB75
+                            and _VOCAB75[rest] & {"mod", "metric"}) \
+                        or (_tokens75(rest) and _tokens75(rest)[0][0] == 0
+                            and _tokens75(rest)[-1][1] == len(rest)
+                            and len(_tokens75(rest)) >= 2
+                            and _tokens75(rest)[-1][3]
+                            & {"head", "metric"}):
+                    return "compound-rest:" + comp + "/" + rest
+            if rest and rest.startswith("費用") and len(rest) >= 6:
+                tt = _tokens75(rest[2:])
+                if tt and tt[0][0] == 0 and tt[-1][1] == len(rest) - 2 \
+                        and len(tt) >= 2 \
+                        and tt[-1][3] & {"head", "metric"}:
+                    return "compound-fee73:" + comp + "/" + rest
+    # unknown insertion: 3+ unknown kanji run, or teki+unknown
+    toks = _tokens75(core)
+    unk = _unk75(core, toks)
+    if unk:
+        runs, cur = [], [unk[0]]
+        for x in unk[1:]:
+            if x == cur[-1] + 1:
+                cur.append(x)
+            else:
+                runs.append(cur); cur = [x]
+        runs.append(cur)
+        def tokenized_head(x):
+            tt = _tokens75(x)
+            return tt and tt[0][0] == 0 and tt[-1][1] == len(x) \
+                and len(tt) >= 2 and tt[-1][3] & {"head", "metric"}
+        if any(len(r) >= 2 for r in runs) and toks:
+            if len(core) <= 24:
+                for r in runs:
+                    for i in range(len(r)):
+                        for j in range(i + 2, len(r) + 1):
+                            _cands = [core[:r[i]] + core[r[j - 1] + 1:]]
+                            if core[r[j - 1] + 1:r[j - 1] + 2] == "的":
+                                _cands.append(core[:r[i]]
+                                              + core[r[j - 1] + 2:])
+                            if core[r[i] - 1:r[i]] == "的":
+                                _cands.append(core[:r[i] - 1]
+                                              + core[r[j - 1] + 1:])
+                            if any(_stack_stop75(x) or tokenized_head(x)
+                                   for x in _cands):
+                                return "unk3"
+            else:
+                for r in runs:
+                    if len(r) >= 3 and (r[0] == 0 or r[-1] == len(core) - 1
+                            or re.match(r"[ぁ-ん]", core[r[0] - 1:r[0]])
+                            or re.match(r"[ぁ-ん]", core[r[-1] + 1:r[-1] + 2])
+                            or (r[0] > 0 and r[-1] + 1 < len(core)
+                                and core[r[0] - 1] + core[r[-1] + 1]
+                                in set(_VOCAB75) | {"成績", "会計", "財政",
+                                            "状態", "経営", "分析"})):
+                        return "unk3-long"
+        if "的" in core and len(core) <= 24:
+            for u in unk:
+                for a, b in ((u, u + 2), (u - 1, u + 1)):
+                    if 0 <= a and b <= len(core) and "的" in core[a:b]:
+                        stripped = core[:a] + core[b:]
+                        if _stack_stop75(stripped) or tokenized_head(stripped):
+                            return "unk-teki"
+    # possessive polite / new noun / offset (any position)
+    if len(core) <= 24:
+        for m in re.finditer(
+                r"(?:させていただいております|させていただきました|"
+                r"申し上げております|申し上げました|承っております|"
+                r"伺っております|参っております|拝見しております|"
+                r"お預かりしております|でございます|"
+                r"する|した|しております|されております|いたします|"
+                r"いたしました|できました|しておる|なっております|"
+                r"とされております|行っております|実施しております|"
+                r"運営しております)(?:最中である)?"
+                r"([一-龥ァ-ヶー]{2,5})の"
+                r"(?:合計|残高|総額|内訳|明細|一覧|状況|構成|内容|事業|"
+                r"部門|会社|項目|科目|費用|営業所|店舗|工場)", core):
+            noun = m.group(1)
+            pre_toks = [x for x in _tokens75(core[:m.start()])
+                        if x[1] == m.start() and "mod" in x[3]]
+            if pre_toks and (noun in _HEAD75 or noun.endswith(
+                    ("所", "室", "部", "場", "本部"))):
+                return "poss72"
+    # long prose embedded stack / unknown run handled above
+    if len(core) > 24:
+        tt = _tokens75(core)
+        for i in range(len(tt) - 2):
+            for seq in (tt[i:i + 3], tt[i:i + 4]):
+                if len(seq) < 3 or any(
+                        seq[j][1] != seq[j + 1][0]
+                        for j in range(len(seq) - 1)):
+                    continue
+                if not _stack_seq75(seq, core):
+                    continue
+                if sum("mod" in x[3] for x in seq[:-1]) < 2 \
+                        and len(seq) < 4:
+                    continue
+                a, b = seq[0][0], seq[-1][1]
+                if a == 0 or b == len(core) \
+                        or re.match(r"[ぁ-ん]", core[a - 1:a]) \
+                        or (re.match(r"[ぁ-ん]", core[b:b + 1])
+                            and core[b:b + 1] not in "はの") \
+                        or (a > 0 and b < len(core)
+                            and core[a - 1] + core[b]
+                            in set(_VOCAB75) | {"成績", "会計", "財政",
+                                        "状態", "経営", "分析"}):
+                    return "long-emb:" + "".join(x[2] for x in seq)
+    return _stop75base(s, depth)
+
+
+KATA75 = set("アルト オーケストラ カルテット ソプラノ テノール デュオ "
+             "トリオ バス カウンターテナー コーラス バリトン メゾソプラノ "
+             "スキャナー スマートフォン タブレット デスクトップ "
+             "ノートパソコン プリンター プロジェクター モニター キーボード "
+             "スピーカー ヘッドホン マウス".split())
+HEADNOUN75 = ("資産", "負債", "債権", "株式", "収益", "利益", "事業",
+              "価値", "剰余金", "期首", "期末", "年度別", "期日別",
+              "可能", "行使", "借入金", "売上高", "費用", "資本",
+              "価格", "金額", "項目", "科目", "部門", "会社")
+
+
+def _units75(prefix):
+    toks = _tokens75(prefix)
+    units, i = [], 0
+    for a, b, w, c in toks:
+        if a > i:
+            units.append((prefix[i:a], None))
+        units.append((w, c))
+        i = b
+    if i < len(prefix):
+        units.append((prefix[i:], None))
+    return units
+
+
+def _stack_prefix75(prefix):
+    # modifier units stacked with no head noun at the end
+    if not (4 <= len(prefix) <= 6) or not re.fullmatch(r"[一-龥]+", prefix):
+        return False
+    if prefix.endswith(HEADNOUN75):
+        return False
+    units = _units75(prefix)
+    if len(units) >= 2:
+        return not (units[-1][1] and "head" in units[-1][1])
+    return len(prefix) >= 4
+
+
+def _extra_element_stop75(s, depth=0):
+    core = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
+    if not core or core in ("個別開示項目", "公表市場価格"):
+        return None
+    if core.endswith(("株式会社", "有限会社", "合同会社", "有限公司")):
+        return None
+    # unit-conversion bracket abuse / unit-only bracket alone
+    for inner in re.findall(_BRIN75, core):
+        if re.fullmatch(r"単位換算.*|単位[:：].*換算|.*円相当額",
+                        inner or ""):
+            return "unit-abuse75:" + inner
+    if re.fullmatch(_BRALL75, core) and re.search(
+            r"[十百千万億兆]*円単位", core):
+        return "unit-only75"
+    if depth <= 2:
+        # conjunction / no / to chains of three or more elements
+        if len(core) <= 24 and core.endswith(("合計", "残高", "総額")) \
+                and (len(re.findall(
+                r"および|ならびに|並びに|又は|または|若しくは|"
+                r"もしくは|或いは|あるいは|及び|と|や", core)) >= 2
+                or core.count("の") >= 3):
+            stripped = re.sub(r"および|ならびに|並びに|又は|または|若しくは|"
+                              r"もしくは|或いは|あるいは|及び|と|や|の",
+                              "", core)
+            if stripped != core and _extra_element_stop75(stripped, depth + 1):
+                return "chain75"
+        # known compound phrase at either end + stacked remainder
+        for comp in ("報告セグメント", "調整消去"):
+            for rest in (core[len(comp):] if core.startswith(comp) else None,
+                         core[:-len(comp)] if core.endswith(comp) else None):
+                if rest and (_extra_element_stop75(rest, depth + 1) or _stop75mid(rest)):
+                    return "compound75:" + comp
+    # stacked modifiers + aggregate / new head tail (whole label)
+    for tail in ("世帯数", "延面積", "合計", "残高", "中計", "容量",
+                 "総数", "戸数", "小計", "総計", "重量", "容積"):
+        if core.endswith(tail) and _stack_prefix75(core[:-len(tail)]):
+            return "stack75:" + core
+    # aggregate head word prefixed to stacked modifiers (whole label)
+    for head in ("延面積", "中計", "容積", "容量", "小計", "総数",
+                 "総計", "重量"):
+        if core.startswith(head) and _stack_prefix75(core[len(head):]):
+            return "head-prefix75:" + core
+        if core.startswith(head) and len(core) == len(head) + 4 \
+                and re.fullmatch(r"[一-龥]{4}", core[len(head):]) \
+                and not core.endswith(HEADNOUN75):
+            return "head-prefix75:" + core
+    # katakana city pair joined by middle dot + business tail
+    m = re.fullmatch(r"([ァ-ヶー]{3,6})・([ァ-ヶー]{3,6})事業", core)
+    if m and m.group(1) not in _KATA75 and m.group(2) not in _KATA75 \
+            and m.group(1) not in _GEO75 and m.group(2) not in _GEO75:
+        return "fcity75:" + core
+    # two katakana field words (music / devices) stacked + tail
+    m = re.fullmatch(r"([ァ-ヶー]+)(事業|部門|合計|残高)", core)
+    if m and any(m.group(1)[:i] in KATA75 and m.group(1)[i:] in KATA75
+                 for i in range(2, len(m.group(1)) - 1)):
+        return "kata-stack75:" + core
+    # stacked modifiers + preposition + element + aggregate tail
+    if len(core) <= 20:
+        m = re.fullmatch(
+            r"(.+?)(?:としての|における|に関する|に対する)(.+?)の?"
+            r"(合計|残高|総額|内訳|明細|一覧|状況|構成|内容|部門|事業|"
+            r"会社|営業所|店舗|工場|支店|拠点|施設|部署|組織|項目|科目|費用)",
+            core)
+        if m and _stack_prefix75(m.group(1)) \
+                and re.fullmatch(r"[一-龥ァ-ヶー]{2,4}", m.group(2)):
+            return "rest-mid75:" + core
+        m = re.fullmatch(
+            r"(.+?)(?:としての|における|に関する|に対する)"
+            r"(合計|残高|総額|内訳|明細|一覧|状況|構成|内容|部門|事業)",
+            core)
+        if m and _stack_prefix75(m.group(1)):
+            return "rest75:" + core
+    # polite possessive with shozon
+    if len(core) <= 24 and re.search(
+            r"(?:させていただく|させていただきます|申し上げる|"
+            r"させていただきました)(?:所存です|所存でございます|所存)?"
+            r"[一-龥ァ-ヶー]{2,5}の"
+            r"(?:合計|残高|総額|内訳|明細|一覧|状況|構成|内容|事業|"
+            r"部門|会社|項目|科目|費用|営業所|店舗|工場)", core):
+        return "poss75"
+    # stacked aggregate embedded in long prose (start / end / split)
+    if len(core) > 24:
+        for m in re.finditer(r"(合計|残高)", core):
+            run = re.search(r"[一-龥]{4,6}$", core[:m.start()])
+            if run and _stack_prefix75(run.group(0)) \
+                    and len(_units75(run.group(0))) >= 2:
+                a, b = run.start(), m.end()
+                if a == 0 or b == len(core) \
+                        or (core[a - 1:a] in "及事"
+                            and core[b:b + 1] in "び業"):
+                    return "long-emb75:" + run.group(0) + m.group(1)
+    return _stop75mid(s, depth)
+
+
+
+
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
@@ -7155,6 +7804,8 @@ def _normal_label(text):
     if _extra_element_stop73(text):
         return False
     if _extra_element_stop74(text):
+        return False
+    if _extra_element_stop75(text):
         return False
     # 長いラベル・句点後置でも未知単位語の判定は省略しない
     # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
