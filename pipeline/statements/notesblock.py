@@ -3198,7 +3198,8 @@ def _whitelist_label_units(t, original=None):
             or _extra_element_stop75(t)
             or _extra_element_stop76(t)
             or _extra_element_stop77(t)
-            or _extra_element_stop78(t)) and not (
+            or _extra_element_stop78(t)
+            or _extra_element_stop79(t)) and not (
             # 日本目安（百万円）のように修飾の形で終わる名前は
             # 通常の列見出し単位後置形として通さない
             re.search(r"[安位値感的仮凡約概]$|[感的][A-Z0-9]$", m.group(1))
@@ -3236,6 +3237,7 @@ def _whitelist_label_units(t, original=None):
             _extra_element_stop76(m.group(1)) and not \
             _extra_element_stop77(m.group(1)) and not \
             _extra_element_stop78(m.group(1)) and not \
+            _extra_element_stop79(m.group(1)) and not \
             re.search(r"\d$", m.group(1)) and \
             (re.fullmatch(r"[一-龥]+(?:業|上|高|額|益|損|費|計|社|部|門)[A-Z]", m.group(1))
              or re.search(r"(?:高|額|益|損|費|原価|残高|金額|計|"
@@ -8839,6 +8841,126 @@ def _extra_element_stop78(s, depth=0):
 
 
 
+
+# 要素（単独＋事業／合計／部門は通常形）の積み重ねが任意の
+# 尾辞・見出し・区切り・長散文埋め込みの
+# 位置に現れる形、動詞ない形・て形の積み重ね、数学複合語の
+# 同居を位置と文法の一般形で止める。
+# 単独要素＋事業／合計／部門、
+# 研究開発部門等の確立形は通す
+# 要素の認識用。要素単独＋事業／合計／部門は通常形として通し、
+# 二要素以上の積み重ねが尾辞・区切り・長散文埋め込み等の
+# 位置に現れる形だけを止める（修正75〜78の型）。
+_ELEM79 = set(
+    "桜花 梅花 菊花 蘭花 藤花 牡丹 芍薬 椿花 松葉 竹林 杉林 檜林 "
+    "楓葉 銀杏 楠木 欅木 翡翠 珊瑚 真珠 琥珀 瑪瑙 水晶 石英 雲母 "
+    "石膏 石灰 大理石 花崗岩 玄武岩 砂岩 頁岩 粘板岩 琴線 笛音 鼓動 "
+    "鐘楼 太鼓 三味線 尺八 篠笛 箏曲 琵琶 胡弓 銅鑼 木魚 鈴音 笛吹 "
+    "琴柱 絹糸 綿糸 麻布 毛織 絹織 綿織 麻織 毛布 絹布 綿布 麻糸 "
+    "毛糸 革靴 革鞄 布靴 布鞄 机上 椅子 箪笥 書棚 食卓 寝台 鏡台 "
+    "衣桁 衝立 屏風 襖絵 障子 畳表 座布団 蒲団 枕木 医師 看護 薬剤 "
+    "弁護士 裁判官 検察官 警察官 消防士 教師 教授 研究員 技術者 "
+    "職人 農家 漁師 船員 数学 物理 化学 生物 地学 天文 歴史 地理 "
+    "文学 哲学 経済学 法学 医学 薬学 工学 農学 寿司 刺身 天麩羅 "
+    "味噌汁 醤油 納豆 豆腐 麺類 丼物 焼魚 煮物 揚物 蒸物 漬物 汁物 "
+    "鍋物 城郭 寺院 神社 教会 学校 病院 駅舎 港湾 橋梁 隧道 堤防 "
+    "堰堤 灯台 倉庫 工場 農場 太陽 月光 星空 銀河 彗星 流星 惑星 "
+    "恒星 衛星 軌道 星座 天球 黄道 赤道 極光 日食 水素 酸素 窒素 "
+    "炭素 硫黄 燐光 塩素 弗素 珪素 硼素 砒素 水銀 鉛筆 錫箔 亜鉛華 "
+    "銅版 内科 外科 小児科 眼科 耳鼻科 皮膚科 歯科 整形外科 循環器 "
+    "呼吸器 消化器 神経内科 精神科 産婦人科 泌尿器科 麻酔科 "
+    "回数 度数 倍数 分数 指数 係数 定数 変数 関数 級数 数列 行列 "
+    "紅茶 緑茶 麦茶 電子レンジ 冷蔵庫 洗濯機 掃除機 炊飯器 扇風機 "
+    "加湿器 除湿機 空気清浄機 食洗機 手袋 靴下 帽子 ぬいぐるみ 凧 "
+    "風船 シャボン玉 水鉄砲 竹馬 縄跳び".split())
+_KATA79 = set(
+    "ピアノ ギター バイオリン チェロ フルート クラリネット "
+    "トランペット トロンボーン ホルン オーボエ ハープ ドラム "
+    "ベース サックス オルガン シンセサイザー テレビ エアコン "
+    "トースター ミキサー ドライヤー アイロン シャツ ズボン "
+    "スカート ワンピース コート ジャケット セーター カーディガン "
+    "マフラー ベルト ネクタイ ハンカチ タオル リップ "
+    "ファンデーション マスカラ アイシャドウ チーク パウダー "
+    "ローション クリーム シャンプー リンス ソープ パフューム "
+    "ネイル ブラシ コットン ミラー ブロック パズル ミニカー "
+    "プラモデル カード ボードゲーム ヨーヨー コマ フラフープ "
+    "コーヒー ジュース ソーダ ミルク ココア ビール ワイン "
+    "ウイスキー ブランデー シャンパン カクテル レモネード "
+    "スムージー ベクトル スカラー テンソル マトリクス ラジオ".split())
+_ALL79 = _ELEM79 | _KATA79
+_BY79 = {}
+for _w in _ALL79:
+    _BY79.setdefault(_w[0], []).append(_w)
+_TAIL79 = ("事業", "部門", "合計", "残高", "内訳")
+
+
+def _seg79(s):
+    # 全体が要素2個以上で分割できるか
+    seen = {0}
+    for i in range(len(s)):
+        if i not in seen:
+            continue
+        for w in _BY79.get(s[i], ()):
+            if s.startswith(w, i):
+                if i + len(w) == len(s) and i > 0:
+                    return True
+                seen.add(i + len(w))
+    return False
+
+
+def _stack_tail79(s):
+    # 要素積み重ね＋集計尾辞、または要素積み重ねそのもの
+    if _seg79(s):
+        return True
+    return any(s.endswith(t) and _seg79(s[:-len(t)]) for t in _TAIL79)
+
+
+def _extra_element_stop79(s, depth=0):
+    core = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
+    if not core or core in ("個別開示項目", "公表市場価格"):
+        return None
+    if core.endswith(("株式会社", "有限会社", "合同会社", "有限公司")):
+        return None
+    # 要素積み重ね（＋集計尾辞／任意の短い尾辞・見出し）
+    if _stack_tail79(core):
+        return "elem-stack79:" + core
+    if re.fullmatch(r"[一-龥ァ-ヶー]{5,}", core):
+        for n in range(4, len(core)):
+            if len(core) - n in (1, 2, 3) and (
+                    _seg79(core[:n]) or _seg79(core[-n:])):
+                return "elem-edge79:" + core
+    # 区切り接続の要素対＋集計尾辞
+    m = re.fullmatch(r"(.+?)・(.+?)(事業|部門|合計|残高|内訳)", core)
+    if m and m.group(1) in _ALL79 and m.group(2) in _ALL79:
+        return "elem-sep79:" + core
+    # カタカナ列＋尾辞：要素が末尾に同居、または要素が2回現れる
+    # （長音変形・挿入形。要素単独＋尾辞は通常形として通す）
+    m = re.fullmatch(r"([ァ-ヶー]+)(事業|部門|合計|残高|内訳)", core)
+    if m:
+        run = m.group(1)
+        occ = sum(run.count(w) for w in _KATA79 if len(w) >= 3)
+        if occ >= 2 or any(run.endswith(w) and len(run) - len(w) >= 3
+                           for w in _KATA79 if len(w) >= 3):
+            return "kata-coexist79:" + core
+    # 動詞ない形・て形の積み重ね＋集計尾辞
+    if re.fullmatch(r"(?:[一-龥][かわさたなばまらが]ない){2}"
+                    r"(合計|残高|事業|部門|内訳)", core) \
+            or re.fullmatch(r"(?:[一-龥](?:って|んで|いて|して)){2}"
+                            r"(合計|残高|事業|部門|内訳)", core):
+        return "verb-stack79:" + core
+    # 長散文への要素積み重ね（＋尾辞）・動詞て形積み重ねの埋め込み
+    if len(core) > 24:
+        if re.search(r"(?:[一-龥](?:って|んで|いて|して)){2}"
+                     r"(合計|残高|事業|部門|内訳)", core):
+            return "long-verb79:" + core
+        for i in range(len(core)):
+            for j in range(i + 4, min(len(core), i + 16) + 1):
+                if _seg79(core[i:j]) and core[j:j + 2] in _TAIL79:
+                    return "long-emb79:" + core[i:j + 2]
+    return None
+
+
+
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
@@ -8879,6 +9001,8 @@ def _normal_label(text):
     if _extra_element_stop77(text):
         return False
     if _extra_element_stop78(text):
+        return False
+    if _extra_element_stop79(text):
         return False
     # 長いラベル・句点後置でも未知単位語の判定は省略しない
     # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
