@@ -3197,7 +3197,8 @@ def _whitelist_label_units(t, original=None):
             or _extra_element_stop74(m.group(1))
             or _extra_element_stop75(t)
             or _extra_element_stop76(t)
-            or _extra_element_stop77(t)) and not (
+            or _extra_element_stop77(t)
+            or _extra_element_stop78(t)) and not (
             # 日本目安（百万円）のように修飾の形で終わる名前は
             # 通常の列見出し単位後置形として通さない
             re.search(r"[安位値感的仮凡約概]$|[感的][A-Z0-9]$", m.group(1))
@@ -3234,6 +3235,7 @@ def _whitelist_label_units(t, original=None):
             _extra_element_stop75(m.group(1)) and not \
             _extra_element_stop76(m.group(1)) and not \
             _extra_element_stop77(m.group(1)) and not \
+            _extra_element_stop78(m.group(1)) and not \
             re.search(r"\d$", m.group(1)) and \
             (re.fullmatch(r"[一-龥]+(?:業|上|高|額|益|損|費|計|社|部|門)[A-Z]", m.group(1))
              or re.search(r"(?:高|額|益|損|費|原価|残高|金額|計|"
@@ -8663,6 +8665,180 @@ def _extra_element_stop77(s, depth=0):
 
 
 
+
+# 要素（単独＋事業／合計／部門は通常形）の積み重ねが任意の
+# 尾辞・見出し・区切り・接続詞・助詞句・長散文埋め込みの
+# 位置に現れる形、動詞・形容詞の積み重ね、指標複合語の
+# 積み重ね、要素の反転・反復を位置と文法の一般形で止める。
+# 単独要素＋事業／合計／部門、地理名対の単一接続、
+# 研究開発部門等の確立形は通す
+# 要素の認識用。要素単独＋事業／合計／部門は通常形として通し、
+# 二要素以上の積み重ねが尾辞・見出し・区切り等の位置に現れる
+# 形だけを止める（修正75〜77の型）。
+_KATA78 = set(
+    "サッカー テニス ゴルフ ラグビー ホッケー ボクシング レスリング "
+    "フェンシング アーチェリー カヌー ヨット スキー スケート サーフィン "
+    "ボウリング ダーツ ラーメン パスタ ピザ ハンバーガー サンドイッチ "
+    "カレーライス オムライス スパゲッティ グラタン シチュー サラダ "
+    "スープ デザート プリン ゼリー クッキー バス タクシー トラック "
+    "バイク ヘリコプター ジェット ロケット フェリー モノレール "
+    "ロープウェイ エスカレーター エレベーター クレーン ブルドーザー "
+    "ショベルカー ライオン キリン パンダ コアラ カンガルー ペンギン "
+    "フラミンゴ チーター ヒョウ サイ カバ ワニ ヘビ カエル サル "
+    "ウサギ フランス ドイツ イタリア スペイン カナダ メキシコ "
+    "ブラジル アルゼンチン オーストラリア ニュージーランド バンコク "
+    "ハノイ".split())
+_ELEM78 = set(
+    "青空 白雲 赤城 黒潮 金色 銀色 銅色 鉄色 金銀 銅鉄 鉛錫 亜鉛 白金 "
+    "黄金 銀貨 銅貨 犬猫 馬牛 羊豚 鶏鴨 兎狐 狼熊 鹿猪 猿象 春夏 東西 "
+    "雨雲 翡翠 予算 松柏 杉檜 東京 大阪 名古屋 京都".split())
+_GEO78 = set("佐賀 バンコク ハノイ 函館 旭川 フランス ドイツ イタリア "
+            "スペイン カナダ メキシコ ブラジル アルゼンチン "
+            "オーストラリア ニュージーランド".split())
+_CONJ78 = (r"および|または|併せ|合せて|纏めて|兼ねて|対して|比して|"
+          r"割って|並びに|ならびに|若しくは|もしくは|あるいは|或いは|"
+          r"又は|及び")
+_SEP78 = r"[/／\-－&＆:：+＋~〜～|｜*＊=＝_＿;；・、.…‥\s0-9０-９]"
+
+
+def _unk78(s):
+    return sum(1 for c in s if re.fullmatch(r"[一-龥]", c)
+               and c not in _CHAR67 and c not in _CHAR76)
+
+
+def _elem_stack78(s):
+    # 二字要素2個以上の積み重ね（全体が要素で分割できる）
+    return len(s) >= 4 and len(s) % 2 == 0 and all(
+        s[i:i + 2] in _ELEM78 for i in range(0, len(s), 2))
+
+
+def _stack4_78(s):
+    # 修飾要素2個の積み重ね（要素・既知修飾2語）か未知漢字の多い4字
+    if len(s) != 4 or not re.fullmatch(r"[一-龥]{4}", s) \
+            or s == "研究開発":
+        return False
+    if _elem_stack78(s) or _unk78(s) >= 3:
+        return True
+    tt = _tokens76(s)
+    return len(tt) == 2 and tt[0][0] == 0 and tt[-1][1] == 4 \
+        and all("mod" in t[3] for t in tt)
+
+
+def _kata_stack78(run):
+    # カタカナ要素2個以上の積み重ね（全体が要素で分割できる）
+    if len(run) < 4:
+        return False
+    seen = {0}
+    for i in range(len(run)):
+        if i not in seen:
+            continue
+        for w in _KATA78:
+            if run.startswith(w, i):
+                if i + len(w) == len(run) and i > 0:
+                    return True
+                seen.add(i + len(w))
+    return False
+
+
+def _extra_element_stop78(s, depth=0):
+    core = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
+    if not core or core in ("個別開示項目", "公表市場価格"):
+        return None
+    if core.endswith(("株式会社", "有限会社", "合同会社", "有限公司")):
+        return None
+    # 要素積み重ね＋任意の尾辞／見出し前置（全体が漢字、積み重ね
+    # 部分は要素分割・未知漢字・修飾2語のいずれか、残り1〜3字）
+    if re.fullmatch(r"[一-龥]{6,}", core):
+        for n in (4, 6, 8, 10, 12):
+            if len(core) - n in (1, 2, 3) and (
+                    _elem_stack78(core[:n]) or _unk78(core[:n]) >= n - 1):
+                return "elem-tail78:" + core
+            if len(core) - n in (1, 2, 3) and (
+                    _elem_stack78(core[-n:]) or _unk78(core[-n:]) >= n - 1):
+                return "head-elem78:" + core
+    # 件数尾辞の一般形（漢字＋数）：要素積み重ねの後置
+    if re.fullmatch(r"[一-龥]{4}[一-龥]数", core) \
+            and _stack4_78(core[:4]):
+        return "count-tail78:" + core
+    # 要素の反転＋集計尾辞（要素そのものは通常形として通す）
+    if re.fullmatch(r"[一-龥]{2}(合計|事業|部門|残高|内訳)", core) \
+            and core[:2][::-1] in _ELEM78 and core[:2] not in _ELEM78:
+        return "reversed78:" + core
+    # カタカナ要素の積み重ね＋尾辞、区切り接続の要素対＋尾辞、
+    # 要素を含む長いカタカナ列＋事業（挿入・反復形）
+    m = re.fullmatch(r"([ァ-ヶー]+)(事業|部門|合計|残高|内訳)", core)
+    if m and (_kata_stack78(m.group(1))
+              or (len(m.group(1)) >= 11
+                  and any((len(w) >= 4 and w in m.group(1))
+                          or m.group(1).endswith(w) for w in _KATA78))):
+        return "kata-stack78:" + core
+    m = re.fullmatch(
+        r"([ァ-ヶー]{2,})・([ァ-ヶー]{2,})(事業|部門|合計|残高)", core)
+    if m and m.group(1) in _KATA78 and m.group(2) in _KATA78:
+        return "kata-sep78:" + core
+    # 動詞・形容詞の積み重ね＋集計尾辞
+    if re.fullmatch(r"(?:[一-龥][くぐすつぬぶむるう]){2}"
+                    r"(合計|残高|事業|部門|内訳)", core) \
+            or re.fullmatch(r"(?:[一-龥]{1,2}い){2}"
+                            r"(合計|残高|事業|部門|内訳)", core):
+        return "verb-adj78:" + core
+    # 指標複合語（4字）二個の積み重ね＋集計尾辞
+    if re.fullmatch(r"[一-龥]{8}(合計|残高)", core) and all(
+            core[i + 2:i + 4] in ("平均", "係数", "水準", "統計", "誤差",
+                                  "偏差", "範囲", "区間")
+            for i in (0, 4)):
+        return "metric-stack78:" + core
+    # 既知複合語と要素積み重ねの前置・後置
+    for comp in ("一般管理", "営業収益", "売上収益", "日本国内", "国内海外",
+                 "連結個別", "国内不動産", "金融費用", "報告セグメント",
+                 "調整消去", "全社共通", "本社管理", "間接部門", "直接原価"):
+        for rest in (core[len(comp):] if core.startswith(comp) else None,
+                     core[:-len(comp)] if core.endswith(comp) else None):
+            if rest and _elem_stack78(rest):
+                return "compound78:" + core
+    # 積み重ね＋内容／内訳＋要素（形容詞句の後置を含む）
+    m = re.search(r"([一-龥]{4})(内容|内訳)([一-龥]{2})$", core)
+    if m and m.start() > 0 and _stack4_78(m.group(1)) \
+            and (m.group(3) in _ELEM78 or _unk78(m.group(3)) >= 1):
+        return "adj-stack78:" + core
+    # 積み重ね＋助詞句＋要素＋集計尾辞
+    m = re.fullmatch(r"([一-龥]{4})([ぁ-ん][ぁ-ん一-龥]{1,7})"
+                     r"(合計|残高|部門|内訳|事業)", core)
+    if m and _stack4_78(m.group(1)):
+        return "particle78:" + core
+    # 集計尾辞の後ろ・分割位置への要素挿入
+    m = re.fullmatch(r"([一-龥]{4})(合計|残高)([一-龥]{2,3}的?)", core)
+    if m and _stack4_78(m.group(1)):
+        return "tail-ins78:" + core
+    m = re.fullmatch(r"([一-龥]{4})(残|合)([一-龥]{2,3}的?)(高|計)", core)
+    if m and _stack4_78(m.group(1)):
+        return "tail-split78:" + core
+    # 区切り・接続詞で分断された積み重ね：除去後の形で判定する
+    if depth <= 2 and len(core) <= 30:
+        stripped = re.sub(_SEP78, "", re.sub(_CONJ78, "", core))
+        geo_pair = re.fullmatch(
+            r"(.+?)(?:及び|および)(.+?)(?:事業|合計|残高|部門)", core)
+        if geo_pair and all(
+                g in _GEO78 or g in _GEO76 for g in geo_pair.groups()):
+            geo_pair = True
+        else:
+            geo_pair = False
+        if stripped != core and not geo_pair \
+                and _extra_element_stop78(stripped, depth + 1):
+            return "sep-conj78:" + core
+        if len(re.findall(_CONJ78, core)) >= 2 and core.endswith(
+                ("事業", "合計", "部門", "残高")) \
+                and _stack4_78(stripped[:4]):
+            return "conj-chain78:" + core
+    # 長散文への要素積み重ね（＋尾辞）の埋め込み
+    if len(core) > 24:
+        for i in range(len(core) - 3):
+            if _elem_stack78(core[i:i + 4]):
+                return "long-emb78:" + core[i:i + 4]
+    return None
+
+
+
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
@@ -8701,6 +8877,8 @@ def _normal_label(text):
     if _extra_element_stop76(text):
         return False
     if _extra_element_stop77(text):
+        return False
+    if _extra_element_stop78(text):
         return False
     # 長いラベル・句点後置でも未知単位語の判定は省略しない
     # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
