@@ -3196,7 +3196,8 @@ def _whitelist_label_units(t, original=None):
             or _extra_element_stop73(m.group(1))
             or _extra_element_stop74(m.group(1))
             or _extra_element_stop75(t)
-            or _extra_element_stop76(t)) and not (
+            or _extra_element_stop76(t)
+            or _extra_element_stop77(t)) and not (
             # 日本目安（百万円）のように修飾の形で終わる名前は
             # 通常の列見出し単位後置形として通さない
             re.search(r"[安位値感的仮凡約概]$|[感的][A-Z0-9]$", m.group(1))
@@ -3232,6 +3233,7 @@ def _whitelist_label_units(t, original=None):
             _extra_element_stop74(m.group(1)) and not \
             _extra_element_stop75(m.group(1)) and not \
             _extra_element_stop76(m.group(1)) and not \
+            _extra_element_stop77(m.group(1)) and not \
             re.search(r"\d$", m.group(1)) and \
             (re.fullmatch(r"[一-龥]+(?:業|上|高|額|益|損|費|計|社|部|門)[A-Z]", m.group(1))
              or re.search(r"(?:高|額|益|損|費|原価|残高|金額|計|"
@@ -8548,6 +8550,119 @@ def _extra_element_stop76(s, depth=0):
 
 
 
+
+# 未知漢字を多く含む修飾積み重ね＋任意の尾辞、件数尾辞・
+# 見出しの一般形（漢字＋数）、カタカナ要素の積み重ね、
+# 地理名ペアの中黒接続、ひらがな名詞要素を含む指標積み
+# 重ね、区切りで分断された未知要素対、接続詞連鎖、
+# 内…訳形、長散文への未知積み重ね埋め込みを位置と文法の
+# 一般形で止める。単独要素＋事業／合計／部門、短い地理名
+# 対、研究開発部門等の確立形は通す
+# カタカナ要素（楽器・家具）の認識用。要素単独＋事業は通常形として
+# 通し、二要素の積み重ね＋事業だけを止める（修正75・76の型）。
+_KATA77 = set("ピアノ バイオリン チェロ フルート クラリネット "
+             "トランペット トロンボーン ホルン オーボエ ファゴット "
+             "ハープ ギター ソファ テーブル チェア ベッド "
+             "クローゼット カーテン カーペット ランプ ミラー "
+             "ドレッサー サイドボード キャビネット".split())
+_CONJ77 = (r"同時に|一方で|他方で|さらに|加えて|あわせて|併せて|"
+          r"それから|かつ")
+
+
+def _unk77(s):
+    return sum(1 for c in s if re.fullmatch(r"[一-龥]", c)
+               and c not in _CHAR67 and c not in _CHAR76)
+
+
+def _stack4_77(s):
+    # 修飾要素2個の積み重ね（既知修飾2語）か、未知漢字を多く含む4字
+    if len(s) != 4 or not re.fullmatch(r"[一-龥]{4}", s):
+        return False
+    if _unk77(s) >= 3:
+        return True
+    tt = _tokens76(s)
+    return len(tt) == 2 and tt[0][0] == 0 and tt[-1][1] == 4 \
+        and all("mod" in t[3] for t in tt) and s != "研究開発"
+
+
+def _extra_element_stop77(s, depth=0):
+    core = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
+    if not core or core in ("個別開示項目", "公表市場価格"):
+        return None
+    if core.endswith(("株式会社", "有限会社", "合同会社", "有限公司")):
+        return None
+    # 未知漢字を多く含む修飾積み重ね＋任意の尾辞（全体が漢字6〜8字、
+    # 先頭4字か末尾4字に未知漢字3字以上）。単独要素＋事業／合計／
+    # 部門（4字）は通す
+    if re.fullmatch(r"[一-龥]{6,8}", core) \
+            and (_unk77(core[:4]) >= 3 or _unk77(core[-4:]) >= 3):
+        return "unk-stack77:" + core
+    # 件数尾辞・見出しの一般形（漢字＋数）：修飾積み重ねの後置・前置
+    if re.fullmatch(r"[一-龥]{4}[一-龥]数", core) \
+            and _stack4_77(core[:4]):
+        return "count-tail77:" + core
+    if re.fullmatch(r"[一-龥]数[一-龥]{4}", core) \
+            and _stack4_77(core[2:]):
+        return "count-head77:" + core
+    # カタカナ要素二個の積み重ね＋事業（単独要素は通す）
+    m = re.fullmatch(r"([ァ-ヶー]+)事業", core)
+    if m and any(m.group(1)[:i] in _KATA77
+                 and m.group(1)[i:] in _KATA77
+                 for i in range(3, len(m.group(1)) - 2)):
+        return "kata-stack77:" + core
+    # 地理名ペアの中黒接続＋事業：長い要素（6字以上）を含む積み
+    # 重ねを止める。既知カタカナ語を含む形と短い地理名対は通す
+    m = re.fullmatch(r"([ァ-ヶー]{3,})・([ァ-ヶー]{3,})事業", core)
+    if m and max(len(m.group(1)), len(m.group(2))) >= 6:
+        kata_side = False
+        for g in m.groups():
+            tt = _tokens76(g)
+            if tt and tt[0][0] == 0 and tt[0][1] == len(g) \
+                    and "kata" in tt[0][3]:
+                kata_side = True
+            if g in _GEO76 and len(g) <= 4:
+                kata_side = True
+        if not kata_side:
+            return "geo-pair77:" + core
+    # ひらがな名詞要素を含む指標積み重ね＋合計／残高（助詞は除く）
+    if re.fullmatch(
+            r"(?:[一-龥]{2,3}[一-龥][ぁ-ん]{1,2}|"
+            r"[一-龥][ぁ-ん]{1,2}[一-龥]{2,3})(?:合計|残高)", core) \
+            and not re.search(r"[一-龥][のはがをにへとや](?:[一-龥]|合計|残高)",
+                              core):
+        return "hira-metric77:" + core
+    # 区切りで分断された未知要素対＋集計尾辞
+    m = re.fullmatch(
+        r"([一-龥]{2})[/／\-－&＆:：+＋~〜～|｜*＊=＝_＿;；・、.…‥]{1,3}"
+        r"([一-龥]{2})(合計|残高|事業|部門)", core)
+    if m and _unk77(m.group(1) + m.group(2)) >= 3:
+        return "sep-pair77:" + core
+    # 接続詞連鎖：接続詞を除いた残りが積み重ね形なら止める
+    if depth <= 2 and len(core) <= 24 and core.endswith(
+            ("合計", "残高", "総額", "事業")) and re.search(_CONJ77, core):
+        stripped = re.sub(_CONJ77, "", core)
+        if stripped != core and (_extra_element_stop77(stripped, depth + 1)
+                                 or _extra_element_stop76(stripped)):
+            return "conj-chain77:" + core
+    # 内…訳形：未知積み重ね＋内＋未知要素＋訳
+    m = re.fullmatch(r"([一-龥]{4})内([一-龥]{2,})訳", core)
+    if m and (_unk77(m.group(1)) >= 3 or _unk77(m.group(2)) >= 2):
+        return "uchi-wake77:" + core
+    # 長散文への未知積み重ね＋合計の埋め込み（先頭・末尾・語の分断）
+    if len(core) > 24:
+        for m in re.finditer(r"([一-龥]{4})合計", core):
+            if _unk77(m.group(1)) < 3:
+                continue
+            a, b = m.start(), m.end()
+            if a == 0 or b == len(core) \
+                    or (core[a - 1:a] in "及事" and core[b:b + 1] in "び業") \
+                    or (re.fullmatch(r"[一-龥]", core[a - 1:a] or " ")
+                        and core[b:b + 1] == "の"):
+                return "long-emb77:" + m.group(0)
+    return None
+
+
+
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
@@ -8584,6 +8699,8 @@ def _normal_label(text):
     if _extra_element_stop75(text):
         return False
     if _extra_element_stop76(text):
+        return False
+    if _extra_element_stop77(text):
         return False
     # 長いラベル・句点後置でも未知単位語の判定は省略しない
     # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
