@@ -3200,7 +3200,8 @@ def _whitelist_label_units(t, original=None):
             or _extra_element_stop77(t)
             or _extra_element_stop78(t)
             or _extra_element_stop79(t)
-            or _extra_element_stop80(t)) and not (
+            or _extra_element_stop80(t)
+            or _extra_element_stop81(t)) and not (
             # 日本目安（百万円）のように修飾の形で終わる名前は
             # 通常の列見出し単位後置形として通さない
             re.search(r"[安位値感的仮凡約概]$|[感的][A-Z0-9]$", m.group(1))
@@ -3240,6 +3241,7 @@ def _whitelist_label_units(t, original=None):
             _extra_element_stop78(m.group(1)) and not \
             _extra_element_stop79(m.group(1)) and not \
             _extra_element_stop80(m.group(1)) and not \
+            _extra_element_stop81(m.group(1)) and not \
             re.search(r"\d$", m.group(1)) and \
             (re.fullmatch(r"[一-龥]+(?:業|上|高|額|益|損|費|計|社|部|門)[A-Z]", m.group(1))
              or re.search(r"(?:高|額|益|損|費|原価|残高|金額|計|"
@@ -9081,6 +9083,121 @@ def _extra_element_stop80(s, depth=0):
 
 
 
+
+# 要素（単独＋事業／合計／部門は通常形）の積み重ね、
+# 動詞受身形・漢数字・大字の積み重ねが
+# 尾辞・区切り・長音接続・助数詞・挿入・長散文埋め込み等の
+# 位置に現れる形を位置と文法の一般形で止める。
+# 単独要素＋事業／合計／部門、
+# 研究開発部門等の確立形は通す
+# 要素の認識用。要素単独＋事業／合計／部門は通常形として通し、
+# 二要素以上の積み重ね・文法形の積み重ねが尾辞・区切り・
+# 助数詞・挿入・長散文埋め込み等の位置に現れる形だけを止める。
+_ELEM81 = set(
+    "三味線 尺八 太鼓 笛吹 琴音 琵琶 箏曲 篳篥 笙笛 銅鑼 柔道 剣道 弓道 相撲 空手 "
+    "合気道 薙刀 銃剣道 居合道 杖道 医師 弁護士 教師 農家 漁師 大工 左官 板前 運転手 "
+    "郵便局員 数学 物理学 化学 生物学 地学 天文学 経済学 法学 文学 史学 山脈 高原 "
+    "平野 盆地 渓谷 海岸 半島 島嶼 湖沼 河川 石英 長石 雲母 方解石 蛍石 石膏 滑石 "
+    "黒曜石 玄武岩 花崗岩 松柏 杉木 檜木 欅木 楠木 桜木 梅木 桃木 梨木 柿木 牡丹 "
+    "芍薬 百合 薔薇 菊花 蘭花 梅花 桜花 桃華 藤花 着物 浴衣 袴姿 帯締 羽織 足袋 "
+    "草履 下駄 雪駄 蓑笠 箪笥 長持 文机 座卓 火鉢 屏風 襖絵 障子 畳敷 床柱 城郭 "
+    "神社 寺院 仏塔 五重塔 門前 鳥居 参道 本殿 拝殿 寿司 刺身 天麩羅 蕎麦屋 饂飩 "
+    "拉麺 焼鳥 串揚 鍋物 煮物 清酒 焼酎 泡盛 味醂 甘酒 梅酒 果実酒 麦酒 葡萄酒 "
+    "炭酸水 静かな 賑やかな 穏やかな 健やかな 朗らかな 清らかな 鮮やかな 華やかな "
+    "慎まかな 和やかな とても 非常に 大変 かなり 相当 随分 やや 少し 多少 幾分".split())
+_KATA81 = set(
+    "ピアノ ギター バイオリン チェロ フルート クラリネット サックス トランペット "
+    "ワルツ タンゴ サンバ ルンバ マンボ チャチャ ジルバ フォックストロット "
+    "ダイヤモンド ルビー サファイア エメラルド アメジスト トパーズ ガーネット "
+    "オパール オリオン カシオペア アンドロメダ ペルセウス ヘルクレス ケンタウルス "
+    "サジタリウス スコーピウス エアコン テレビ ラジオ カメラ ビデオ パソコン "
+    "タブレット スマートフォン ジャケット コート セーター カーディガン パーカー "
+    "トレーナー シャツ ブラウス スニーカー ブーツ サンダル パンプス ローファー "
+    "モカシン スリッパ ミュール リュック トートバッグ ショルダーバッグ "
+    "クラッチバッグ ボストンバッグ キャリーバッグ ウエストポーチ サコッシュ "
+    "クロノグラフ ダイバーズ パイロット ミリタリー ドレスウォッチ "
+    "スポーツウォッチ スマートウォッチ デジタル ゼウス ヘラ ポセイドン ハデス "
+    "アテナ アポロン アルテミス アレス".split())
+_ALL81 = _ELEM81 | _KATA81
+_BY81 = {}
+for _w in _ALL81:
+    _BY81.setdefault(_w[0], []).append(_w)
+_TAIL81 = ("事業", "部門", "合計", "残高", "内訳", "セグメント",
+          "研究所", "倉庫", "本部", "支部", "支店", "営業所", "工場", "店舗")
+_COUNTER81 = (r"(?:弦|鍵盤|席|部屋|階|棟|区画|筆|反|坪|畳|帖|巻|冊|部|版"
+             r"|世帯|会員|従業員|来客|顧客|口座|契約|株式|工場|店舗"
+             r"|人|件|個|台|本|枚)数")
+
+
+def _seg81(s):
+    # s 全体を要素列で分割できたときの要素数（最大）、不可なら -1
+    best = [-1] * (len(s) + 1)
+    best[0] = 0
+    for i in range(len(s)):
+        if best[i] < 0:
+            continue
+        for w in _BY81.get(s[i], ()):
+            if s.startswith(w, i):
+                j = i + len(w)
+                best[j] = max(best[j], best[i] + 1)
+    return best[len(s)]
+
+
+def _stack81(s):
+    if _seg81(s) >= 2:
+        return True
+    return any(s.endswith(t) and _seg81(s[:-len(t)]) >= 2
+               for t in _TAIL81)
+
+
+def _extra_element_stop81(s, depth=0):
+    core = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
+    if not core or core in ("個別開示項目", "公表市場価格"):
+        return None
+    if core.endswith(("株式会社", "有限会社", "合同会社", "有限公司")):
+        return None
+    # 要素積み重ね＋集計・組織尾辞、区切り（・とや）接続、
+    # 長音接続（区切りの長音を1つ除くと積み重ねになる形）、
+    # の・との挿入（1字除くと積み重ね＋尾辞になる形）
+    if _stack81(core):
+        return "elem-stack81:" + core
+    if re.search(r"[・とや]", core) and _stack81(
+            re.sub(r"[・とや]", "", core)):
+        return "elem-sep81:" + core
+    for i, ch in enumerate(core):
+        if ch in "ーのと" and _stack81(core[:i] + core[i + 1:]):
+            return "elem-ins81:" + core
+    # 漢数字・大字の積み重ね＋尾辞
+    if re.fullmatch(r"(?:[一二三四五六七八九十]{2,}"
+                    r"|[壱弐参肆伍陸漆捌玖拾]{2,})"
+                    r"(事業|部門|合計|残高|内訳|セグメント)", core):
+        return "kanjinum-stack81:" + core
+    # 動詞受身形（れる形）の積み重ね＋尾辞
+    if re.search(r"(?:[一-龥][ぁ-ん]{1,2}れる){2}"
+                 r"(事業|部門|合計|残高|内訳|セグメント)", core):
+        return "verb-passive81:" + core
+    # 助数詞複合語の前置・後置＋要素積み重ね
+    m = re.fullmatch(_COUNTER81 + r"(.+)", core)
+    if m and _seg81(m.group(1)) >= 2:
+        return "counter-pre81:" + core
+    m = re.fullmatch(r"(.+?)" + _COUNTER81, core)
+    if m and _seg81(m.group(1)) >= 2:
+        return "counter-post81:" + core
+    # 長散文への要素積み重ね＋尾辞の埋め込み（位置一般）
+    if len(core) > 12:
+        for i in range(len(core)):
+            for w in _BY81.get(core[i], ()):
+                if not core.startswith(w, i):
+                    continue
+                j = i + len(w)
+                for w2 in _BY81.get(core[j:j + 1], ()):
+                    if core.startswith(w2, j) and core.startswith(
+                            _TAIL81, j + len(w2)):
+                        return "long-emb81:" + core[i:j + len(w2)]
+    return None
+
+
+
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
@@ -9125,6 +9242,8 @@ def _normal_label(text):
     if _extra_element_stop79(text):
         return False
     if _extra_element_stop80(text):
+        return False
+    if _extra_element_stop81(text):
         return False
     # 長いラベル・句点後置でも未知単位語の判定は省略しない
     # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
