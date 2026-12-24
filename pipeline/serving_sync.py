@@ -19,6 +19,13 @@ v2 データセット (Yoshi-Dai/financial-lakehouse-v2) の現行ファイル
   INSERT は SQL 文の上限 (100 KB) の範囲で束ねる。各応答の
   meta.rows_written の実測値を UTC 日単位で状態ファイルへ累計し、
   1日の予算 (既定 90,000 行) を超える分は翌日へ回す。
+- 目標スナップショットは全量適用が終わるまで固定する。毎回最新を
+  取り直すと、日々変わる行の UPDATE が予算を食い続け、後段の
+  テーブルへ届かない (2026-12-24 実測: 26日で計画が約1万しか
+  減らず後段5表が0行)。固定中は入力を再取得せず、完了したら
+  固定を解いて次回に最新を取る。適用順は全表の INSERT を先に、
+  次に UPDATE、最後に DELETE とし、未投入の表が残らないように
+  する。
 - D1 への呼び出しは、応答を受けた 401・429・5xx に対して最大3回
   まで指数バックオフ付きで再試行する（2026-11-22 に 401 の間欠
   発生を実測したため。恒常的な失敗は回数を使い切って失敗する）。
@@ -713,12 +720,24 @@ def run_sync(work_dir, client=None, daily_budget=DEFAULT_DAILY_BUDGET,
              dry_run=False):
     """同期を1回実行し、結果の要約 (dict) を返す。"""
     cache_dir = os.path.join(work_dir, "cache")
-    if not dry_run or not os.path.exists(
-            os.path.join(cache_dir, "gold_summary.json")):
-        download_inputs(cache_dir)
-    specs, meta = build_target(cache_dir)
     ledger = BudgetLedger(os.path.join(work_dir, "sync_state.json"),
                           daily_budget)
+    pinned = ledger.state.get("pinned_snapshot_date")
+    summary_path = os.path.join(cache_dir, "gold_summary.json")
+    cached = None
+    if os.path.exists(summary_path):
+        with open(summary_path, encoding="utf-8") as f:
+            cached = json.load(f).get("snapshot_date")
+    # 固定中の目標が手元にある間は再取得しない。手元に無い場合
+    # (キャッシュ消失) は最新を取り直して固定し直すしかない。
+    if pinned is None or cached != pinned:
+        if not dry_run or cached is None:
+            download_inputs(cache_dir)
+    specs, meta = build_target(cache_dir)
+    if not dry_run and ledger.state.get("applied_snapshot_date") \
+            != meta["snapshot_date"] and pinned != meta["snapshot_date"]:
+        ledger.state["pinned_snapshot_date"] = meta["snapshot_date"]
+        ledger.save()
     conn = _mirror_connect(os.path.join(work_dir, "mirror.sqlite"))
     all_specs = [META_SPEC] + [specs[name] for name in TABLE_ORDER]
     for spec in all_specs:
@@ -739,6 +758,7 @@ def run_sync(work_dir, client=None, daily_budget=DEFAULT_DAILY_BUDGET,
         "rows_written_today": ledger.used_today(),
         "complete": False,
         "dry_run": dry_run,
+        "pinned_snapshot_date": ledger.state.get("pinned_snapshot_date"),
     }
     if total_ops == 0 and \
             ledger.state.get("applied_snapshot_date") == meta["snapshot_date"]:
@@ -754,11 +774,18 @@ def run_sync(work_dir, client=None, daily_budget=DEFAULT_DAILY_BUDGET,
 
     _d1_ensure_schema(client, ledger, all_specs)
     stopped = False
-    for name in TABLE_ORDER:
-        applied, stopped = _apply_table(
-            client, ledger, conn, specs[name], diffs[name])
-        report["applied_ops"] += applied
-        conn.commit()
+    # 全表の INSERT → UPDATE → DELETE の順。表ごとに最後までやると
+    # 前段の UPDATE で予算が尽き、後段の表が空のまま残る。
+    for kind in range(3):
+        for name in TABLE_ORDER:
+            diff = tuple(part if i == kind else []
+                         for i, part in enumerate(diffs[name]))
+            applied, stopped = _apply_table(
+                client, ledger, conn, specs[name], diff)
+            report["applied_ops"] += applied
+            conn.commit()
+            if stopped:
+                break
         if stopped:
             break
     counts = {}
@@ -784,6 +811,7 @@ def run_sync(work_dir, client=None, daily_budget=DEFAULT_DAILY_BUDGET,
         meta_values["snapshot_date"] = meta["snapshot_date"]
         meta_values["gold_generated_at"] = meta["gold_generated_at"]
         ledger.state["applied_snapshot_date"] = meta["snapshot_date"]
+        ledger.state.pop("pinned_snapshot_date", None)
         ledger.save()
     _upsert_meta(client, ledger, conn, meta_values)
     info = client.database_info()

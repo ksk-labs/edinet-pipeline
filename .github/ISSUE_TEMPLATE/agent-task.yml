@@ -1,0 +1,41 @@
+name: 修正タスク（AI・人間共通）
+description: 検出した問題を、他の AI や人間がそのまま着手できる形で起票する
+title: "fix: "
+labels: ["ready-for-agent"]
+body:
+  - type: textarea
+    id: symptom
+    attributes:
+      label: 症状と実測
+      description: 何が起きているか。件数・日付・run ID 等の実測値を含める（識別子は API で照合した値のみ）
+    validations:
+      required: true
+  - type: textarea
+    id: cause
+    attributes:
+      label: 原因（分かっている範囲）
+      description: 根本原因。未確認なら未確認と書き、確認方法を添える
+  - type: textarea
+    id: resume
+    attributes:
+      label: 再開手順
+      description: 着手者が最初に読むファイルと、実行するコマンド・確認先
+    validations:
+      required: true
+  - type: textarea
+    id: done
+    attributes:
+      label: 完了条件
+      description: 何が実測できたら完了か。検証は実装者と分ける
+    validations:
+      required: true
+  - type: dropdown
+    id: owner
+    attributes:
+      label: 担当
+      description: 人間の判断・手作業が要る場合は ready-for-human ラベルへ付け替える
+      options:
+        - ready-for-agent（AI が着手可能）
+        - ready-for-human（人間の判断・手作業が要る）
+    validations:
+      required: true

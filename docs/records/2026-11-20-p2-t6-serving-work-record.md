@@ -331,51 +331,38 @@ Limits ページで確認済み）を超えた。コード側の計算は 99,926
   再試行依存の6件が失敗し、即失敗の2件は合格。復元後に
   28件全件合格）。
 
-## 修正（2026-12-12、Workers API への CORS 対応の追加）
+## 2026-12-24 初期投入停滞の根本修正と状態正本の移行
 
-- 発端: 公開 API（https://edinet-serving-api.muse-ksk-jp.workers.dev）は
-  実データを返すが、応答に Access-Control-Allow-Origin が無いため、
-  別オリジンのブラウザページからの fetch が遮断され、工程3の仮画面の
-  会社検索が機能していなかった（メインが実測: /v1/companies?q=トヨタ
-  は HTTP 200・10件、ACAO ヘッダなし）。
-- 修正: workers/serving_api.js の全応答（正常系・エラー系とも
-  jsonResponse を通るため一括）に Access-Control-Allow-Origin: * を
-  付け、OPTIONS のプリフライトに応答する処理を GET 以外の拒否より
-  前に追加した。プリフライトは 204 で返し、許可メソッドは
-  GET, OPTIONS、許可ヘッダはリクエストの
-  Access-Control-Request-Headers をそのまま返し（無い場合は
-  Content-Type）、Access-Control-Max-Age は 86400。
-- 根拠: 本 API は公開・読み取り専用・資格情報を使わない（設計 §5）
-  ため、オリジンの制限に意味がなく * が適切。許可ヘッダのエコーは、
-  呼び出し側が将来どのヘッダを送ってもプリフライトで拒まれない
-  ための形で、資格情報を扱わないためワイルドカード相当の緩さでも
-  安全性は変わらない。
-- テスト: workers/serving_api.test.mjs に CORS の確認4件を追加
-  （正常応答の ACAO、404 応答の ACAO、405 応答の ACAO、OPTIONS
-  プリフライトの応答内容）。修正前のコードでは新テスト4件が失敗
-  することを確認した（突然変異）。全スイート: JS 14件合格、
-  Python 387件合格。
-- 実地確認（デプロイ後の応答での ACAO の確認）はマージ・デプロイ
-  後にメインが行う。本修正の範囲はコードとテストと本記録まで。
+実測: D1 投入は35日で累計約291万行書いたが、planned_ops は
+418,056→407,917 と26日で約1万しか減らず、後段5表
+（gold_annual_latest / gold_quarterly / gold_dividends /
+relationships / events）は0行のままだった。
 
-## 修正（2026-12-14、入力ダウンロード破損への対応）
+原因: 同期のたびに最新スナップショットを取り直すため、
+gold_annual 既存71,413行中48,650行が日々 UPDATE になり、
+1日90,003行の予算を gold_annual の更新だけで消費して、
+適用順の後段へ届かなかった。初期投入が終わらない構造であり、
+待っても解消しない。
 
-- 症状: D1 初期投入の再実行で、HF から取得した
-  master_companies.parquet 等が途中までしか書けていない状態で
-  確定し、pyarrow の読み込みが「Parquet magic bytes not found in
-  footer」で落ちた。2026-12-14 に繰り返し発生した。
-- 根本原因: download_inputs が shutil.copyfileobj で読み切った
-  ものとして os.replace で確定していた。copyfileobj は接続切断に
-  よる短い読み取りを例外にしないため、長さの検証が無いまま
-  破損ファイルが正本の位置に入っていた。
-- 修正: 確定前に完全性を確認する _verify_download を追加した。
-  Content-Length がある場合は実バイト数と照合し、parquet は
-  末尾マジック PAR1 も確認する（Content-Length が無い応答でも
-  parquet の破損は検出できる）。不一致は OSError として既存の
-  再試行（最大3回）に乗せる。再試行を使い切った場合は例外で
-  終わり、既存の確定済みファイルは上書きされない。
-- テスト: tests/test_serving_sync.py に DownloadInputsTest 3件を
-  追加した（短い読み取りで再試行して完全なファイルだけが確定
-  すること、Content-Length 無しでもマジック不一致で再試行する
-  こと、再試行を使い切っても既存ファイルが残ること）。検証の
-  呼び出しを外すと3件とも落ちることを確認した。
+修正（一般形、個別分岐なし）:
+
+- 目標スナップショットを全量適用が終わるまで固定する。
+  sync_state.json に pinned_snapshot_date を持ち、固定中は
+  入力を再取得しない。完了したら固定を解き、次回に最新を取る。
+  キャッシュが消えた場合は最新を取り直して固定し直す。
+- 適用順を表ごとから、全表 INSERT → UPDATE → DELETE へ変える。
+  未投入の表が空のまま残らない。
+- 適用済み分とミラー・予算台帳の形式は変えていないため、
+  既存の適用済み分を壊さず、冪等・再開可能のまま移行できる。
+- テスト2件追加（固定中は再取得しない・完了で固定が解ける、
+  予算が INSERT 1件分のとき後段の INSERT が前段の UPDATE より
+  先に適用される）。
+
+あわせて、状態正本と引き継ぎ手順を docs/STATE.md として
+リポジトリ内へ移し、検出→修正の受け皿として Issue 様式
+（.github/ISSUE_TEMPLATE/agent-task.yml）とラベル
+（ready-for-agent / ready-for-human）の運用を明記した。
+D1 同期の実行場所が Muse の作業環境である点は残件として
+docs/STATE.md に明示し、移行方法（人間がトークンを発行して
+GitHub Actions シークレットへ直接登録する、または Muse
+以外の常設環境で実行する）を記録した。
