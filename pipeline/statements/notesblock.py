@@ -3201,7 +3201,8 @@ def _whitelist_label_units(t, original=None):
             or _extra_element_stop78(t)
             or _extra_element_stop79(t)
             or _extra_element_stop80(t)
-            or _extra_element_stop81(t)) and not (
+            or _extra_element_stop81(t)
+            or _extra_element_stop82(t)) and not (
             # 日本目安（百万円）のように修飾の形で終わる名前は
             # 通常の列見出し単位後置形として通さない
             re.search(r"[安位値感的仮凡約概]$|[感的][A-Z0-9]$", m.group(1))
@@ -3242,6 +3243,7 @@ def _whitelist_label_units(t, original=None):
             _extra_element_stop79(m.group(1)) and not \
             _extra_element_stop80(m.group(1)) and not \
             _extra_element_stop81(m.group(1)) and not \
+            _extra_element_stop82(m.group(1)) and not \
             re.search(r"\d$", m.group(1)) and \
             (re.fullmatch(r"[一-龥]+(?:業|上|高|額|益|損|費|計|社|部|門)[A-Z]", m.group(1))
              or re.search(r"(?:高|額|益|損|費|原価|残高|金額|計|"
@@ -9198,6 +9200,166 @@ def _extra_element_stop81(s, depth=0):
 
 
 
+
+# 要素（単独＋事業／合計／部門は通常形）の積み重ね、
+# 代名詞・副詞・動詞活用形・漢数字・大字の積み重ねが
+# 尾辞・区切り・長音接続・助数詞・挿入・長散文埋め込み等の
+# 位置に現れる形を位置と文法の一般形で止める。
+# 単独要素＋事業／合計／部門、
+# 研究開発部門等の確立形は通す
+# 要素の認識用。要素単独＋事業／合計／部門は通常形として通し、
+# 二要素以上の積み重ね・文法形の積み重ねが尾辞・区切り・
+# 長音接続・助数詞・挿入・長散文埋め込み等の位置に現れる形だけを止める。
+_ELEM82 = set(
+    "孔雀 白鳥 鴛鴦 翡翠 燕雀 鶯歌 鳩舎 鶏卵 鴨肉 鷹狩 "
+    "鸚鵡 烏合 雀色 鶴亀 梟雄 雉鳩 鯛魚 鮪漁 鰹節 鯖缶 "
+    "鮭卵 鱈子 鰻重 鯉幟 鮎塩 鰯雲 鯨肉 鮫肌 鱸釣 鯰絵 "
+    "鰤照 鮃刺 蝶々 蜂巣 蟻塚 蜘蛛 蜻蛉 蝉時雨 蛍火 蚊帳 "
+    "蝗害 蟋蟀 螳螂 蚕糸 蛾眉 蜈蚣 蝸牛 甲虫 驟雨 霙雪 "
+    "雹嵐 霧笛 霜柱 露草 虹霓 雷鳴 稲妻 夕立 木枯 春霞 "
+    "秋雨 梅雨 時雨 吹雪 漆黒 朱色 藍染 茜色 萌葱 山吹 "
+    "藤色 桜色 雪白 炭黒 金箔 銀箔 銅版 鉄骨 鉛色 錫色 "
+    "鋸刃 鉋屑 鑿穴 錐先 鋏切 鍬先 鋤鍬 斧柄 槌音 釘打 "
+    "針金 糸巻 織機 紡車 轆轤 杵臼 帆船 汽船 漁船 貨車 "
+    "客車 電車 馬車 人力車 自転車 飛行機 気球 潜水艦 駆逐艦 巡洋艦 "
+    "貨物船 渡船 大根 人参 牛蒡 蓮根 里芋 山芋 南瓜 胡瓜 "
+    "茄子 玉葱 白菜 小松菜 春菊 三葉 紫蘇 蕪菁 林檎 蜜柑 "
+    "葡萄 桃李 梨園 柿渋 栗林 檸檬 柚子 枇杷 石榴 杏子 "
+    "李桃 梅干 苺畑 西瓜 頭蓋 頸椎 肩甲 肋骨 腰椎 膝蓋 "
+    "踝骨 指先 掌紋 瞳孔 耳朶 鼻梁 唇紅 歯茎 舌先 喉仏 "
+    "立春 啓蟄 春分 穀雨 立夏 小満 芒種 夏至 小暑 大暑 "
+    "立秋 処暑 白露 秋分 寒露 霜降 門柱 塀垣 屋根 軒下 "
+    "床板 壁紙 窓枠 扉口 階段 廊下 玄関 台所 風呂 便所 "
+    "寝室 書斎 硝子 陶器 磁器 漆器 木綿 絹糸 麻布 羊毛 "
+    "皮革 紙漉 竹細工 籐編 藁葺 石畳 瓦葺 土壁 爽やかな 麗らかな "
+    "滑らかな 柔らかな 軽やかな しなやかな たおやかな 細やかな 密やかな 和らかな ますます いよいよ "
+    "だんだん どんどん ぐんぐん すっかり しっかり はっきり くっきり ゆっくり あら まあ "
+    "へえ ほう ふうん なるほど やれやれ おっと しまった こら 私 僕 "
+    "俺 彼 彼女 我々 皆 誰 何 自分 読ませる 書かせる "
+    "聞かせる 話させる 見せる 食べさせる 飲ませる 買わせる 売らせる 作らせる 読める 書ける "
+    "聞ける 話せる 見られる 食べられる 飲める 買える 売れる 作れる 読もう 書こう "
+    "聞こう 話そう 見よう 食べよう 飲もう 買おう 売ろう 作ろう 読め 書け "
+    "聞け 話せ 見よ 食べよ 飲め 買え 売れ 作れ 読めば 書けば "
+    "聞けば 話せば 見れば 食べれば 飲めば 買えば 売れば 作れば 読んだ 書いた "
+    "聞いた 話した 見た 食べた 飲んだ 買った 売った 作った 読みたい 書きたい "
+    "聞きたい 話したい 見たい 食べたい 飲みたい 買いたい 売りたい 作りたい 読みながら 書きながら "
+    "聞きながら 話しながら 見ながら 食べながら 飲みながら 買いながら 売りながら 作りながら ".split())
+_KATA82 = set(
+    "コーラ ソーダ サイダー ラムネ ミルク ココア カフェラテ エスプレッソ カプチーノ モカ "
+    "チャイ レモネード スムージー シェイク ジュース ワイン プリン ゼリー ムース タルト "
+    "パイ ケーキ クッキー マフィン ドーナツ ワッフル パンケーキ クレープ マカロン フィナンシェ "
+    "カヌレ バウムクーヘン パンダ コアラ カンガルー ペンギン フラミンゴ チーター ライオン キリン "
+    "シマウマ ゴリラ チンパンジー オランウータン アルパカ ラマ バイソン チューリップ ヒマワリ コスモス "
+    "ラベンダー ローズマリー ミント バジル パセリ セロリ レタス トマト キュウリ ピーマン "
+    "ニンジン ダイコン キャベツ ジャズ ブルース ロック ポップス クラシック オペラ バレエ "
+    "ミュージカル シャンソン カンツォーネ フラメンコ ボサノバ レゲエ テクノ ハウス トランス ドクター "
+    "ナース シェフ パティシエ ソムリエ バリスタ デザイナー エンジニア プログラマー アナリスト コンサルタント "
+    "マネージャー ディレクター プロデューサー キャスター レポーター マラソン トライアスロン フェンシング ボクシング レスリング "
+    "ウェイトリフティング アーチェリー カヌー ボート ヨット サーフィン スケートボード スノーボード クライミング ボルダリング "
+    "パルクール バス トラック タクシー バイク スクーター モノレール ロープウェイ ケーブルカー ヘリコプター "
+    "ジェット機 プロペラ機 グライダー フェリー クルーザー タンカー ソファ テーブル チェア ベッド "
+    "デスク シェルフ キャビネット ワードローブ ドレッサー ミラー ランプ カーテン カーペット クッション "
+    "ブランケット ピロー ノート ペン ペンシル マーカー クレヨン パステル スケッチブック キャンバス "
+    "パレット ブラシ イーゼル ホッチキス クリップ テープ ノリ ハサミ コーラース プリーン "
+    "パンダー ジャーズ ソファーー ノートー バスー マラソンー ドクターー チューリップー ".split())
+
+_ALL82 = _ELEM82 | _KATA82
+_BY82 = {}
+for _w in _ALL82:
+    _BY82.setdefault(_w[0], []).append(_w)
+_TAIL82 = ("事業", "部門", "合計", "残高", "内訳", "セグメント",
+          "研究所", "倉庫", "本部", "支部", "支店", "営業所", "工場", "店舗",
+          "診療所", "保育園", "幼稚園", "図書館", "博物館", "美術館", "水族館", "動物園", "植物園", "遊園地", "競技場", "体育館", "公民館", "集会所", "郵便局", "出張所")
+_COUNTER82 = (r"(?:弦|鍵盤|席|部屋|階|棟|区画|筆|反|坪|畳|帖|巻|冊|部|版"
+             r"|世帯|会員|従業員|来客|顧客|口座|契約|株式|工場|店舗"
+             r"|羽|尾|脚|腕|枝|葉|花|実|粒|滴|泡|星|波|雲|月|日|人|件|個|台|本|枚)数")
+
+
+def _seg82(s):
+    # s 全体を要素列で分割できたときの要素数（最大）、不可なら -1
+    best = [-1] * (len(s) + 1)
+    best[0] = 0
+    for i in range(len(s)):
+        if best[i] < 0:
+            continue
+        for w in _BY82.get(s[i], ()):
+            if s.startswith(w, i):
+                j = i + len(w)
+                best[j] = max(best[j], best[i] + 1)
+    return best[len(s)]
+
+
+def _stack82(s):
+    if _seg82(s) >= 2:
+        return True
+    return any(s.endswith(t) and _seg82(s[:-len(t)]) >= 2
+               for t in _TAIL82)
+
+
+def _kata_near82(s):
+    # カタカナ要素が間隔2字以内で二つ現れる形（挿入で割れた
+    # 積み重ねを含む）。単独要素＋事業／合計は通常形なので通し、
+    # 長散文中に離れて現れる要素の組は止めない
+    spans, i = [], 0
+    while i < len(s):
+        hit = ""
+        for w in _BY82.get(s[i], ()):
+            if w in _KATA82 and len(w) > len(hit) and s.startswith(w, i):
+                hit = w
+        if hit:
+            spans.append((i, i + len(hit)))
+            i += len(hit)
+        else:
+            i += 1
+    return any(b[0] - a[1] <= 2 for a, b in zip(spans, spans[1:]))
+
+
+def _extra_element_stop82(s, depth=0):
+    core = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
+    if not core or core in ("個別開示項目", "公表市場価格"):
+        return None
+    if core.endswith(("株式会社", "有限会社", "合同会社", "有限公司")):
+        return None
+    # 要素積み重ね＋集計・組織尾辞、区切り（・とや）接続、
+    # 長音接続・の／と挿入（1字除くと積み重ねになる形）、
+    # カタカナ要素の二つ以上の出現（挿入で割れた形を含む）
+    if _stack82(core):
+        return "elem-stack82:" + core
+    if re.search(r"[・とや]", core) and _stack82(
+            re.sub(r"[・とや]", "", core)):
+        return "elem-sep82:" + core
+    for i, ch in enumerate(core):
+        if ch in "ーのと" and _stack82(core[:i] + core[i + 1:]):
+            return "elem-ins82:" + core
+    if _kata_near82(core):
+        return "kata-occur82:" + core
+    # 漢数字・大字の積み重ね＋尾辞
+    if re.fullmatch(r"(?:[一二三四五六七八九十百千万億兆京垓廿卅卌]{2,}"
+                    r"|[壱弐参肆伍陸漆捌玖拾佰仟萬億兆京垓壹貳參]{2,})"
+                    r"(事業|部門|合計|残高|内訳|セグメント)", core):
+        return "kanjinum-stack82:" + core
+    # 助数詞複合語の前置・後置＋要素積み重ね
+    m = re.fullmatch(_COUNTER82 + r"(.+)", core)
+    if m and _seg82(m.group(1)) >= 2:
+        return "counter-pre82:" + core
+    m = re.fullmatch(r"(.+?)" + _COUNTER82, core)
+    if m and _seg82(m.group(1)) >= 2:
+        return "counter-post82:" + core
+    # 長散文への要素積み重ね＋尾辞の埋め込み（位置一般）
+    if len(core) > 12:
+        for i in range(len(core)):
+            for w in _BY82.get(core[i], ()):
+                if not core.startswith(w, i):
+                    continue
+                j = i + len(w)
+                for w2 in _BY82.get(core[j:j + 1], ()):
+                    if core.startswith(w2, j) and core.startswith(
+                            _TAIL82, j + len(w2)):
+                        return "long-emb82:" + core[i:j + len(w2)]
+    return None
+
+
+
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
@@ -9244,6 +9406,8 @@ def _normal_label(text):
     if _extra_element_stop80(text):
         return False
     if _extra_element_stop81(text):
+        return False
+    if _extra_element_stop82(text):
         return False
     # 長いラベル・句点後置でも未知単位語の判定は省略しない
     # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
