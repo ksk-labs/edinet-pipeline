@@ -331,6 +331,55 @@ Limits ページで確認済み）を超えた。コード側の計算は 99,926
   再試行依存の6件が失敗し、即失敗の2件は合格。復元後に
   28件全件合格）。
 
+## 修正（2026-12-12、Workers API への CORS 対応の追加）
+
+- 発端: 公開 API（https://edinet-serving-api.muse-ksk-jp.workers.dev）は
+  実データを返すが、応答に Access-Control-Allow-Origin が無いため、
+  別オリジンのブラウザページからの fetch が遮断され、工程3の仮画面の
+  会社検索が機能していなかった（メインが実測: /v1/companies?q=トヨタ
+  は HTTP 200・10件、ACAO ヘッダなし）。
+- 修正: workers/serving_api.js の全応答（正常系・エラー系とも
+  jsonResponse を通るため一括）に Access-Control-Allow-Origin: * を
+  付け、OPTIONS のプリフライトに応答する処理を GET 以外の拒否より
+  前に追加した。プリフライトは 204 で返し、許可メソッドは
+  GET, OPTIONS、許可ヘッダはリクエストの
+  Access-Control-Request-Headers をそのまま返し（無い場合は
+  Content-Type）、Access-Control-Max-Age は 86400。
+- 根拠: 本 API は公開・読み取り専用・資格情報を使わない（設計 §5）
+  ため、オリジンの制限に意味がなく * が適切。許可ヘッダのエコーは、
+  呼び出し側が将来どのヘッダを送ってもプリフライトで拒まれない
+  ための形で、資格情報を扱わないためワイルドカード相当の緩さでも
+  安全性は変わらない。
+- テスト: workers/serving_api.test.mjs に CORS の確認4件を追加
+  （正常応答の ACAO、404 応答の ACAO、405 応答の ACAO、OPTIONS
+  プリフライトの応答内容）。修正前のコードでは新テスト4件が失敗
+  することを確認した（突然変異）。全スイート: JS 14件合格、
+  Python 387件合格。
+- 実地確認（デプロイ後の応答での ACAO の確認）はマージ・デプロイ
+  後にメインが行う。本修正の範囲はコードとテストと本記録まで。
+
+## 修正（2026-12-14、入力ダウンロード破損への対応）
+
+- 症状: D1 初期投入の再実行で、HF から取得した
+  master_companies.parquet 等が途中までしか書けていない状態で
+  確定し、pyarrow の読み込みが「Parquet magic bytes not found in
+  footer」で落ちた。2026-12-14 に繰り返し発生した。
+- 根本原因: download_inputs が shutil.copyfileobj で読み切った
+  ものとして os.replace で確定していた。copyfileobj は接続切断に
+  よる短い読み取りを例外にしないため、長さの検証が無いまま
+  破損ファイルが正本の位置に入っていた。
+- 修正: 確定前に完全性を確認する _verify_download を追加した。
+  Content-Length がある場合は実バイト数と照合し、parquet は
+  末尾マジック PAR1 も確認する（Content-Length が無い応答でも
+  parquet の破損は検出できる）。不一致は OSError として既存の
+  再試行（最大3回）に乗せる。再試行を使い切った場合は例外で
+  終わり、既存の確定済みファイルは上書きされない。
+- テスト: tests/test_serving_sync.py に DownloadInputsTest 3件を
+  追加した（短い読み取りで再試行して完全なファイルだけが確定
+  すること、Content-Length 無しでもマジック不一致で再試行する
+  こと、再試行を使い切っても既存ファイルが残ること）。検証の
+  呼び出しを外すと3件とも落ちることを確認した。
+
 ## 2026-12-24 初期投入停滞の根本修正と状態正本の移行
 
 実測: D1 投入は35日で累計約291万行書いたが、planned_ops は

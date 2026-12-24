@@ -729,9 +729,13 @@ def run_sync(work_dir, client=None, daily_budget=DEFAULT_DAILY_BUDGET,
         with open(summary_path, encoding="utf-8") as f:
             cached = json.load(f).get("snapshot_date")
     # 固定中の目標が手元にある間は再取得しない。手元に無い場合
-    # (キャッシュ消失) は最新を取り直して固定し直すしかない。
-    if pinned is None or cached != pinned:
-        if not dry_run or cached is None:
+    # (キャッシュの一部消失を含む) は最新を取り直して固定し直す
+    # しかない。
+    cache_complete = all(
+        os.path.exists(os.path.join(cache_dir, rel.replace("/", "_")))
+        for rel in INPUT_FILES)
+    if pinned is None or cached != pinned or not cache_complete:
+        if not dry_run or cached is None or not cache_complete:
             download_inputs(cache_dir)
     specs, meta = build_target(cache_dir)
     if not dry_run and ledger.state.get("applied_snapshot_date") \
@@ -764,6 +768,10 @@ def run_sync(work_dir, client=None, daily_budget=DEFAULT_DAILY_BUDGET,
             ledger.state.get("applied_snapshot_date") == meta["snapshot_date"]:
         report["complete"] = True
         report["status"] = "noop"
+        if not dry_run and "pinned_snapshot_date" in ledger.state:
+            ledger.state.pop("pinned_snapshot_date")
+            ledger.save()
+            report["pinned_snapshot_date"] = None
         return report
     if dry_run:
         report["estimated_rows_written"] = sum(

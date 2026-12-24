@@ -3,6 +3,7 @@
 実行: リポジトリのルートで `python -m unittest discover -s tests`
 Cloudflare へは接続せず、D1 は SQLite で模したフェイクで置き換える。
 """
+import io
 import json
 import math
 import os
@@ -22,8 +23,8 @@ from pipeline.serving_sync import (
     BudgetLedger, D1Client, D1Error, MAX_QUERY_ATTEMPTS,
     batched_insert_sqls, build_company_rows,
     compute_diff, create_table_sql, delete_sql, derive_current_edinet_code,
-    derive_current_name, derive_latest_annual, insert_sql, row_hash,
-    run_sync, sqlite_type, update_sql,
+    derive_current_name, derive_latest_annual, download_inputs, insert_sql,
+    row_hash, run_sync, sqlite_type, update_sql,
 )
 
 GEN = "2026-11-20T00:00:00+00:00"
@@ -734,6 +735,75 @@ class SyncEndToEndTest(unittest.TestCase):
             state = json.load(f)
         today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         self.assertEqual(state["days"][today], sum(written))
+
+
+class FakeResponse(io.BytesIO):
+    def __init__(self, body, headers):
+        super().__init__(body)
+        self.headers = headers
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+
+
+class DownloadInputsTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        buf = io.BytesIO()
+        pq.write_table(pa.table({"a": [1, 2]}), buf)
+        self.parquet = buf.getvalue()
+        self.dest = os.path.join(self.tmp.name, "master_companies.parquet")
+        for target, value in (
+                ("pipeline.serving_sync.INPUT_FILES",
+                 ("master/companies.parquet",)),
+                ("pipeline.serving_sync.time.sleep", lambda s: None)):
+            patcher = mock.patch(target, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def download(self, responses):
+        with mock.patch("pipeline.serving_sync.urllib.request.urlopen",
+                        side_effect=responses) as urlopen:
+            download_inputs(self.tmp.name)
+        return urlopen.call_count
+
+    def test_short_read_retries_and_only_complete_file_is_kept(self):
+        truncated = self.parquet[:len(self.parquet) // 2]
+        calls = self.download([
+            FakeResponse(truncated,
+                         {"Content-Length": str(len(self.parquet))}),
+            FakeResponse(self.parquet,
+                         {"Content-Length": str(len(self.parquet))}),
+        ])
+        self.assertEqual(calls, 2)
+        with open(self.dest, "rb") as f:
+            self.assertEqual(f.read(), self.parquet)
+
+    def test_bad_parquet_magic_retries_without_content_length(self):
+        calls = self.download([
+            FakeResponse(b"PAR1" + b"x" * 100, {}),
+            FakeResponse(self.parquet, {}),
+        ])
+        self.assertEqual(calls, 2)
+        with open(self.dest, "rb") as f:
+            self.assertEqual(f.read(), self.parquet)
+
+    def test_exhausted_retries_keep_previous_file(self):
+        with open(self.dest, "wb") as f:
+            f.write(self.parquet)
+        truncated = self.parquet[:10]
+        responses = [
+            FakeResponse(truncated,
+                         {"Content-Length": str(len(self.parquet))})
+            for _ in range(3)]
+        with self.assertRaises(OSError):
+            self.download(responses)
+        with open(self.dest, "rb") as f:
+            self.assertEqual(f.read(), self.parquet)
 
 
 if __name__ == "__main__":
