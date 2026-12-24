@@ -3203,7 +3203,8 @@ def _whitelist_label_units(t, original=None):
             or _extra_element_stop80(t)
             or _extra_element_stop81(t)
             or _extra_element_stop82(t)
-            or _extra_element_stop83(t)) and not (
+            or _extra_element_stop83(t)
+            or _extra_element_stop84(t)) and not (
             # 日本目安（百万円）のように修飾の形で終わる名前は
             # 通常の列見出し単位後置形として通さない
             re.search(r"[安位値感的仮凡約概]$|[感的][A-Z0-9]$", m.group(1))
@@ -3246,6 +3247,7 @@ def _whitelist_label_units(t, original=None):
             _extra_element_stop81(m.group(1)) and not \
             _extra_element_stop82(m.group(1)) and not \
             _extra_element_stop83(m.group(1)) and not \
+            _extra_element_stop84(m.group(1)) and not \
             re.search(r"\d$", m.group(1)) and \
             (re.fullmatch(r"[一-龥]+(?:業|上|高|額|益|損|費|計|社|部|門)[A-Z]", m.group(1))
              or re.search(r"(?:高|額|益|損|費|原価|残高|金額|計|"
@@ -9517,6 +9519,123 @@ def _extra_element_stop83(s, depth=0):
 
 
 
+
+# 要素（単独＋事業／合計／部門は通常形）の積み重ね、
+# 漢数字・大字・大数の接続、長音の重なり等が
+# 尾辞・区切り・長音接続・挿入・近接・長散文埋め込み等の
+# 位置に現れる形を位置と文法の一般形で止める。
+# 単独要素＋事業／合計／部門、
+# 研究開発部門等の確立形は通す
+# 要素の認識用。要素単独＋事業／合計／部門は通常形として通し、
+# 二要素以上の積み重ね・漢数字の接続・長音の重なり等が
+# 尾辞・区切り・長音接続・挿入・近接・長散文埋め込み等の
+# 位置に現れる形だけを位置と文法の一般形で止める。
+_ELEM84 = set(
+    "蜜蜂 蟻巣 螢火 天道虫 鈴虫 松虫 蟷螂 飛蝗 蚕蛾 蚯蚓 蝸牛 蛞蝓 水黽 蜉蝣 蟻地獄 蜘蛛巣 鮪鰹 鯖鯵 あかね あおい やや ほぼ "
+    "泳がない 走らない 歩かない 跳ばない 投げない 蹴らない 打たない 捕らない 渡らない 登らない ".split())
+_KATA84 = set(
+    "チワワ プードル ダックスフンド ポメラニアン シベリアンハスキー ゴールデンレトリバー ラブラドール ブルドッグ ビーグル コーギー 柴犬 "
+    "秋田犬 ボーダーコリー シェパード ドーベルマン グレートデーン ペルシャ シャム メインクーン ラグドール ブリティッシュショートヘア "
+    "アメリカンショートヘア スコティッシュフォールド マンチカン ベンガル アビシニアン ロシアンブルー ノルウェージャンフォレストキャット "
+    "サイベリアン スフィンクス バーマン ヒマラヤン ティラノサウルス トリケラトプス ステゴサウルス ブラキオサウルス ヴェロキラプトル "
+    "プテラノドン イグアノドン アンキロサウルス パラサウロロフス スピノサウルス アロサウルス ディプロドクス アパトサウルス "
+    "パキケファロサウルス テリジノサウルス オヴィラプトル カマンベール ゴーダ エダム パルミジャーノ モッツァレラ チェダー ブリーチーズ "
+    "ロックフォール ゴルゴンゾーラ エメンタール グリュイエール マスカルポーネ リコッタ フェタ ハルミ カッテージ バゲット クロワッサン "
+    "ブリオッシュ カンパーニュ フォカッチャパン チャバタパン ベーグル プレッツェル シナモンロール デニッシュ マフィン スコーン "
+    "バターロール コッペパン メロンパン アンパン シャルドネ ソーヴィニヨンブラン リースリング ピノノワール カベルネソーヴィニヨン メルロー "
+    "シラー グルナッシュ テンプラニーリョ サンジョヴェーゼ ネッビオーロ バルベーラ ジンファンデル マルベック カルメネール ピノグリ "
+    "ワルツダンス タンゴダンス サンバダンス ルンバダンス チャチャチャ ジルバ クイックステップ スローフォックストロット パソドブレ ジャイブ "
+    "サルサダンス バチャータ メレンゲダンス フラメンコ バレエダンス ヒップホップダンス チェスゲーム 将棋盤 囲碁盤 オセロゲーム "
+    "バックギャモン ドミノゲーム トランプゲーム ポーカーゲーム ブラックジャック ルーレットゲーム バカラゲーム スロットゲーム ビンゴゲーム "
+    "ダーツゲーム ビリヤード ボウリング ジャズミュージック ブルースミュージック ロックミュージック ポップミュージック クラシックミュージック "
+    "ヒップホップミュージック レゲエミュージック カントリーミュージック フォークミュージック ソウルミュージック ファンクミュージック "
+    "ディスコミュージック テクノミュージック ハウスミュージック トランスミュージック アンビエント パイソン言語 ジャバ言語 ルビー言語 "
+    "ゴーラング ラスト言語 スイフト言語 コトリン言語 タイプスクリプト ジャバスクリプト ピーエイチピー シーシャープ エフシャープ スカラ言語 "
+    "ハスケル言語 アーラング エリクサー ".split())
+
+_KATA84 |= {w + "ー" for w in list(_KATA84)} | {"バゲッター"}
+_ALL84 = _ELEM84 | _KATA84
+_BY84 = {}
+for _w in _ALL84:
+    _BY84.setdefault(_w[0], []).append(_w)
+_TAIL84 = ("事業", "部門", "合計", "残高", "内訳", "セグメント",
+          "水族館", "動物園", "植物園", "美術館", "博物館", "図書館",
+          "体育館", "公民館", "保育園", "幼稚園", "小学校", "中学校",
+          "高等学校", "大学院", "研究所", "試験場")
+_NUM84 = "一二三四五六七八九十百千万億兆京垓秭穰溝壱弐参肆伍陸漆捌玖拾"
+
+
+def _seg84(s):
+    best = [-1] * (len(s) + 1)
+    best[0] = 0
+    for i in range(len(s)):
+        if best[i] < 0:
+            continue
+        for w in _BY84.get(s[i], ()):
+            if s.startswith(w, i):
+                j = i + len(w)
+                best[j] = max(best[j], best[i] + 1)
+    return best[len(s)]
+
+
+def _stack84(s):
+    if _seg84(s) >= 2:
+        return True
+    return any(s.endswith(t) and _seg84(s[:-len(t)]) >= 2
+               for t in _TAIL84)
+
+
+def _near84(s):
+    # 要素が間隔6字以内で二つ現れる形（挿入・注記で割れた
+    # 積み重ね、長散文への埋め込みを含む）。単独要素は通す
+    spans, i = [], 0
+    while i < len(s):
+        hit = ""
+        for w in _BY84.get(s[i], ()):
+            if len(w) > len(hit) and s.startswith(w, i):
+                hit = w
+        if hit:
+            spans.append((i, i + len(hit)))
+            i += len(hit)
+        else:
+            i += 1
+    return any(b[0] - a[1] <= 6 for a, b in zip(spans, spans[1:]))
+
+
+def _extra_element_stop84(s, depth=0):
+    core = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
+    if not core or core in ("個別開示項目", "公表市場価格"):
+        return None
+    if core.endswith(("株式会社", "有限会社", "合同会社", "有限公司")):
+        return None
+    # 要素積み重ね＋集計・組織尾辞、区切り接続、
+    # 長音接続・の／と挿入（1字除くと積み重ねになる形）、
+    # 要素の近接出現（挿入で割れた形・長散文埋め込みを含む）
+    if _stack84(core):
+        return "elem-stack84:" + core
+    if re.search(r"[・とや]", core) and _stack84(
+            re.sub(r"[・とや]", "", core)):
+        return "elem-sep84:" + core
+    for i, ch in enumerate(core):
+        if ch in "ーのと" and _stack84(core[:i] + core[i + 1:]):
+            return "elem-ins84:" + core
+    if _near84(core):
+        return "elem-near84:" + core
+    # 漢数字・大字・大数のの／と／や接続（繰り返しを含む）と
+    # 大数の積み重ね＋尾辞
+    tail = "(?:" + "|".join(_TAIL84) + ")"
+    if re.fullmatch(r"[%s](?:[のとや][%s])+" % (_NUM84, _NUM84)
+                    + tail, core):
+        return "kanjinum-conn84:" + core
+    if re.fullmatch(r"[百千万億兆京垓秭穰溝]{2,}" + tail, core):
+        return "kanjinum-stack84:" + core
+    # 長音の重なり（単独要素＋長音1字は通常形として通す）
+    if re.search(r"ー{3,}", core):
+        return "choon-repeat84:" + core
+    return None
+
+
+
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
@@ -9567,6 +9686,8 @@ def _normal_label(text):
     if _extra_element_stop82(text):
         return False
     if _extra_element_stop83(text):
+        return False
+    if _extra_element_stop84(text):
         return False
     # 長いラベル・句点後置でも未知単位語の判定は省略しない
     # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
