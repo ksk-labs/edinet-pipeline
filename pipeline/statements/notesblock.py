@@ -3199,7 +3199,8 @@ def _whitelist_label_units(t, original=None):
             or _extra_element_stop76(t)
             or _extra_element_stop77(t)
             or _extra_element_stop78(t)
-            or _extra_element_stop79(t)) and not (
+            or _extra_element_stop79(t)
+            or _extra_element_stop80(t)) and not (
             # 日本目安（百万円）のように修飾の形で終わる名前は
             # 通常の列見出し単位後置形として通さない
             re.search(r"[安位値感的仮凡約概]$|[感的][A-Z0-9]$", m.group(1))
@@ -3238,6 +3239,7 @@ def _whitelist_label_units(t, original=None):
             _extra_element_stop77(m.group(1)) and not \
             _extra_element_stop78(m.group(1)) and not \
             _extra_element_stop79(m.group(1)) and not \
+            _extra_element_stop80(m.group(1)) and not \
             re.search(r"\d$", m.group(1)) and \
             (re.fullmatch(r"[一-龥]+(?:業|上|高|額|益|損|費|計|社|部|門)[A-Z]", m.group(1))
              or re.search(r"(?:高|額|益|損|費|原価|残高|金額|計|"
@@ -8961,6 +8963,124 @@ def _extra_element_stop79(s, depth=0):
 
 
 
+
+# 要素（単独＋事業／合計／部門は通常形）の積み重ね、
+# 動詞活用形・い形容詞・擬態語の積み重ね、数字積み重ねが
+# 尾辞・区切り・接頭辞・助数詞・長散文埋め込み等の
+# 位置に現れる形を位置と文法の一般形で止める。
+# 単独要素＋事業／合計／部門、
+# 研究開発部門等の確立形は通す
+# 要素の認識用。要素単独＋事業／合計／部門は通常形として通し、
+# 二要素以上の積み重ね・文法形の積み重ねが尾辞・区切り・
+# 接頭辞・助数詞・長散文埋め込み等の位置に現れる形だけを止める。
+_ELEM80 = set(
+    "南瓜 唐辛子 団子 大根 大蒜 大麦 小麦 山椒 山葵 抹茶 晴天 曇天 最中 林檎 柴犬 柿色 栗色 栗鼠 桃色 梅干 "
+    "梨子 橙色 灰狼 烏龍茶 煎茶 煎餅 牛蒡 狸猫 玄米 玄米茶 玉葱 玉露 生姜 白兎 白米 白鳥 稗田 紫苑 紫蘇 "
+    "緑青 羊羹 群青 胡椒 胡瓜 芥子 茄子 落雁 葡萄 蓮根 蕎麦 藍色 藤色 蛍火 蛾眉 蜂窩 蜘蛛 蜜柑 蜻蛉 蟬時雨 "
+    "蟻酸 赤狐 野猫 雀色 雨天 雪天 雹天 霜天 霧天 霰天 飴玉 餅菓子 饅頭 鮪魚 鮭児 鯖寿司 鯛焼 鯵干 鰯雲 "
+    "鰹節 鱈場 鳩胸 鶴亀 鷲鼻 鷹爪 麦茶 黒熊 黒鳥 桃子 芒果 苹果 香蕉 ".split())
+_KATA80 = set(
+    "アメリカ アース イエロー イギリス イタリア イレーザー ウィンドウ ウェディング オレンジ カバ カボチャ キャンプ "
+    "キュウリ キューブ キリン グリーン グローブ コンパス ゴボウ ゴール サイ サターン シャワー ジュピター ジュース "
+    "スペイン セダン ゾウ タクシー ダイコン チェリー チョコレート ツァー ティッシュ ディナー デュエット トラ "
+    "トラック ドイツ ナシ ニンジン ネット ノート バイク バス バット バナナ パリ ピンク ファッション フィクション "
+    "ブドウ ブルー プロトラクター ペンシル ボール マドリード マーキュリー マーズ ミカン モモ ライオン ラケット "
+    "リスボン リンゴ ルーラー レッド レンコン ローマ ワゴン ヴァイオリン ヴィーナス カキ クリ ナス シマウマ "
+    "クーペ ウラヌス ネプチューン パープル ブラウン ステープラー タマネギ クリップ マット リング アムステルダム "
+    "コンバーチブル ブリュッセル ベルリン オランダ ポルトガル フランス ロンドン ".split())
+_ALL80 = _ELEM80 | _KATA80
+_BY80 = {}
+for _w in _ALL80:
+    _BY80.setdefault(_w[0], []).append(_w)
+_TAIL80 = ("事業", "部門", "合計", "残高", "内訳", "セグメント")
+_VERB80 = (r"(?:[一-龥][ぁ-ん]{1,2}ます|[一-龥]れる"
+          r"|[一-龥][えけげせてねべめれ])")
+_ADJ80 = r"[一-龥]い"
+_COUNTER80 = (r"(?:世帯|会員|従業員|来客|顧客|口座|契約|株式|工場|店舗"
+             r"|人|件|個|台|本|枚)数")
+
+
+def _seg80(s):
+    seen = {0}
+    for i in range(len(s)):
+        if i not in seen:
+            continue
+        for w in _BY80.get(s[i], ()):
+            if s.startswith(w, i):
+                if i + len(w) == len(s) and i > 0:
+                    return True
+                seen.add(i + len(w))
+    return False
+
+
+def _stack80(s):
+    if _seg80(s):
+        return True
+    return any(s.endswith(t) and _seg80(s[:-len(t)]) for t in _TAIL80)
+
+
+def _extra_element_stop80(s, depth=0):
+    core = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
+    if not core or core in ("個別開示項目", "公表市場価格"):
+        return None
+    if core.endswith(("株式会社", "有限会社", "合同会社", "有限公司")):
+        return None
+    # 要素積み重ね＋集計尾辞（セグメント含む）、区切り接続
+    if _stack80(core):
+        return "elem-stack80:" + core
+    m = re.fullmatch(r"(.+?)・(.+?)(事業|部門|合計|残高|内訳|セグメント)",
+                     core)
+    if m and m.group(1) in _ALL80 and m.group(2) in _ALL80:
+        return "elem-sep80:" + core
+    # カタカナ列＋尾辞で要素が2回同居（挿入で崩れた形を含む）
+    m = re.fullmatch(r"([ァ-ヶー]+)(事業|部門|合計|残高|内訳|セグメント)",
+                     core)
+    if m and sum(m.group(1).count(w) for w in _KATA80
+                if len(w) < len(m.group(1))) >= 2:
+        return "kata-coexist80:" + core
+    # 丸数字等の数字積み重ね＋尾辞（NFKCで数字列になる）
+    if re.fullmatch(r"[0-9]{2,}(事業|部門|合計|残高|内訳)", core):
+        return "digit-stack80:" + core
+    # 接頭辞（単独漢字・第＋数字）＋単独要素／要素積み重ね＋尾辞、
+    # 要素の間への第＋数字の挿入
+    m = re.fullmatch(r"(?:第[0-9一二三四五六七八九十]|[一-龥])"
+                     r"(.+?)(事業|部門|合計|残高|内訳)", core)
+    if m and (m.group(1) in _KATA80 or _seg80(m.group(1))):
+        return "prefix80:" + core
+    m = re.fullmatch(r"(.+?)第[0-9一二三四五六七八九十](.+?)"
+                     r"(事業|部門|合計|残高|内訳)", core)
+    if m and m.group(1) in _ALL80 and m.group(2) in _ALL80:
+        return "prefix-mid80:" + core
+    # 四字複合語への「の」挿入＋尾辞
+    if re.fullmatch(r"(?:[一-龥]の[一-龥]{3}|[一-龥]{3}の[一-龥])"
+                    r"(事業|部門|合計|残高|内訳)", core):
+        return "no-ins80:" + core
+    # 動詞活用形・い形容詞の積み重ね（助数詞複合語を挟む形、
+    # 助数詞複合語の前置・後置、長散文埋め込みを含む位置一般）
+    tail80 = r"(?:事業|部門|合計|残高|内訳|セグメント)"
+    if re.search(r"(?:" + _VERB80 + "|" + _ADJ80 + r"){2}(?:"
+                 + tail80 + "|" + _COUNTER80 + r"|$)", core) \
+            or re.search(_COUNTER80 + r"(?:" + _VERB80 + "|" + _ADJ80
+                         + r"){2}$", core) \
+            or re.search(_VERB80 + _COUNTER80 + _VERB80 + tail80, core) \
+            or re.search(_ADJ80 + _COUNTER80 + _ADJ80 + tail80, core):
+        return "grammar-stack80:" + core
+    # 擬態語の重ね形の積み重ね＋尾辞（長散文埋め込みを含む）
+    if re.search(r"([ぁ-ん]{2})\1([ぁ-ん]{2})\2"
+                 r"(事業|部門|合計|残高|内訳)", core):
+        return "mimetic80:" + core
+    # 長散文・尾辞の崩れた位置への要素積み重ねの埋め込み
+    if len(core) > 12:
+        for i in range(len(core)):
+            for j in range(i + 4, min(len(core), i + 14) + 1):
+                if _seg80(core[i:j]):
+                    return "long-emb80:" + core[i:j]
+    elif len(core) >= 6 and _seg80(core[:4]):
+        return "edge-emb80:" + core
+    return None
+
+
+
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
@@ -9003,6 +9123,8 @@ def _normal_label(text):
     if _extra_element_stop78(text):
         return False
     if _extra_element_stop79(text):
+        return False
+    if _extra_element_stop80(text):
         return False
     # 長いラベル・句点後置でも未知単位語の判定は省略しない
     # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
