@@ -559,6 +559,68 @@ class SyncEndToEndTest(unittest.TestCase):
                 for r in self.fake.rows("serving_meta")}
         self.assertEqual(meta["snapshot_date"], "2026-11-20")
 
+    def test_pinned_snapshot_not_redownloaded_until_complete(self):
+        # 目標固定の回帰: 部分適用の間は入力を再取得せず、完了で
+        # 固定が解けること (毎回最新を取ると UPDATE が予算を食い
+        # 続けて後段の表へ届かない)。
+        downloads = []
+        with mock.patch("pipeline.serving_sync.download_inputs",
+                        lambda cache_dir: downloads.append(cache_dir)):
+            report = run_sync(self.work_dir, client=self.fake.client(),
+                              daily_budget=2)
+            self.assertEqual(report["status"], "partial")
+            self.assertEqual(report["pinned_snapshot_date"],
+                             "2026-11-20")
+            self.assertEqual(len(downloads), 1)
+            state_path = os.path.join(self.work_dir, "sync_state.json")
+            with open(state_path, encoding="utf-8") as f:
+                state = json.load(f)
+            state["days"] = {}
+            with open(state_path, "w", encoding="utf-8") as f:
+                json.dump(state, f)
+            resumed = run_sync(self.work_dir, client=self.fake.client())
+            self.assertEqual(resumed["status"], "complete")
+            self.assertEqual(len(downloads), 1)
+            with open(state_path, encoding="utf-8") as f:
+                state = json.load(f)
+            self.assertNotIn("pinned_snapshot_date", state)
+            run_sync(self.work_dir, client=self.fake.client())
+            self.assertEqual(len(downloads), 2)
+
+    def test_inserts_applied_before_updates_across_tables(self):
+        # 適用順の回帰: 予算が INSERT 1件分しか無いとき、前段の表
+        # (gold_annual) の UPDATE より後段の表 (gold_dividends) の
+        # INSERT が先に適用されること。
+        run_sync(self.work_dir, client=self.fake.client())
+        cache_dir = os.path.join(self.work_dir, "cache")
+        annual = pq.read_table(
+            os.path.join(cache_dir, "gold_annual.parquet"))
+        rows = annual.to_pylist()
+        rows[0]["net_sales"] = 999.0
+        write_parquet(cache_dir, "gold/annual.parquet",
+                      pa.Table.from_pylist(rows, schema=annual.schema))
+        dividends = pq.read_table(
+            os.path.join(cache_dir, "gold_dividends.parquet"))
+        drows = dividends.to_pylist()
+        extra = dict(drows[0])
+        extra["internal_id"] = 2
+        write_parquet(cache_dir, "gold/dividends.parquet",
+                      pa.Table.from_pylist(drows + [extra],
+                                           schema=dividends.schema))
+        state_path = os.path.join(self.work_dir, "sync_state.json")
+        with open(state_path, encoding="utf-8") as f:
+            state = json.load(f)
+        state["days"] = {}
+        with open(state_path, "w", encoding="utf-8") as f:
+            json.dump(state, f)
+        report = run_sync(self.work_dir, client=self.fake.client(),
+                          daily_budget=2)
+        self.assertEqual(report["status"], "partial")
+        self.assertEqual(report["applied_ops"], 1)
+        self.assertEqual(len(self.fake.rows("gold_dividends")), 2)
+        annual_rows = self.fake.rows("gold_annual")
+        self.assertNotIn(999.0, [r["net_sales"] for r in annual_rows])
+
     def test_null_key_dividend_update_propagates(self):
         # M-1 の再現: 主キーに NULL を含む dividends 行の値の更新が、
         # D1 へ正しく伝わり、ミラーに旧行が残留しないこと。
