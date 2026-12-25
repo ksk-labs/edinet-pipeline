@@ -54,6 +54,7 @@ import argparse
 import gzip
 import hashlib
 import importlib.util
+import io
 import json
 import math
 import os
@@ -546,6 +547,7 @@ class D1Client:
 CLOUDFLARE_API_BASE = "https://api.cloudflare.com/client/v4"
 HF_STATE_REPO = "Yoshi-Dai/financial-lakehouse-v2"
 HF_STATE_PREFIX = "serving/state"
+HF_DIAG_PREFIX = "serving/diag"
 
 
 def cloudflare_call(token, opener=urllib.request.urlopen):
@@ -635,6 +637,72 @@ def save_state(work_dir, api=None):
                             repo_id=HF_STATE_REPO, repo_type="dataset",
                             commit_message="serving sync state")
     return True
+
+def _redact(text):
+    """診断記録へ出す文字列から秘密の値を伏せる。"""
+    for name in ("CLOUDFLARE_API_TOKEN", "HF_TOKEN"):
+        secret = os.environ.get(name)
+        if secret:
+            text = text.replace(secret, "<redacted>")
+    return text
+
+
+def _diag_record(stage, exc):
+    """失敗を機械可読な記録にする。秘密の値は伏せる。"""
+    return {
+        "status": "failed",
+        "stage": stage,
+        "error_type": type(exc).__name__,
+        "error_message": _redact(str(exc))[:2000],
+        "failed_at": datetime.now(timezone.utc).isoformat(),
+        "github_run_id": os.environ.get("GITHUB_RUN_ID"),
+    }
+
+
+def write_diag(work_dir, stage, exc, upload=False, api=None):
+    """失敗記録を work_dir/diag.json へ書き、指定時は HF へも送る。
+
+    Actions のジョブログと artifact は取得できない経路があるため、
+    失敗の型・メッセージ・段階を HF v2 serving/diag/ と標準出力
+    (tee 先の result.json) の両方へ残し、次回に原因を切り分け
+    られるようにする。診断自体の失敗で元の例外を隠さないよう、
+    ここでは例外を外へ出さず記録へ残す。
+    """
+    record = _diag_record(stage, exc)
+    local = None
+    try:
+        os.makedirs(work_dir, exist_ok=True)
+        local = os.path.join(work_dir, "diag.json")
+        with open(local, "w", encoding="utf-8") as f:
+            json.dump(record, f, ensure_ascii=False, indent=1)
+    except Exception as diag_exc:  # 診断の失敗で元例外を隠さない
+        local = None
+        record["diag_write_error"] = _redact(
+            f"{type(diag_exc).__name__}: {diag_exc}")[:500]
+    if upload:
+        stamp = record["failed_at"].replace(":", "").replace("-", "")
+        name = f"{stamp}-{record['github_run_id'] or 'local'}.json"
+        try:
+            api = api or _hf_api()
+            api.upload_file(
+                path_or_fileobj=local or io.BytesIO(json.dumps(
+                    record, ensure_ascii=False, indent=1).encode()),
+                path_in_repo=f"{HF_DIAG_PREFIX}/{name}",
+                repo_id=HF_STATE_REPO, repo_type="dataset",
+                commit_message="serving sync diag")
+            record["diag_path"] = f"{HF_DIAG_PREFIX}/{name}"
+        except Exception as diag_exc:  # 診断の失敗で元例外を隠さない
+            record["diag_upload_error"] = _redact(
+                f"{type(diag_exc).__name__}: {diag_exc}")[:500]
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        try:
+            with open(summary, "a", encoding="utf-8") as f:
+                f.write("```json\n" + json.dumps(
+                    record, ensure_ascii=False, indent=1) + "\n```\n")
+        except OSError:
+            pass
+    return record
 
 
 def load_cf_module(cf_api_path=None):
@@ -982,15 +1050,39 @@ def main(argv=None):
         else:
             call = load_cf_module(args.cf_api_path).call
         client = D1Client(call, args.account_id, args.database_id)
-    if args.hf_state:
-        restore_state(args.work_dir)
+    stage = "restore_state"
     try:
-        report = run_sync(args.work_dir, client=client,
-                          daily_budget=args.daily_budget,
-                          dry_run=args.dry_run)
-    finally:
-        if args.hf_state and not args.dry_run:
-            save_state(args.work_dir)
+        if args.hf_state:
+            restore_state(args.work_dir)
+        stage = "run_sync"
+        run_failed = False
+        try:
+            report = run_sync(args.work_dir, client=client,
+                              daily_budget=args.daily_budget,
+                              dry_run=args.dry_run)
+        except BaseException:
+            run_failed = True
+            raise
+        finally:
+            if args.hf_state and not args.dry_run:
+                # 状態保存の失敗が元の例外を隠さないよう分ける。
+                # 保存できなければ次回は空から再構築になるが、
+                # 原因は diag へ残る。単独の保存失敗も失敗として
+                # 外へ出し、成功扱いにしない。
+                try:
+                    save_state(args.work_dir)
+                except Exception as save_exc:
+                    if run_failed:
+                        write_diag(args.work_dir, "save_state", save_exc,
+                                   upload=args.hf_state)
+                    else:
+                        stage = "save_state"
+                        raise
+    except Exception as exc:
+        record = write_diag(args.work_dir, stage, exc,
+                            upload=args.hf_state)
+        print(json.dumps(record, ensure_ascii=False, indent=1))
+        return 1
     print(json.dumps(report, ensure_ascii=False, indent=1))
     return 0
 
