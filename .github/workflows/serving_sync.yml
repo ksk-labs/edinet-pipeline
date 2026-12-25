@@ -31,6 +31,9 @@ on:
 jobs:
   serving-sync:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
     timeout-minutes: 350
     concurrency:
       group: serving-sync
@@ -77,4 +80,41 @@ jobs:
           path: |
             work/serving/result.json
             work/serving/diag.json
+            work/serving/progress.json
           if-no-files-found: ignore
+      # 失敗記録は HF アップロード単独に依存しない。HF 経路自体が
+      # 原因の場合に記録が消えるため、GITHUB_TOKEN で Issue #21 へ
+      # 診断・到達段階をコメントし、API で読める場所へ必ず残す。
+      - name: Report failure to issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          python3 - <<'PYEOF'
+          import json, os, pathlib
+          parts = [f"serving-sync run {os.environ.get('GITHUB_RUN_ID')} "
+                   "が失敗しました。"]
+          for name in ("diag.json", "progress.json"):
+              path = pathlib.Path("work/serving") / name
+              parts.append(f"\n{name}:")
+              if path.exists():
+                  parts.append(path.read_text(encoding="utf-8")[:6000])
+              else:
+                  parts.append("(なし)")
+          result = pathlib.Path("work/serving/result.json")
+          if result.exists():
+              parts.append("\nresult.json 末尾:")
+              parts.append(result.read_text(
+                  encoding="utf-8", errors="replace")[-2000:])
+          body = "\n".join(parts)
+          for key in ("CLOUDFLARE_API_TOKEN", "HF_TOKEN", "GH_TOKEN"):
+              secret = os.environ.get(key)
+              if secret:
+                  body = body.replace(secret, "<redacted>")
+          pathlib.Path("failure-comment.md").write_text(
+              body, encoding="utf-8")
+          PYEOF
+          gh issue comment 21 --repo "$GITHUB_REPOSITORY" \
+            --body-file failure-comment.md

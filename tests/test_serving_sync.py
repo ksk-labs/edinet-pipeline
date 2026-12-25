@@ -25,7 +25,7 @@ from pipeline.serving_sync import (
     compute_diff, create_table_sql, delete_sql, derive_current_edinet_code,
     derive_current_name, derive_latest_annual, download_inputs, insert_sql,
     main, restore_state, row_hash, run_sync, save_state, sqlite_type,
-    update_sql, write_diag,
+    update_sql, write_diag, write_progress,
 )
 
 GEN = "2026-11-20T00:00:00+00:00"
@@ -1040,3 +1040,46 @@ class DiagTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Diag2Test(unittest.TestCase):
+    """診断が HF 経路の失敗でもローカルと Issue 経路へ残ること。"""
+
+    def test_upload_error_written_back_to_local_diag(self):
+        class FakeApi:
+            def upload_file(self, **kwargs):
+                raise RuntimeError("hf auth failed for secret-value")
+        with tempfile.TemporaryDirectory() as work, mock.patch.dict(
+                os.environ, {"HF_TOKEN": "secret-value"}):
+            write_progress(work, "d1_schema", planned_ops=3)
+            record = write_diag(work, "run_sync", RuntimeError("boom"),
+                                upload=True, api=FakeApi())
+            self.assertNotIn("diag_path", record)
+            self.assertEqual(record["progress"]["stage"], "d1_schema")
+            with open(os.path.join(work, "diag.json"),
+                      encoding="utf-8") as f:
+                local = json.load(f)
+            self.assertIn("diag_upload_error", local)
+            self.assertNotIn("secret-value", json.dumps(local))
+            self.assertEqual(local["progress"]["planned_ops"], 3)
+
+    def test_client_setup_failure_writes_diag(self):
+        with tempfile.TemporaryDirectory() as work, mock.patch.dict(
+                os.environ, {"CLOUDFLARE_API_TOKEN": ""}):
+            code = main(["sync", "--work-dir", work, "--hf-state"])
+            self.assertEqual(code, 1)
+            with open(os.path.join(work, "diag.json"),
+                      encoding="utf-8") as f:
+                record = json.load(f)
+            self.assertEqual(record["stage"], "client_setup")
+            self.assertEqual(record["progress"]["stage"], "client_setup")
+
+    def test_workflow_reports_failure_to_issue(self):
+        path = os.path.join(os.path.dirname(__file__), "..", ".github",
+                            "workflows", "serving_sync.yml")
+        with open(path, encoding="utf-8") as f:
+            workflow = f.read()
+        self.assertIn("issues: write", workflow)
+        self.assertIn("if: failure()", workflow)
+        self.assertIn("gh issue comment 21", workflow)
+        self.assertIn("progress.json", workflow)
