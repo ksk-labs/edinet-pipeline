@@ -24,7 +24,8 @@ from pipeline.serving_sync import (
     batched_insert_sqls, build_company_rows, cloudflare_call,
     compute_diff, create_table_sql, delete_sql, derive_current_edinet_code,
     derive_current_name, derive_latest_annual, download_inputs, insert_sql,
-    restore_state, row_hash, run_sync, save_state, sqlite_type, update_sql,
+    main, restore_state, row_hash, run_sync, save_state, sqlite_type,
+    update_sql, write_diag,
 )
 
 GEN = "2026-11-20T00:00:00+00:00"
@@ -927,6 +928,55 @@ class RebuildAfterStateLossTest(SyncEndToEndTest):
         report = run_sync(self.work_dir, client=self.fake.client())
         self.assertEqual(report["status"], "complete")
         self.assertEqual(report["count_mismatches"], {})
+
+
+class DiagTest(unittest.TestCase):
+    """失敗が機械可読に残り、秘密が混ざらないこと。"""
+
+    def test_write_diag_redacts_secret_and_uploads(self):
+        uploaded = {}
+
+        class FakeApi:
+            def upload_file(self, path_or_fileobj, path_in_repo, **kw):
+                with open(path_or_fileobj, encoding="utf-8") as f:
+                    uploaded[path_in_repo] = json.load(f)
+
+        with tempfile.TemporaryDirectory() as work, mock.patch.dict(
+                os.environ, {"CLOUDFLARE_API_TOKEN": "secret-value",
+                             "GITHUB_RUN_ID": "123"}):
+            record = write_diag(
+                work, "run_sync",
+                RuntimeError("auth failed for secret-value"),
+                upload=True, api=FakeApi())
+            self.assertEqual(record["stage"], "run_sync")
+            self.assertEqual(record["error_type"], "RuntimeError")
+            self.assertNotIn("secret-value", record["error_message"])
+            self.assertTrue(record["diag_path"].startswith("serving/diag/"))
+            self.assertEqual(
+                uploaded[record["diag_path"]]["github_run_id"], "123")
+
+    def test_main_failure_writes_diag_and_returns_1(self):
+        with tempfile.TemporaryDirectory() as work, mock.patch(
+                "pipeline.serving_sync.run_sync",
+                side_effect=D1Error("D1 query failed: status=403")), \
+                mock.patch("pipeline.serving_sync.restore_state",
+                           return_value=False), \
+                mock.patch("pipeline.serving_sync.save_state",
+                           return_value=True), \
+                mock.patch("pipeline.serving_sync._hf_api",
+                           side_effect=RuntimeError("no hf")), \
+                mock.patch.dict(os.environ,
+                                {"CLOUDFLARE_API_TOKEN": "x"}):
+            code = main(["sync", "--work-dir", work,
+                         "--account-id", "a", "--database-id", "d",
+                         "--hf-state"])
+            self.assertEqual(code, 1)
+            self.assertTrue(os.path.exists(os.path.join(work, "diag.json")))
+            with open(os.path.join(work, "diag.json"),
+                      encoding="utf-8") as f:
+                record = json.load(f)
+            self.assertEqual(record["stage"], "run_sync")
+            self.assertIn("403", record["error_message"])
 
 
 if __name__ == "__main__":
