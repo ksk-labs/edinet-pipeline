@@ -3207,7 +3207,8 @@ def _whitelist_label_units(t, original=None):
             or _extra_element_stop84(t)
             or _extra_element_stop85(t)
             or _extra_element_stop86(t)
-            or _extra_element_stop87(t)) and not (
+            or _extra_element_stop87(t)
+            or _extra_element_stop88(t)) and not (
             # 日本目安（百万円）のように修飾の形で終わる名前は
             # 通常の列見出し単位後置形として通さない
             re.search(r"[安位値感的仮凡約概]$|[感的][A-Z0-9]$", m.group(1))
@@ -3254,6 +3255,7 @@ def _whitelist_label_units(t, original=None):
             _extra_element_stop85(m.group(1)) and not \
             _extra_element_stop86(m.group(1)) and not \
             _extra_element_stop87(m.group(1)) and not \
+            _extra_element_stop88(m.group(1)) and not \
             re.search(r"\d$", m.group(1)) and \
             (re.fullmatch(r"[一-龥]+(?:業|上|高|額|益|損|費|計|社|部|門)[A-Z]", m.group(1))
              or re.search(r"(?:高|額|益|損|費|原価|残高|金額|計|"
@@ -9996,6 +9998,166 @@ def _extra_element_stop87(s, depth=0):
 
 
 
+
+# 要素（単独＋事業／合計／部門は通常形）の積み重ね、
+# 動詞活用の反復、集計尾辞への助詞挿入等が
+# 尾辞・区切り・長音接続・挿入・近接・間隔を空けた対・
+# 長散文埋め込み等の
+# 位置に現れる形を位置と文法の一般形で止める。
+# 単独要素＋事業／合計／部門、
+# 研究開発部門等の確立形は通す
+# 要素の認識用。要素単独＋事業／合計／部門は通常形として通し、
+# 二要素以上の積み重ね・動詞活用の反復・集計尾辞への助詞挿入等が
+# 尾辞・区切り・長音接続・挿入・近接・間隔を空けた対・
+# 長散文埋め込み等の位置に現れる形だけを
+# 位置と文法の一般形で止める。
+_ELEM88 = set(
+    "深海魚 珊瑚礁 潮干狩 磯釣場 漁港区 養殖場 海藻群 貝殻塚 真珠貝 牡蠣棚 昆布漁 若布漁 海苔網 帆立貝 蛸壺漁 烏賊釣 燕巣塔 "
+    "鶯啼谷 雲雀野 鳩小屋 烏群集 雀群集 鷹匠場 鷲巣岩 梟森地 鶴舞場 鴨池畔 鷺洲地 雉山地 孔雀園 鸚鵡舎 文鳥舎 蝉時雨 蛍川辺 "
+    "蝶群舞 蜂巣箱 蟻塚地 蜘蛛巣 蜻蛉池 蟋蟀野 鈴虫籠 螢火虫 蚕室棟 桑畑地 蜂飼場 蜜蜂箱 甲虫林 天道虫 桜花壇 梅花壇 桃花壇 "
+    "菖蒲池 紫陽花 向日葵 秋桜畑 菊花壇 蘭温室 薔薇園 百合畑 菫野地 蒲公英 朝顔棚 夕顔棚 撫子畑 林檎園 蜜柑畑 葡萄棚 梨園区 "
+    "柿園区 栗林区 桃園区 梅園区 枇杷園 無花果 石榴園 杏子園 李園区 桜桃園 西瓜畑 甜瓜畑 大根畑 人参畑 玉葱畑 馬鈴薯 薩摩芋 "
+    "里芋畑 牛蒡畑 蓮根池 筍林地 蕗野地 芹川辺 葱畑地 韮畑地 蒜畑地 生姜畑 山葵沢 椎茸原 松茸山 舞茸棚 榎茸棚 平茸棚 木耳棚 "
+    "滑子原 占地原 零余子 銀杏拾 胡桃林 榛実林 松毬拾 橡実林 椎実林 栗毬拾 薄荷畑 紫蘇畑 山椒林 胡椒畑 唐辛子 辛子畑 山葵畑 "
+    "生姜田 大蒜田 韮田地 葱田地 芹田地 蕗田地 蓼田地 艾野地 蓬野地 帆船港 蒸気船 漁船団 貨物船 旅客船 巡視船 砕氷船 潜水艦 "
+    "航空母 飛行艇 気球場 滑空場 索道駅 登山電 路面電 地下鉄 鋸工場 鉋工場 鑿工場 錐工場 鋏工場 包丁鍛 鎌鍛冶 鍬鍛冶 鋤鍛冶 "
+    "斧鍛冶 鉈鍛冶 鑢工場 砥石場 金槌鍛 鉄床場 鞴小屋 決算 実績 さくら うめのはな もものはな あじさい ひまわり こすもす きくのはな "
+    "らんのはな ばらのはな ゆりのはな わたし あなたがた かれら かのじょら われわれ みなさん どなたか だれか なにか どこか "
+    .split())
+_KATA88 = set(
+    "チワワ プードル ダックスフント ポメラニアン コーギー ビーグル ボーダーコリー シェパード レトリバー スパニエル テリア "
+    "ブルドッグ パグ シーズー マルチーズ ヨークシャー ペンギン フラミンゴ オウム インコ カナリア フクロウ タカ ワシ ハト "
+    "カラス スズメ ツバメ ウグイス ヒバリ クジャク ダチョウ マグロ カツオ サンマ アジ イワシ サバ ブリ タイ ヒラメ カレイ "
+    "タラ ホッケ ニシン サケ マス ウナギ サクラ ウメ モモ アジサイ ヒマワリ コスモス キク ラン バラ ユリ スミレ タンポポ "
+    "アサガオ ナデシコ ツツジ サツキ ダイヤモンド ルビー サファイア エメラルド トパーズ アメジスト オパール ガーネット "
+    "ペリドット アクアマリン ターコイズ ラピスラズリ ムーンストーン サンストーン クォーツ ジルコン マーキュリー ヴィーナス マーズ "
+    "ジュピター サターン ウラヌス ネプチューン プルート セレス エリス ハウメア マケマケ ベスタ パラス ジュノー ヒギエア "
+    "カブトムシ クワガタ セミ トンボ チョウ ハチ アリ クモ コオロギ スズムシ ホタル カマキリ バッタ キリギリス テントウムシ "
+    "カイコ リンゴ ミカン ブドウ ナシ カキ クリ モモ ウメ ビワ イチジク ザクロ アンズ スモモ サクランボ スイカ メロン バス "
+    "トラック タクシー バイク スクーター ヘリコプター ジェット プロペラ ヨット ボート カヌー カヤック フェリー タンカー "
+    "コンテナ ブルドーザー コットン リネン シルク ウール カシミヤ アルパカ モヘア アンゴラ レーヨン ポリエステル ナイロン "
+    "アクリル デニム ツイード サテン ベルベット "
+    .split())
+_KATA88 |= {w + "ー" for w in list(_KATA88)}
+_ALL88 = _ELEM88 | _KATA88
+_BY88 = {}
+for _w in _ALL88:
+    _BY88.setdefault(_w[0], []).append(_w)
+_TAIL88 = ("事業", "部門", "合計", "残高", "内訳", "セグメント",
+          "水族館", "植物園", "動物園", "美術館", "博物館", "図書館",
+          "劇場棟", "映画館", "音楽堂", "講堂棟", "体育館", "武道館",
+          "弓道場", "相撲場", "競馬場", "競輪場")
+
+
+_CACHE88 = {}
+
+
+def _seg88(s):
+    if s in _CACHE88:
+        return _CACHE88[s]
+    best = [-1] * (len(s) + 1)
+    best[0] = 0
+    for i in range(len(s)):
+        if best[i] < 0:
+            continue
+        for w in _BY88.get(s[i], ()):
+            if s.startswith(w, i):
+                j = i + len(w)
+                best[j] = max(best[j], best[i] + 1)
+    if len(_CACHE88) > 20000:
+        _CACHE88.clear()
+    _CACHE88[s] = best[len(s)]
+    return best[len(s)]
+
+
+def _stack88(s):
+    if _seg88(s) >= 2:
+        return True
+    return any(s.endswith(t) and _seg88(s[:-len(t)]) >= 2
+               for t in _TAIL88)
+
+
+def _spans88(s):
+    spans, i = [], 0
+    while i < len(s):
+        hit = ""
+        for w in _BY88.get(s[i], ()):
+            if len(w) > len(hit) and s.startswith(w, i):
+                hit = w
+        if hit and "\u30a1" <= hit[0] <= "\u30f6" and (
+                (i and "\u30a1" <= s[i - 1] <= "\u30f6") or
+                (i + len(hit) < len(s)
+                 and "\u30a1" <= s[i + len(hit)] <= "\u30f6")):
+            # 長いカタカナ語の一部にすぎない一致は要素としない。
+            # 要素の積み重ねでできる語は全体が要素へ分割できる
+            a = i
+            while a and ("\u30a1" <= s[a - 1] <= "\u30f6"
+                         or s[a - 1] in "ー・"):
+                a -= 1
+            b = i + len(hit)
+            while b < len(s) and ("\u30a1" <= s[b] <= "\u30f6"
+                                  or s[b] in "ー・"):
+                b += 1
+            if _seg88(re.sub(r"[ー・]", "", s[a:b])) < 2:
+                hit = ""
+        if hit:
+            spans.append((i, i + len(hit)))
+            i += len(hit)
+        else:
+            i += 1
+    return spans
+
+
+def _near88(s):
+    # 要素が間隔6字以内で二つ現れる形（挿入・注記で割れた
+    # 積み重ね、長散文への埋め込みを含む）。単独要素は通す
+    if len(s) > 50:
+        return False
+    spans = _spans88(s)
+    return any(b[0] - a[1] <= 6 for a, b in zip(spans, spans[1:]))
+
+
+def _extra_element_stop88(s, depth=0):
+    core = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
+    if not core or core in ("個別開示項目", "公表市場価格"):
+        return None
+    if core.endswith(("株式会社", "有限会社", "合同会社", "有限公司")):
+        return None
+    # 動詞活用（直す・返す・てある形等）の反復＋集計尾辞
+    if re.search(r"(?:直す|返す|てある|である|たい|させる|ておく|"
+                 r"ていく|続ける).*(?:直す|返す|てある|である|たい|"
+                 r"させる|ておく|ていく|続ける)(?:合計|内訳|事業|部門)$",
+                 core):
+        return "verb-repeat88:" + core
+    # 集計尾辞の前後・内部への助詞挿入、尾辞後の要素・助詞の付着
+    # （決算実績合計の・の決算実績合計・合計深海魚等の位置の形。
+    # 尾辞＋の＋名詞の通常の修飾は通す）
+    if re.search(r"^(?:の|と).{2,}(?:合計|残高|内訳|事業|部門)$", core) or re.search(
+            r"(?:合計|残高|内訳)(?:の|と)$", core) or re.search(
+            r"(?:合計|残高)(?:[\u3040-\u30ff\u4e00-\u9fff]{2,})$", core) and not re.search(
+            r"(?:合計|残高)(?:の|と|は|が|に|を|へ|から|まで|より)", core):
+        # 合計後の付着は要素である場合だけ止める（下で判定）
+        if not re.search(r"(?:合計|残高)[\u3040-\u30ff\u4e00-\u9fff]{2,}$", core) or _spans88(core):
+            return "tail-particle88:" + core
+    if re.search(r"の.{0,3}(?:合計|残高)$", core) and _spans88(core):
+        return "tail-no88:" + core
+    # 要素積み重ね＋集計・組織尾辞、区切り接続、
+    # 長音接続・の／と挿入（区切りを除くと積み重ね・近接になる形）、
+    # 要素の近接出現（挿入で割れた形・長散文埋め込みを含む）、
+    # 尾辞で終わる形での要素の対（間隔を空けた積み重ね）
+    if _stack88(core):
+        return "elem-stack88:" + core
+    cleaned = re.sub(r"[・とやーの]", "", core)
+    if cleaned != core and (_stack88(cleaned) or _near88(cleaned)):
+        return "elem-sep88:" + core
+    if _near88(core):
+        return "elem-near88:" + core
+    if core.endswith(_TAIL88) and len(_spans88(core)) >= 2:
+        return "elem-pair88:" + core
+    return None
+
+
+
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
@@ -10054,6 +10216,8 @@ def _normal_label(text):
     if _extra_element_stop86(text):
         return False
     if _extra_element_stop87(text):
+        return False
+    if _extra_element_stop88(text):
         return False
     # 長いラベル・句点後置でも未知単位語の判定は省略しない
     # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
