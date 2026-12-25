@@ -87,6 +87,7 @@ import pyarrow.parquet as pq
 from huggingface_hub import HfApi, hf_hub_download
 from huggingface_hub.errors import EntryNotFoundError
 
+from . import pack
 from .batch import SILVER_SCHEMA
 from .convert_core import normalize_prefix
 from .hf_sync import _with_retry
@@ -159,6 +160,32 @@ def _upload_file(api, repo, local_path, path_in_repo, message):
     return _with_retry("upload_file", lambda: api.upload_file(
         path_or_fileobj=local_path, path_in_repo=path_in_repo,
         repo_id=repo, repo_type="dataset", commit_message=message))
+
+
+def _fetch_raw(repo, path, work_dir):
+    """原本1件のローカルパスを返す。個別ファイルが無ければ包みから引く。"""
+    try:
+        return _with_retry("hf_hub_download", lambda: hf_hub_download(
+            repo_id=repo, filename=path, repo_type="dataset",
+            local_dir=None, token=None))
+    except EntryNotFoundError:
+        month = pack.month_of_path(path)
+        if month is None:
+            raise
+        index_local = os.path.join(work_dir, "pack-index.jsonl")
+        api = HfApi()
+        if not _download_if_exists(
+                api, repo, pack.index_path("raw", month), index_local):
+            raise
+        with open(index_local, "rb") as f:
+            rows = {r["path"]: r for r in pack.parse_index(f.read())}
+        if path not in rows:
+            raise
+        body = pack.fetch_member(repo, rows[path])
+        local = os.path.join(work_dir, os.path.basename(path))
+        with open(local, "wb") as f:
+            f.write(body)
+        return local
 
 
 def _load_jsonl(path):
@@ -678,9 +705,7 @@ def process_document(cntlr, doc, work_dir, webcache_dir, repo=DEFAULT_REPO):
     失敗として隔離する。
     """
     api = HfApi()
-    local_zip = _with_retry("hf_hub_download", lambda: hf_hub_download(
-        repo_id=repo, filename=doc["zip_path"], repo_type="dataset",
-        local_dir=None, token=None))
+    local_zip = _fetch_raw(repo, doc["zip_path"], work_dir)
     with open(local_zip, "rb") as f:
         data = f.read()
     zip_hash = sha256_bytes(data)

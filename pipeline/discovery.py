@@ -10,9 +10,12 @@ EDINET API で対象日の書類一覧を取得し、次を v2 データセッ�
 - 一覧の応答そのもの (catalog/responses/date=YYYY-MM-DD/fetched_at=
   <取得日時>.json): API が返した JSON をそのまま保存する (追記のみ。
   同じ取得日時のファイルが既にあれば上書きしない)。
-- 書類の原形 (raw/edinet/YYYY/MM/DD/{zip,pdf,attach,english}/<docID>):
-  zip (書類取得 API の type=1)・PDF (type=2)・添付文書 (type=3)・
-  英語開示ファイル (type=4) を原形のまま保存する。CSV (type=5) は
+- 書類の原形: zip (書類取得 API の type=1)・PDF (type=2)・添付文書
+  (type=3)・英語開示ファイル (type=4) を原形のまま、提出日ごとの
+  包み (packs/raw/YYYY/MM/DD.tar) へ詰めて保存する。部材名は従来の
+  raw/edinet/YYYY/MM/DD/{zip,pdf,attach,english}/<docID> で、索引
+  (packs/index/raw-YYYY-MM.jsonl) が位置と sha256 を持つ。HF v2 の
+  100万ファイル上限への対応 (2026-12-26)。CSV (type=5) は
   取得しない (XBRL からの機械生成の複製のため。2026-11-16 の決定)。
   取下げられた書類は EDINET から二度と取得できないため、この保存が
   開示当時の姿の保持を兼ねる。
@@ -48,6 +51,7 @@ from zoneinfo import ZoneInfo
 from huggingface_hub import HfApi, hf_hub_download
 from huggingface_hub.errors import EntryNotFoundError
 
+from . import pack
 from .hf_sync import _with_retry
 from .ledger import JsonlLedger
 
@@ -300,7 +304,7 @@ def _lfs_gitattributes(text):
     (対象ファイルは汎用パターンで LFS 追跡され続ける)。
     覆われない行 (台帳 jsonl 等の個別行、コメント) は残す。
     """
-    exts = sorted({a[3] for a in ARTIFACTS})
+    exts = sorted({a[3] for a in ARTIFACTS} | {".tar"})
     kept, present = [], set()
     for line in text.splitlines():
         parts = line.split()
@@ -379,6 +383,13 @@ def run_acquisition(date, work_dir, repo=DEFAULT_REPO, client=None,
     catalog = JsonlLedger(cat_path_local, lambda e: e.get("docID"))
     acq = JsonlLedger(acq_path_local, _acq_key)
     remote = _remote_files(api, repo)
+    index_local = os.path.join(state_dir, "pack-index.jsonl")
+    index_rows = []
+    if _download_if_exists(api, repo, pack.index_path("raw", month),
+                           index_local):
+        with open(index_local, "rb") as f:
+            index_rows = pack.parse_index(f.read())
+    packed_paths = {r["path"] for r in index_rows}
 
     # 一覧の取得と応答そのものの保存
     fetched_at = _now()
@@ -412,7 +423,6 @@ def run_acquisition(date, work_dir, repo=DEFAULT_REPO, client=None,
 
     # 原形の取得 (書類単位で失敗を隔離する)
     wanted = [k for k in _KIND_BY_NAME if kinds is None or k in kinds]
-    staged_dirs = {}  # 保存先ディレクトリ (repo 側) -> ローカルのディレクトリ
     ok_entries = []
     failed_entries = []
     for doc in results:
@@ -428,7 +438,7 @@ def run_acquisition(date, work_dir, repo=DEFAULT_REPO, client=None,
             path = raw_path(doc, kind)
             entry = acq.latest.get(f"{doc_id}:{kind}")
             if (entry is not None and entry.get("status") == "ok"
-                    and path in remote):
+                    and (path in remote or path in packed_paths)):
                 summary["skipped_done"] += 1
                 continue
             targets.append((kind, type_, path))
@@ -460,7 +470,6 @@ def run_acquisition(date, work_dir, repo=DEFAULT_REPO, client=None,
             os.makedirs(os.path.dirname(local), exist_ok=True)
             with open(local, "wb") as f:
                 f.write(body)
-            staged_dirs[os.path.dirname(path)] = os.path.dirname(local)
             ok_entries.append({
                 "doc_id": doc_id, "kind": kind, "status": "ok",
                 "sha256": sha256_bytes(body), "size": len(body),
@@ -471,35 +480,61 @@ def run_acquisition(date, work_dir, repo=DEFAULT_REPO, client=None,
             })
             summary["downloaded"] += 1
 
-    # 原形のアップロード (保存先ディレクトリごと)。ディレクトリが
-    # 済むたびに、その分の ok を遠隔で確認して取得目録へ書き、途中でも
-    # push する。確認できなかった分は保留し、最後にもう一度確認する。
+    # 原形のアップロード (提出日ごとの包み)。包みと索引を上げ、
+    # 索引で実在を確認できた分だけ取得目録へ ok を書く。既存の
+    # 包みがある日は中身を引き継いで詰め直す (再開可能・冪等)。
     pending_ok = list(ok_entries)
-    for rel_dir, local_dir in sorted(staged_dirs.items()):
-        kind = rel_dir.rsplit("/", 1)[-1]
-        _upload_folder(api, repo, local_dir, rel_dir,
-                       f"discovery {date}: raw {kind}")
+    days = sorted({e["path"].split("/")[2] + "-" + e["path"].split("/")[3]
+                   + "-" + e["path"].split("/")[4] for e in pending_ok})
+    for day in days:
+        pack_repo_path = pack.pack_path("raw", day)
+        members = {}
+        if pack_repo_path in remote:
+            pack_local = os.path.join(stage_dir, "existing.tar")
+            if not _download_if_exists(api, repo, pack_repo_path,
+                                       pack_local):
+                # 一覧にある包みを取得できないまま新規分だけで
+                # 上書きすると既存部材を失い、索引の旧行も壊れる。
+                raise RuntimeError(
+                    f"existing pack listed but not downloadable: "
+                    f"{pack_repo_path}")
+            with open(pack_local, "rb") as f:
+                members = pack.read_pack(f.read())
+        for entry in pending_ok:
+            if entry["path"].split("/")[2:5] == day.split("-"):
+                with open(os.path.join(stage_dir, entry["path"]),
+                          "rb") as f:
+                    members[entry["path"]] = f.read()
+        blob, rows = pack.build_pack(members, pack_repo_path)
+        if not pack.verify_pack(blob, rows):
+            raise RuntimeError(f"pack verify failed: {pack_repo_path}")
+        blob_local = os.path.join(stage_dir, "pack.tar")
+        with open(blob_local, "wb") as f:
+            f.write(blob)
+        _upload_file(api, repo, blob_local, pack_repo_path,
+                     f"discovery {date}: raw pack {day}")
+        index_rows = pack.merge_index(index_rows, rows)
+        with open(index_local, "wb") as f:
+            f.write(pack.index_bytes(index_rows))
+        _upload_file(api, repo, index_local,
+                     pack.index_path("raw", month),
+                     f"discovery {date}: pack index")
         remote_now = _remote_files(api, repo)
         confirmed = [e for e in pending_ok
-                     if os.path.dirname(e["path"]) == rel_dir
-                     and e["path"] in remote_now]
+                     if pack_repo_path in remote_now
+                     and pack.index_path("raw", month) in remote_now
+                     and e["path"] in {r["path"] for r in rows}]
         for entry in confirmed:
             acq.append(entry)
             pending_ok.remove(entry)
         if confirmed:
             push_acquisition_ledger()
-
-    # 保留分の最終確認。目録の ok は、遠隔で実在を確認できた分だけ書く
     if pending_ok:
-        remote_after = _remote_files(api, repo)
         for entry in pending_ok:
-            if entry["path"] in remote_after:
-                acq.append(entry)
-                continue
             acq.append({
                 "doc_id": entry["doc_id"], "kind": entry["kind"],
                 "status": "failed", "error_kind": "upload_unconfirmed",
-                "error": "アップロード後に遠隔で実在を確認できませんでした",
+                "error": "アップロード後に索引で実在を確認できませんでした",
                 "path": entry["path"], "updated_at": _now(),
             })
             summary["failed"] += 1

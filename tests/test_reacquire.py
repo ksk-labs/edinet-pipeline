@@ -313,6 +313,7 @@ class LfsGitattributesTest(unittest.TestCase):
                 if path_in_repo == ".gitattributes":
                     self.remote[".gitattributes"] = (
                         "*.pdf filter=lfs diff=lfs merge=lfs -text\n"
+                        "*.tar filter=lfs diff=lfs merge=lfs -text\n"
                         "*.zip filter=lfs diff=lfs merge=lfs -text\n"
                     ).encode()
                     exc = RuntimeError("conflict")
