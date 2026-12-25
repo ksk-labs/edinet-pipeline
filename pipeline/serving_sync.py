@@ -29,10 +29,21 @@ v2 データセット (Yoshi-Dai/financial-lakehouse-v2) の現行ファイル
 - D1 への呼び出しは、応答を受けた 401・429・5xx に対して最大3回
   まで指数バックオフ付きで再試行する（2026-11-22 に 401 の間欠
   発生を実測したため。恒常的な失敗は回数を使い切って失敗する）。
-- 資格情報は実行時に Cloudflare コネクタのヘルパー (cf_api.py) を
-  import して使う。アカウント ID とデータベース UUID は引数で
+- 資格情報は、環境変数 CLOUDFLARE_API_TOKEN があればそれで
+  Cloudflare API を直接呼ぶ (GitHub Actions 用)。無ければ従来どおり
+  Cloudflare コネクタのヘルパー (cf_api.py) を import して使う
+  (Muse VM 用)。アカウント ID とデータベース UUID は引数で
   受け、コードには書かない。HTTP 層は差し替え可能で、単体テスト
   は Cloudflare へ接続しない。
+- --hf-state 指定時は、同期状態 (mirror.sqlite と sync_state.json)
+  を v2 データセットの serving/state/ へ保存し、開始時に復元する。
+  Actions の実行環境は毎回消えるため、状態の置き場所は他の工程と
+  同じ HF v2 にする (actions/cache は未使用期間で消え、状態の正本に
+  ならない)。入力 cache/ は再取得可能なので保存しない。固定中の
+  入力が手元に無ければ最新を取り直して固定し直す既存の挙動に任せる。
+  状態を失った場合も、INSERT は OR REPLACE で冪等なため、予算の
+  範囲で全量を再適用して再構築できる (目標から消えた行の削除は
+  再構築では拾えず、行数不一致として complete にならない)。
 
 使い方:
   python -m pipeline.serving_sync sync --work-dir DIR \
@@ -40,6 +51,7 @@ v2 データセット (Yoshi-Dai/financial-lakehouse-v2) の現行ファイル
       [--cf-api-path PATH] [--dry-run]
 """
 import argparse
+import gzip
 import hashlib
 import importlib.util
 import json
@@ -49,6 +61,7 @@ import shutil
 import sqlite3
 import sys
 import time
+import urllib.error
 import urllib.request
 from datetime import date, datetime, timezone
 
@@ -194,7 +207,10 @@ def insert_sql(spec, rows):
     values = ", ".join(
         "(" + ", ".join(sql_literal(row.get(c)) for c in cols) + ")"
         for row in rows)
-    return f'INSERT INTO "{spec["name"]}" ({col_sql}) VALUES {values}'
+    # OR REPLACE: 状態 (ミラー) を失って再構築するとき、既に D1 に
+    # ある行への再適用で主キー衝突にならず冪等に上書きできる。
+    return (f'INSERT OR REPLACE INTO "{spec["name"]}" '
+            f'({col_sql}) VALUES {values}')
 
 
 def update_sql(spec, row):
@@ -213,7 +229,7 @@ def batched_insert_sqls(spec, rows, byte_limit=SQL_BYTE_LIMIT):
     """INSERT 文を byte_limit (UTF-8 バイト数) の範囲で束ねる。"""
     cols = [c for c, _ in spec["columns"]]
     col_sql = ", ".join(f'"{c}"' for c in cols)
-    prefix = f'INSERT INTO "{spec["name"]}" ({col_sql}) VALUES '
+    prefix = f'INSERT OR REPLACE INTO "{spec["name"]}" ({col_sql}) VALUES '
     prefix_len = len(prefix.encode("utf-8"))
     batch = []
     batch_len = prefix_len
@@ -527,6 +543,100 @@ class D1Client:
         return resp["result"]
 
 
+CLOUDFLARE_API_BASE = "https://api.cloudflare.com/client/v4"
+HF_STATE_REPO = "Yoshi-Dai/financial-lakehouse-v2"
+HF_STATE_PREFIX = "serving/state"
+
+
+def cloudflare_call(token, opener=urllib.request.urlopen):
+    """環境変数のトークンで Cloudflare API を直接呼ぶ call を返す。
+
+    cf_api.call と同じ署名 (method, path, body) -> (status, dict)。
+    HTTP エラー応答も例外にせず status と本文を返し、再試行の判定は
+    D1Client 側に任せる。
+    """
+    def call(method, path, body=None):
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(
+            CLOUDFLARE_API_BASE + path, data=data, method=method,
+            headers={"Authorization": f"Bearer {token}",
+                     "Content-Type": "application/json"})
+        try:
+            with opener(req, timeout=120) as resp:
+                return resp.status, json.loads(resp.read())
+        except urllib.error.HTTPError as exc:
+            raw = exc.read()
+            try:
+                return exc.code, json.loads(raw)
+            except ValueError:
+                return exc.code, {"success": False,
+                                  "errors": [{"message": raw[:200].decode(
+                                      "utf-8", "replace")}]}
+    return call
+
+
+def _hf_api():
+    from huggingface_hub import HfApi
+    return HfApi(token=os.environ.get("HF_TOKEN"))
+
+
+def restore_state(work_dir, api=None):
+    """HF v2 の serving/state/ から同期状態を復元する。
+
+    ローカルにミラーがある場合は上書きしない。HF 側に状態が無い
+    (初回) 場合は何もせず、空の状態から始める。
+    """
+    if os.path.exists(os.path.join(work_dir, "mirror.sqlite")):
+        return False
+    from huggingface_hub import hf_hub_download
+    from huggingface_hub.utils import EntryNotFoundError
+    os.makedirs(work_dir, exist_ok=True)
+    try:
+        gz = hf_hub_download(HF_STATE_REPO,
+                             f"{HF_STATE_PREFIX}/mirror.sqlite.gz",
+                             repo_type="dataset",
+                             token=os.environ.get("HF_TOKEN"))
+        state = hf_hub_download(HF_STATE_REPO,
+                                f"{HF_STATE_PREFIX}/sync_state.json",
+                                repo_type="dataset",
+                                token=os.environ.get("HF_TOKEN"))
+    except EntryNotFoundError:
+        return False
+    with gzip.open(gz, "rb") as src, open(
+            os.path.join(work_dir, "mirror.sqlite"), "wb") as dst:
+        shutil.copyfileobj(src, dst)
+    shutil.copyfile(state, os.path.join(work_dir, "sync_state.json"))
+    return True
+
+
+def save_state(work_dir, api=None):
+    """同期状態を HF v2 の serving/state/ へ保存する。
+
+    ミラーは gzip して送る (実測 41MB -> 15MB。*.gz は v2 の
+    .gitattributes で LFS 対象)。途中失敗時も呼ぶことで、適用済み
+    分から再開できる。
+    """
+    mirror = os.path.join(work_dir, "mirror.sqlite")
+    if not os.path.exists(mirror):
+        return False
+    conn = sqlite3.connect(mirror)
+    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    conn.close()
+    gz_path = mirror + ".gz"
+    with open(mirror, "rb") as src, gzip.open(gz_path, "wb") as dst:
+        shutil.copyfileobj(src, dst)
+    api = api or _hf_api()
+    for local, name in ((gz_path, "mirror.sqlite.gz"),
+                        (os.path.join(work_dir, "sync_state.json"),
+                         "sync_state.json")):
+        if os.path.exists(local):
+            api.upload_file(path_or_fileobj=local,
+                            path_in_repo=f"{HF_STATE_PREFIX}/{name}",
+                            repo_id=HF_STATE_REPO, repo_type="dataset",
+                            commit_message="serving sync state")
+    return True
+
+
 def load_cf_module(cf_api_path=None):
     path = os.path.expanduser(
         cf_api_path or os.environ.get("CF_API_PATH") or DEFAULT_CF_API_PATH)
@@ -686,7 +796,21 @@ def _apply_table(client, ledger, conn, spec, diff):
         ledger.add(written)
         _mirror_upsert(conn, spec, row)
         applied += 1
-    pending = list(inserts)
+    # 主キーに NULL を含む行は OR REPLACE でも一意性が効かず、
+    # 再構築時に重複する。NULL 安全な削除を先に行ってから入れる。
+    pending = []
+    for row in inserts:
+        if any(row.get(c) is None for c in spec["primary_key"]):
+            if factor > ledger.remaining():
+                return applied, True
+            _, written = client.query(delete_sql(spec, row))
+            ledger.add(written)
+            _, written = client.query(insert_sql(spec, [row]))
+            ledger.add(written)
+            _mirror_upsert(conn, spec, row)
+            applied += 1
+        else:
+            pending.append(row)
     while pending:
         capacity = ledger.remaining() // factor
         if capacity <= 0:
@@ -844,16 +968,29 @@ def main(argv=None):
     sync_parser.add_argument("--daily-budget", type=int,
                              default=DEFAULT_DAILY_BUDGET)
     sync_parser.add_argument("--cf-api-path")
+    sync_parser.add_argument("--hf-state", action="store_true",
+                             help="同期状態を HF v2 へ保存・復元する")
     sync_parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     client = None
     if not args.dry_run:
         if not args.account_id or not args.database_id:
             parser.error("sync には --account-id と --database-id が必要")
-        module = load_cf_module(args.cf_api_path)
-        client = D1Client(module.call, args.account_id, args.database_id)
-    report = run_sync(args.work_dir, client=client,
-                      daily_budget=args.daily_budget, dry_run=args.dry_run)
+        token = os.environ.get("CLOUDFLARE_API_TOKEN")
+        if token and not args.cf_api_path:
+            call = cloudflare_call(token)
+        else:
+            call = load_cf_module(args.cf_api_path).call
+        client = D1Client(call, args.account_id, args.database_id)
+    if args.hf_state:
+        restore_state(args.work_dir)
+    try:
+        report = run_sync(args.work_dir, client=client,
+                          daily_budget=args.daily_budget,
+                          dry_run=args.dry_run)
+    finally:
+        if args.hf_state and not args.dry_run:
+            save_state(args.work_dir)
     print(json.dumps(report, ensure_ascii=False, indent=1))
     return 0
 

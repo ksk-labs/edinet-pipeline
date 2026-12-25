@@ -21,10 +21,10 @@ import pyarrow.parquet as pq
 
 from pipeline.serving_sync import (
     BudgetLedger, D1Client, D1Error, MAX_QUERY_ATTEMPTS,
-    batched_insert_sqls, build_company_rows,
+    batched_insert_sqls, build_company_rows, cloudflare_call,
     compute_diff, create_table_sql, delete_sql, derive_current_edinet_code,
     derive_current_name, derive_latest_annual, download_inputs, insert_sql,
-    row_hash, run_sync, sqlite_type, update_sql,
+    restore_state, row_hash, run_sync, save_state, sqlite_type, update_sql,
 )
 
 GEN = "2026-11-20T00:00:00+00:00"
@@ -804,6 +804,129 @@ class DownloadInputsTest(unittest.TestCase):
             self.download(responses)
         with open(self.dest, "rb") as f:
             self.assertEqual(f.read(), self.parquet)
+
+
+class CloudflareCallTest(unittest.TestCase):
+    """環境変数トークンによる直接 API 経路 (Actions 用)。"""
+
+    def test_sends_bearer_token_and_parses_response(self):
+        seen = {}
+
+        class Resp:
+            status = 200
+
+            def read(self):
+                return b'{"success": true, "result": []}'
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        def opener(req, timeout=None):
+            seen["url"] = req.full_url
+            seen["method"] = req.get_method()
+            seen["auth"] = req.get_header("Authorization")
+            seen["body"] = json.loads(req.data)
+            return Resp()
+
+        call = cloudflare_call("tok", opener=opener)
+        status, resp = call("POST", "/accounts/a/d1/database/d/query",
+                            {"sql": "SELECT 1"})
+        self.assertEqual(status, 200)
+        self.assertTrue(resp["success"])
+        self.assertEqual(
+            seen["url"],
+            "https://api.cloudflare.com/client/v4"
+            "/accounts/a/d1/database/d/query")
+        self.assertEqual(seen["auth"], "Bearer tok")
+        self.assertEqual(seen["body"], {"sql": "SELECT 1"})
+
+    def test_http_error_returns_status_and_body(self):
+        import io as _io
+        import urllib.error
+
+        def opener(req, timeout=None):
+            raise urllib.error.HTTPError(
+                req.full_url, 429, "Too Many Requests", {},
+                _io.BytesIO(b'{"success": false, "errors": []}'))
+
+        call = cloudflare_call("tok", opener=opener)
+        status, resp = call("POST", "/x", {"sql": "SELECT 1"})
+        self.assertEqual(status, 429)
+        self.assertFalse(resp["success"])
+
+
+class StatePersistenceTest(unittest.TestCase):
+    """HF v2 への状態保存・復元と、状態喪失からの再構築。"""
+
+    def test_save_and_restore_roundtrip(self):
+        with tempfile.TemporaryDirectory() as work:
+            conn = sqlite3.connect(os.path.join(work, "mirror.sqlite"))
+            conn.execute("CREATE TABLE t (x INTEGER)")
+            conn.execute("INSERT INTO t VALUES (42)")
+            conn.commit()
+            conn.close()
+            with open(os.path.join(work, "sync_state.json"), "w") as f:
+                json.dump({"days": {}, "applied_snapshot_date": "2026-11-20"}, f)
+            uploaded = {}
+
+            class FakeApi:
+                def upload_file(self, path_or_fileobj, path_in_repo,
+                                repo_id, repo_type, commit_message):
+                    with open(path_or_fileobj, "rb") as f:
+                        uploaded[path_in_repo] = f.read()
+
+            self.assertTrue(save_state(work, api=FakeApi()))
+            self.assertIn("serving/state/mirror.sqlite.gz", uploaded)
+            self.assertIn("serving/state/sync_state.json", uploaded)
+
+            restored = os.path.join(work, "restored")
+            os.makedirs(restored)
+            files = {}
+            for name, data in uploaded.items():
+                path = os.path.join(work, os.path.basename(name))
+                with open(path, "wb") as f:
+                    f.write(data)
+                files[name] = path
+            with mock.patch(
+                    "huggingface_hub.hf_hub_download",
+                    side_effect=lambda repo, name, **kw: files[name]):
+                self.assertTrue(restore_state(restored))
+            conn = sqlite3.connect(os.path.join(restored, "mirror.sqlite"))
+            self.assertEqual(
+                conn.execute("SELECT x FROM t").fetchone()[0], 42)
+            conn.close()
+            with open(os.path.join(restored, "sync_state.json")) as f:
+                self.assertEqual(json.load(f)["applied_snapshot_date"],
+                                 "2026-11-20")
+            # ローカルにミラーがある場合は上書きしない
+            self.assertFalse(restore_state(restored))
+
+    def test_restore_without_remote_state_starts_fresh(self):
+        from huggingface_hub.utils import EntryNotFoundError
+        with tempfile.TemporaryDirectory() as work:
+            with mock.patch("huggingface_hub.hf_hub_download",
+                            side_effect=EntryNotFoundError("none")):
+                self.assertFalse(restore_state(work))
+
+
+class RebuildAfterStateLossTest(SyncEndToEndTest):
+    """状態を失っても INSERT OR REPLACE で再構築できること。"""
+
+    def test_rebuild_after_mirror_and_state_loss(self):
+        report = run_sync(self.work_dir, client=self.fake.client())
+        self.assertEqual(report["status"], "complete")
+        for name in ("mirror.sqlite", "sync_state.json"):
+            os.remove(os.path.join(self.work_dir, name))
+        for suffix in ("-wal", "-shm"):
+            path = os.path.join(self.work_dir, "mirror.sqlite" + suffix)
+            if os.path.exists(path):
+                os.remove(path)
+        report = run_sync(self.work_dir, client=self.fake.client())
+        self.assertEqual(report["status"], "complete")
+        self.assertEqual(report["count_mismatches"], {})
 
 
 if __name__ == "__main__":

@@ -89,3 +89,24 @@ checks 確認→実地確認→Issue クローズ→このファイルへ追記�
 4. 実装は PR で行い、検証は実装者と分ける。
 5. 節目ごとにこのファイルの末尾へ追記する。残件が残る間は
    「完了」と言わない。
+
+## 2026-12-25 D1 同期の GitHub Actions 化（PR 作成）
+
+人間が Cloudflare トークン edinet-pipeline-actions（D1 Edit・
+Workers Scripts Edit・Account Settings Read）を新規発行し、
+Repository secret CLOUDFLARE_API_TOKEN へ登録した。これを受け、
+移行方法1で実装した。環境変数 CLOUDFLARE_API_TOKEN があれば
+Cloudflare API を直接呼び、無ければ従来の cf_api.py 経路を使う。
+同期状態（mirror.sqlite と sync_state.json）は HF v2 の
+serving/state/ へ保存・復元する（--hf-state。actions/cache は
+未使用期間で消えるため正本にしない）。入力キャッシュは再取得
+可能なので保存しない。状態を失っても INSERT OR REPLACE と
+NULL キー行の削除→挿入で再構築できる（目標から消えた行の
+削除だけは拾えず、行数不一致で complete にならない）。
+ワークフロー serving_sync.yml は毎日 10:00 JST と 21:50 JST
+（従来の朝夜2枠。同じ UTC 日で予算台帳を共有し二重計上しない）
+と手動 dispatch。マージ後は、VM 側の駆動を止め、初回 run の
+状態復元（HF に状態が無い初回は空から再構築になるため、既存の
+適用済み状態を引き継ぐ場合は先に HF へ状態を置くこと）と
+D1 行数を実地確認する。トークンの疎通は secret 値を使わずには
+確認できないため、初回 run が確認になる。

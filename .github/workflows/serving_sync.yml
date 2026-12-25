@@ -1,0 +1,78 @@
+name: serving-sync
+
+# 提供層 (Cloudflare D1) への同期 (P2-T6、pipeline.serving_sync)。
+# これまで Muse VM 上の定時実行で回していたものを GitHub Actions
+# へ移す (Muse 非依存化)。資格情報は Repository secret
+# CLOUDFLARE_API_TOKEN (Cloudflare トークン edinet-pipeline-actions、
+# D1 Edit・Workers Scripts Edit・Account Settings Read) と、状態の
+# 保存・復元に使う HF_TOKEN。
+# 同期状態 (mirror.sqlite、sync_state.json) は v2 データセットの
+# serving/state/ に置く (--hf-state)。actions/cache は未使用期間で
+# 消えるため状態の正本にせず、他の工程と同じ HF v2 を使う。
+# 定期実行は従来の朝 10:00 JST・夜 21:50 JST の2枠をそのまま移す。
+# 両枠は同じ UTC 日にあり、予算台帳 (sync_state.json) が1日
+# 90,000 行の予算を共有するため、二重に予算を使うことはない。
+# 朝枠で予算を使い切れば夜枠は差分確認のみで終わり、朝枠が失敗
+# すれば夜枠が続きから再開する。concurrency で直列化し、状態の
+# 競合を防ぐ。
+
+on:
+  schedule:
+    - cron: "0 1 * * *"   # 毎日 10:00 JST
+    - cron: "50 12 * * *" # 毎日 21:50 JST
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "dry-run (D1 へ書かず計画だけ出す)"
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  serving-sync:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    concurrency:
+      group: serving-sync
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Run serving sync
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "CLOUDFLARE_API_TOKEN secret is missing" >&2
+            exit 1
+          fi
+          if [ -z "$HF_TOKEN" ]; then
+            echo "HF_TOKEN secret is missing" >&2
+            exit 1
+          fi
+          ARGS=()
+          if [ "$DRY_RUN" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          mkdir -p work/serving
+          python -m pipeline.serving_sync sync \
+            --work-dir work/serving \
+            --account-id 0a4680e6fddd16f6b341066fb903f63c \
+            --database-id 891f25df-249d-4ed2-989c-fd26c17f0f92 \
+            --hf-state "${ARGS[@]}" \
+            | tee work/serving/result.json
+      - name: Upload run summary
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: serving-sync-result
+          path: work/serving/result.json
+          if-no-files-found: ignore
