@@ -31,8 +31,11 @@ INDEX_PATH = "packs/index/regen.jsonl"
 
 def select_targets(paths):
     """許可接頭辞に一致する対象だけを選び、gold最新スナップショットを除く。"""
+    # gold は日付ディレクトリ配下だけを対象にし、直下の迷うものは含めない
     targets = sorted(p for p in paths
-                     if any(p.startswith(pre) for pre in TARGET_PREFIXES))
+                     if any(p.startswith(pre) for pre in TARGET_PREFIXES)
+                     and not (p.startswith("gold/snapshots/")
+                              and len(p.split("/")) <= 3))
     snap_dates = sorted({p.split("/")[2] for p in targets
                          if p.startswith("gold/snapshots/")
                          and len(p.split("/")) > 3})
@@ -119,6 +122,13 @@ def run(repo, execute=False):
         remote_rows = parse_index(f.read())
     if {r["path"] for r in remote_rows} != set(targets):
         raise RuntimeError("remote index target set mismatch; not deleting")
+    # 包みと索引どうしの整合だけでは、古い包み・索引の読み戻しでも
+    # 通ってしまう。原本から作った索引行と包み自体の一致まで見る
+    key = lambda r: (r["path"], r["pack"], r["offset"], r["size"], r["sha256"])
+    if sorted(map(key, remote_rows)) != sorted(map(key, rows)):
+        raise RuntimeError("remote index differs from local; not deleting")
+    if remote_blob != blob:
+        raise RuntimeError("remote pack differs from local; not deleting")
     if not verify_pack(remote_blob, remote_rows):
         raise RuntimeError("remote pack verification failed; not deleting")
     result["verified"] = True
