@@ -63,11 +63,14 @@ jobs:
         run: |
           python3 - <<'PY'
           import json, os
+          from datetime import datetime, timezone
           shards = os.environ.get("SHARDS_JSON", "").strip()
           if not shards:
+              now = datetime.now(timezone.utc)
+              end = (now.year, now.month)
               months = []
               y, m = 2016, 12
-              while (y, m) <= (2026, 12):
+              while (y, m) <= end:
                   months.append(f"{y:04d}-{m:02d}")
                   m += 1
                   if m == 13:
