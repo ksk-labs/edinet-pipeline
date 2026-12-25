@@ -1,0 +1,45 @@
+name: pack_regen
+
+# HF v2 の100万ファイル上限対策として、再生成可能な層（診断・失敗
+# 記録、過去スナップショット、監視レポート等）を1つの包みへ詰め、
+# 全件ハッシュ照合後に個別ファイルを削除して空きを作る一回限りの
+# 手動ワークフロー。既定は一覧のみ（dry-run）で、execute=true の
+# ときだけ包みを置き、照合後に削除する。
+
+on:
+  workflow_dispatch:
+    inputs:
+      execute:
+        description: "実際に詰めて削除するか（false は一覧のみ）"
+        required: false
+        type: boolean
+        default: false
+
+jobs:
+  pack-regen:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Pack regenerable layer
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          EXECUTE: ${{ inputs.execute }}
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          args=()
+          if [ "$EXECUTE" = "true" ]; then args+=(--execute); fi
+          python -m pipeline.pack_regen "${args[@]}" | tee work/pack-regen.json
+      - name: Upload run evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pack-regen
+          path: work/pack-regen.json
+          if-no-files-found: warn
