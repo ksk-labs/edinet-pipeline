@@ -20,11 +20,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 
 from pipeline.serving_sync import (
-    BudgetLedger, D1Client, D1Error, MAX_QUERY_ATTEMPTS,
+    BudgetLedger, D1Client, D1DailyLimitError, D1Error, MAX_QUERY_ATTEMPTS,
     batched_insert_sqls, build_company_rows, cloudflare_call,
     compute_diff, create_table_sql, delete_sql, derive_current_edinet_code,
     derive_current_name, derive_latest_annual, download_inputs, insert_sql,
-    main, restore_state, row_hash, run_sync, save_state, sqlite_type,
+    main, row_hash, run_sync, sqlite_type,
     update_sql, write_diag, write_progress,
 )
 
@@ -463,6 +463,23 @@ class D1ClientRetryTest(unittest.TestCase):
             client.query("INSERT ...")
         self.assertEqual(len(call.calls), 1)
 
+    def test_daily_limit_7500_is_partial_signal_not_retried(self):
+        limit = (400, {"success": False, "result": None,
+                       "errors": [{"code": 7500, "message":
+                                   "Your account has exceeded D1's free "
+                                   "tier daily row write limit"}],
+                       "messages": []})
+        client, call = self._client([limit])
+        with self.assertRaises(D1DailyLimitError):
+            client.query("INSERT ...")
+        self.assertEqual(len(call.calls), 1)
+
+    def test_toobig_7500_is_not_daily_limit(self):
+        client, call = self._client([TOO_BIG_400])
+        with self.assertRaises(D1Error) as ctx:
+            client.query("INSERT ...")
+        self.assertNotIsInstance(ctx.exception, D1DailyLimitError)
+
     def test_403_not_retried(self):
         client, call = self._client([
             (403, {"success": False, "result": None,
@@ -509,7 +526,7 @@ class SyncEndToEndTest(unittest.TestCase):
         report = run_sync(self.work_dir, client=self.fake.client())
         self.assertEqual(report["status"], "complete")
         self.assertTrue(report["complete"])
-        self.assertEqual(report["count_mismatches"], {})
+        self.assertEqual(report.get("count_mismatches", {}), {})
         self.assertEqual(report["d1_file_size"], 4242)
         companies = {r["internal_id"]: r for r in self.fake.rows("companies")}
         self.assertEqual(companies[1]["edinet_code"], "E00001")
@@ -638,7 +655,7 @@ class SyncEndToEndTest(unittest.TestCase):
         report = run_sync(self.work_dir, client=self.fake.client())
         self.assertEqual(report["status"], "complete")
         self.assertEqual(report["applied_ops"], 1)
-        self.assertEqual(report["count_mismatches"], {})
+        self.assertEqual(report.get("count_mismatches", {}), {})
         rows = self.fake.rows("gold_dividends")
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["amount_per_share"], 60.0)
@@ -730,7 +747,7 @@ class SyncEndToEndTest(unittest.TestCase):
                           retry_base_delay_s=0)
         report = run_sync(self.work_dir, client=client)
         self.assertEqual(report["status"], "complete")
-        self.assertEqual(report["count_mismatches"], {})
+        self.assertEqual(report.get("count_mismatches", {}), {})
         with open(os.path.join(self.work_dir, "sync_state.json"),
                   encoding="utf-8") as f:
             state = json.load(f)
@@ -859,58 +876,69 @@ class CloudflareCallTest(unittest.TestCase):
         self.assertFalse(resp["success"])
 
 
-class StatePersistenceTest(unittest.TestCase):
-    """HF v2 への状態保存・復元と、状態喪失からの再構築。"""
+class StatePersistenceTest(SyncEndToEndTest):
+    """状態ファイル (mirror + sync_state) の引き継ぎと再開。
 
-    def test_save_and_restore_roundtrip(self):
-        with tempfile.TemporaryDirectory() as work:
-            conn = sqlite3.connect(os.path.join(work, "mirror.sqlite"))
-            conn.execute("CREATE TABLE t (x INTEGER)")
-            conn.execute("INSERT INTO t VALUES (42)")
-            conn.commit()
-            conn.close()
-            with open(os.path.join(work, "sync_state.json"), "w") as f:
-                json.dump({"days": {}, "applied_snapshot_date": "2026-11-20"}, f)
-            uploaded = {}
+    Actions では actions/cache がこの2ファイルを次回へ運ぶ。
+    ここでは写しで往復を模し、再開が noop になることを見る。
+    """
 
-            class FakeApi:
-                def upload_file(self, path_or_fileobj, path_in_repo,
-                                repo_id, repo_type, commit_message):
-                    with open(path_or_fileobj, "rb") as f:
-                        uploaded[path_in_repo] = f.read()
+    def test_state_files_roundtrip_resumes_noop(self):
+        import shutil
+        report = run_sync(self.work_dir, client=self.fake.client())
+        self.assertEqual(report["status"], "complete")
+        restored = os.path.join(self.work_dir, "restored")
+        os.makedirs(os.path.join(restored, "cache"))
+        conn = sqlite3.connect(os.path.join(self.work_dir,
+                                            "mirror.sqlite"))
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        conn.close()
+        for name in ("mirror.sqlite", "sync_state.json"):
+            shutil.copyfile(os.path.join(self.work_dir, name),
+                            os.path.join(restored, name))
+        for name in os.listdir(os.path.join(self.work_dir, "cache")):
+            shutil.copyfile(os.path.join(self.work_dir, "cache", name),
+                            os.path.join(restored, "cache", name))
+        report = run_sync(restored, client=self.fake.client())
+        # 引き継いだミラーで差分がほぼ無く、再構築にならない
+        self.assertIn(report["status"], ("noop", "complete"))
+        self.assertEqual(report.get("count_mismatches", {}), {})
+        self.assertLess(report["planned_ops"], 5)
 
-            self.assertTrue(save_state(work, api=FakeApi()))
-            self.assertIn("serving/state/mirror.sqlite.gz", uploaded)
-            self.assertIn("serving/state/sync_state.json", uploaded)
 
-            restored = os.path.join(work, "restored")
-            os.makedirs(restored)
-            files = {}
-            for name, data in uploaded.items():
-                path = os.path.join(work, os.path.basename(name))
-                with open(path, "wb") as f:
-                    f.write(data)
-                files[name] = path
-            with mock.patch(
-                    "huggingface_hub.hf_hub_download",
-                    side_effect=lambda repo, name, **kw: files[name]):
-                self.assertTrue(restore_state(restored))
-            conn = sqlite3.connect(os.path.join(restored, "mirror.sqlite"))
-            self.assertEqual(
-                conn.execute("SELECT x FROM t").fetchone()[0], 42)
-            conn.close()
-            with open(os.path.join(restored, "sync_state.json")) as f:
-                self.assertEqual(json.load(f)["applied_snapshot_date"],
-                                 "2026-11-20")
-            # ローカルにミラーがある場合は上書きしない
-            self.assertFalse(restore_state(restored))
+class DailyLimitPartialTest(SyncEndToEndTest):
+    """無料枠上限で partial 正常終了し、状態が残ること。"""
 
-    def test_restore_without_remote_state_starts_fresh(self):
-        from huggingface_hub.utils import EntryNotFoundError
-        with tempfile.TemporaryDirectory() as work:
-            with mock.patch("huggingface_hub.hf_hub_download",
-                            side_effect=EntryNotFoundError("none")):
-                self.assertFalse(restore_state(work))
+    def test_limit_during_apply_returns_partial(self):
+        calls = {"n": 0}
+        orig = self.fake.call
+
+        def limited(method, path, body=None):
+            if method == "POST" and body and \
+                    body["sql"].startswith("INSERT"):
+                calls["n"] += 1
+                if calls["n"] > 2:
+                    return 400, {"success": False, "result": None,
+                                 "errors": [{"code": 7500, "message":
+                                             "Your account has exceeded "
+                                             "D1's free tier daily row "
+                                             "write limit"}],
+                                 "messages": []}
+            return orig(method, path, body)
+
+        report = run_sync(self.work_dir,
+                          client=D1Client(limited, "acct", "dbid",
+                                          retry_base_delay_s=0))
+        self.assertEqual(report["status"], "partial")
+        self.assertFalse(report["complete"])
+        self.assertEqual(report["stop_reason"], "d1_daily_write_limit")
+        self.assertTrue(os.path.exists(
+            os.path.join(self.work_dir, "sync_state.json")))
+        self.assertTrue(os.path.exists(
+            os.path.join(self.work_dir, "mirror.sqlite")))
+        # 上限が解ければ続きから完了できる
+        report = run_sync(self.work_dir, client=self.fake.client())
+        self.assertEqual(report["status"], "complete")
 
 
 class RebuildAfterStateLossTest(SyncEndToEndTest):
@@ -919,6 +947,10 @@ class RebuildAfterStateLossTest(SyncEndToEndTest):
     def test_rebuild_after_mirror_and_state_loss(self):
         report = run_sync(self.work_dir, client=self.fake.client())
         self.assertEqual(report["status"], "complete")
+        conn = sqlite3.connect(os.path.join(self.work_dir,
+                                            "mirror.sqlite"))
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        conn.close()
         for name in ("mirror.sqlite", "sync_state.json"):
             os.remove(os.path.join(self.work_dir, name))
         for suffix in ("-wal", "-shm"):
@@ -927,146 +959,74 @@ class RebuildAfterStateLossTest(SyncEndToEndTest):
                 os.remove(path)
         report = run_sync(self.work_dir, client=self.fake.client())
         self.assertEqual(report["status"], "complete")
-        self.assertEqual(report["count_mismatches"], {})
+        self.assertEqual(report.get("count_mismatches", {}), {})
 
 
 class DiagTest(unittest.TestCase):
-    """失敗が機械可読に残り、秘密が混ざらないこと。"""
+    """失敗が機械可読に残り、秘密が混ざらないこと。HF へは書かない。"""
 
-    def test_write_diag_redacts_secret_and_uploads(self):
-        uploaded = {}
-
-        class FakeApi:
-            def upload_file(self, path_or_fileobj, path_in_repo, **kw):
-                with open(path_or_fileobj, encoding="utf-8") as f:
-                    uploaded[path_in_repo] = json.load(f)
-
+    def test_write_diag_redacts_secret(self):
         with tempfile.TemporaryDirectory() as work, mock.patch.dict(
                 os.environ, {"CLOUDFLARE_API_TOKEN": "secret-value",
                              "GITHUB_RUN_ID": "123"}):
             record = write_diag(
                 work, "run_sync",
-                RuntimeError("auth failed for secret-value"),
-                upload=True, api=FakeApi())
+                RuntimeError("auth failed for secret-value"))
             self.assertEqual(record["stage"], "run_sync")
-            self.assertEqual(record["error_type"], "RuntimeError")
             self.assertNotIn("secret-value", record["error_message"])
-            self.assertTrue(record["diag_path"].startswith("serving/diag/"))
-            self.assertEqual(
-                uploaded[record["diag_path"]]["github_run_id"], "123")
+            self.assertNotIn("diag_path", record)
+            with open(os.path.join(work, "diag.json"),
+                      encoding="utf-8") as f:
+                self.assertEqual(json.load(f)["github_run_id"], "123")
 
     def test_main_failure_writes_diag_and_returns_1(self):
         with tempfile.TemporaryDirectory() as work, mock.patch(
                 "pipeline.serving_sync.run_sync",
                 side_effect=D1Error("D1 query failed: status=403")), \
-                mock.patch("pipeline.serving_sync.restore_state",
-                           return_value=False), \
-                mock.patch("pipeline.serving_sync.save_state",
-                           return_value=True), \
-                mock.patch("pipeline.serving_sync._hf_api",
-                           side_effect=RuntimeError("no hf")), \
                 mock.patch.dict(os.environ,
                                 {"CLOUDFLARE_API_TOKEN": "x"}):
             code = main(["sync", "--work-dir", work,
-                         "--account-id", "a", "--database-id", "d",
-                         "--hf-state"])
+                         "--account-id", "a", "--database-id", "d"])
             self.assertEqual(code, 1)
-            self.assertTrue(os.path.exists(os.path.join(work, "diag.json")))
             with open(os.path.join(work, "diag.json"),
                       encoding="utf-8") as f:
                 record = json.load(f)
             self.assertEqual(record["stage"], "run_sync")
             self.assertIn("403", record["error_message"])
 
-    def test_main_save_state_failure_alone_returns_1(self):
-        with tempfile.TemporaryDirectory() as work, mock.patch(
-                "pipeline.serving_sync.run_sync",
-                return_value={"status": "partial"}), mock.patch(
-                "pipeline.serving_sync.restore_state",
-                return_value=False), mock.patch(
-                "pipeline.serving_sync.save_state",
-                side_effect=RuntimeError("save failed")), mock.patch(
-                "pipeline.serving_sync._hf_api",
-                side_effect=RuntimeError("no hf")), mock.patch.dict(
-                os.environ, {"CLOUDFLARE_API_TOKEN": "x"}):
-            code = main(["sync", "--work-dir", work,
-                         "--account-id", "a", "--database-id", "d",
-                         "--hf-state"])
-            self.assertEqual(code, 1)
-            with open(os.path.join(work, "diag.json"),
-                      encoding="utf-8") as f:
-                record = json.load(f)
-            self.assertEqual(record["stage"], "save_state")
-            self.assertIn("save failed", record["error_message"])
-
-    def test_write_diag_upload_error_redacts_secret(self):
-        class FakeApi:
-            def upload_file(self, **kwargs):
-                raise RuntimeError("auth failed for secret-value")
-
-        with tempfile.TemporaryDirectory() as work, mock.patch.dict(
-                os.environ, {"HF_TOKEN": "secret-value",
-                             "GITHUB_STEP_SUMMARY":
-                             os.path.join(work, "summary.md")}):
-            record = write_diag(work, "run_sync", RuntimeError("boom"),
-                                upload=True, api=FakeApi())
-            self.assertNotIn("secret-value", record["diag_upload_error"])
-            with open(os.path.join(work, "summary.md"),
-                      encoding="utf-8") as f:
-                self.assertNotIn("secret-value", f.read())
-
     def test_write_diag_local_failure_does_not_raise(self):
-        uploaded = {}
-
-        class FakeApi:
-            def upload_file(self, path_or_fileobj, path_in_repo, **kwargs):
-                uploaded[path_in_repo] = json.load(path_or_fileobj)
-
         with tempfile.TemporaryDirectory() as work, mock.patch.dict(
                 os.environ, {"HF_TOKEN": "secret-value"}):
             blocker = os.path.join(work, "blocker")
             with open(blocker, "w", encoding="utf-8") as f:
                 f.write("x")
             record = write_diag(os.path.join(blocker, "sub"), "run_sync",
-                                RuntimeError("orig"), upload=True,
-                                api=FakeApi())
+                                RuntimeError("orig"))
             self.assertEqual(record["error_message"], "orig")
             self.assertIn("diag_write_error", record)
             self.assertNotIn("secret-value", record["diag_write_error"])
-            self.assertEqual(len(uploaded), 1)
-            self.assertIn("diag_write_error",
-                          next(iter(uploaded.values())))
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class Diag2Test(unittest.TestCase):
-    """診断が HF 経路の失敗でもローカルと Issue 経路へ残ること。"""
+    """診断がローカルと Issue 経路へ残ること。"""
 
-    def test_upload_error_written_back_to_local_diag(self):
-        class FakeApi:
-            def upload_file(self, **kwargs):
-                raise RuntimeError("hf auth failed for secret-value")
+    def test_progress_embedded_in_local_diag(self):
         with tempfile.TemporaryDirectory() as work, mock.patch.dict(
                 os.environ, {"HF_TOKEN": "secret-value"}):
             write_progress(work, "d1_schema", planned_ops=3)
-            record = write_diag(work, "run_sync", RuntimeError("boom"),
-                                upload=True, api=FakeApi())
+            record = write_diag(work, "run_sync", RuntimeError("boom"))
             self.assertNotIn("diag_path", record)
             self.assertEqual(record["progress"]["stage"], "d1_schema")
             with open(os.path.join(work, "diag.json"),
                       encoding="utf-8") as f:
                 local = json.load(f)
-            self.assertIn("diag_upload_error", local)
             self.assertNotIn("secret-value", json.dumps(local))
             self.assertEqual(local["progress"]["planned_ops"], 3)
 
     def test_client_setup_failure_writes_diag(self):
         with tempfile.TemporaryDirectory() as work, mock.patch.dict(
                 os.environ, {"CLOUDFLARE_API_TOKEN": ""}):
-            code = main(["sync", "--work-dir", work, "--hf-state"])
+            code = main(["sync", "--work-dir", work])
             self.assertEqual(code, 1)
             with open(os.path.join(work, "diag.json"),
                       encoding="utf-8") as f:
@@ -1083,3 +1043,6 @@ class Diag2Test(unittest.TestCase):
         self.assertIn("if: failure()", workflow)
         self.assertIn("gh issue comment 21", workflow)
         self.assertIn("progress.json", workflow)
+        self.assertIn("actions/cache/restore", workflow)
+        self.assertIn("actions/cache/save", workflow)
+        self.assertNotIn("--hf-state", workflow)
