@@ -3208,7 +3208,8 @@ def _whitelist_label_units(t, original=None):
             or _extra_element_stop85(t)
             or _extra_element_stop86(t)
             or _extra_element_stop87(t)
-            or _extra_element_stop88(t)) and not (
+            or _extra_element_stop88(t)
+            or _extra_element_stop89(t)) and not (
             # 日本目安（百万円）のように修飾の形で終わる名前は
             # 通常の列見出し単位後置形として通さない
             re.search(r"[安位値感的仮凡約概]$|[感的][A-Z0-9]$", m.group(1))
@@ -3256,6 +3257,7 @@ def _whitelist_label_units(t, original=None):
             _extra_element_stop86(m.group(1)) and not \
             _extra_element_stop87(m.group(1)) and not \
             _extra_element_stop88(m.group(1)) and not \
+            _extra_element_stop89(m.group(1)) and not \
             re.search(r"\d$", m.group(1)) and \
             (re.fullmatch(r"[一-龥]+(?:業|上|高|額|益|損|費|計|社|部|門)[A-Z]", m.group(1))
              or re.search(r"(?:高|額|益|損|費|原価|残高|金額|計|"
@@ -10158,6 +10160,170 @@ def _extra_element_stop88(s, depth=0):
 
 
 
+
+# 要素（単独＋事業／合計／部門は通常形）の積み重ね、
+# 動詞活用の反復、集計尾辞への助詞挿入等が
+# 尾辞・区切り・長音接続・挿入・近接・間隔を空けた対・
+# 長散文埋め込み等の
+# 位置に現れる形を位置と文法の一般形で止める。
+# 単独要素＋事業／合計／部門、
+# 研究開発部門等の確立形は通す
+# 要素の認識用。要素単独＋事業／合計／部門は通常形として通し、
+# 二要素以上の積み重ね・動詞活用の反復・集計尾辞への助詞挿入等が
+# 尾辞・区切り・長音接続・挿入・近接・間隔を空けた対・
+# 長散文埋め込み等の位置に現れる形だけを
+# 位置と文法の一般形で止める。
+_ELEM89 = set(
+    "ガス田 二胡弓 井戸掘 仏壇厨 冷泉源 千歯扱 半紙束 和紙束 唐箕羽 団扇骨 型染版 堀割川 堤防上 塩田跡 墨棒型 山車蔵 "
+    "扇子袋 手拭染 星雲帯 柿渋染 桟橋杭 氷河舌 油田帯 泥染液 温泉郷 湖沼群 溶岩流 炭鉱坑 犁先金 琴柱台 画仙紙 砂漠丘 "
+    "硫黄泉 磬子台 神棚板 祭礼場 稲架棒 笛吹場 箏曲譜 紙漉枠 紫根染 胡弓弦 船着場 茜染液 草履裏 草木染 莚編機 藁束紐 "
+    "藍染液 運河岸 釘打場 鉄鉱山 鉋刃先 銀河団 鋸歯型 錐先端 鍵穴口 鑿刃先 雨樋管 風鈴音 馬鍬歯 鳥居柱 黄檗染 鼓皮面 "
+    "決算 実績 あめあがり ゆきどけ これら それら "
+    .split())
+_KATA89 = set(
+    "アロサウルス アンドロメダ エメンタール オリオン カシオペア カルダモン カンパーニュ カヴァ クスクス クッパ クミン "
+    "クロワッサン クローブ グリュイエール ケバブ コリアンダー ゴルゴンゾーラ ゴーダ サムギョプサル サルサ サンバ "
+    "シナモン シャルドネ シャンパン シリウス ステゴサウルス スパゲッティ ソーヴィニヨン タコス タンゴ チヂミ チャバタ "
+    "ティラノサウルス トッポギ トリケラトプス ナツメグ ナン バゲット パエリア パルミジャーノ ビビンバ フェットチーネ "
+    "フォックストロット フォー フジッリ ブラキオサウルス ブリオッシュ ブリトー プルコギ プロセッコ ベガ ペルセウス "
+    "ペンネ マカロニ リゾット リースリング ルンバ ロックフォール ワルツ アルタイル デネブ カベルネ メルロー ペコリーノ "
+    "スティルトン マスカルポーネ チャチャチャ クイックステップ ヒヤムギ ソバ ラザニア ニョッキ ピタ トルティーヤ キムチ ナムル ターメリック パプリカ "
+    .split())
+_KATA89 |= {w + "ー" for w in list(_KATA89)}
+_ALL89 = _ELEM89 | _KATA89
+_BY89 = {}
+for _w in _ALL89:
+    _BY89.setdefault(_w[0], []).append(_w)
+_TAIL89 = ("事業", "部門", "合計", "残高", "内訳", "セグメント",
+          "展望台", "天文台", "気象台", "測候所", "観測所", "実験棟",
+          "展示棟", "収蔵庫", "標本室", "温室棟", "冷蔵庫", "冷凍庫",
+          "乾燥室", "録音室", "練習室", "合唱室")
+
+
+_CACHE89 = {}
+
+
+def _seg89(s):
+    if s in _CACHE89:
+        return _CACHE89[s]
+    best = [-1] * (len(s) + 1)
+    best[0] = 0
+    for i in range(len(s)):
+        if best[i] < 0:
+            continue
+        for w in _BY89.get(s[i], ()):
+            if s.startswith(w, i):
+                j = i + len(w)
+                best[j] = max(best[j], best[i] + 1)
+    if len(_CACHE89) > 20000:
+        _CACHE89.clear()
+    _CACHE89[s] = best[len(s)]
+    return best[len(s)]
+
+
+def _stack89(s):
+    if _seg89(s) >= 2:
+        return True
+    return any(s.endswith(t) and _seg89(s[:-len(t)]) >= 2
+               for t in _TAIL89)
+
+
+_SPANS89 = {}
+
+
+def _spans89(s):
+    if s in _SPANS89:
+        return _SPANS89[s]
+    starts = {}
+    for j, c in enumerate(s):
+        for w in _BY89.get(c, ()):
+            if s.startswith(w, j) and len(w) > len(starts.get(j, "")):
+                starts[j] = w
+    spans, i = [], 0
+    while i < len(s):
+        hit = starts.get(i, "")
+        if hit and "\u30a1" <= hit[0] <= "\u30f6" and (
+                (i and "\u30a1" <= s[i - 1] <= "\u30f6") or
+                (i + len(hit) < len(s)
+                 and "\u30a1" <= s[i + len(hit)] <= "\u30f6")):
+            # 長いカタカナ語の一部にすぎない一致は要素としない。
+            # 要素の積み重ねでできる語は全体が要素へ分割できる
+            a = i
+            while a and ("\u30a1" <= s[a - 1] <= "\u30f6"
+                         or s[a - 1] in "ー・"):
+                a -= 1
+            b = i + len(hit)
+            while b < len(s) and ("\u30a1" <= s[b] <= "\u30f6"
+                                  or s[b] in "ー・"):
+                b += 1
+            if _seg89(re.sub(r"[ー・]", "", s[a:b])) < 2 and not any(
+                    j != i for j in starts
+                    if i - 8 <= j <= i + len(hit) + 8):
+                hit = ""
+        if hit:
+            spans.append((i, i + len(hit)))
+            i += len(hit)
+        else:
+            i += 1
+    if len(_SPANS89) > 20000:
+        _SPANS89.clear()
+    _SPANS89[s] = spans
+    return spans
+
+
+def _near89(s):
+    # 要素が間隔6字以内で二つ現れる形（挿入・注記で割れた
+    # 積み重ね、長散文への埋め込みを含む）。単独要素は通す
+    if len(s) > 50:
+        return False
+    spans = _spans89(s)
+    return any(b[0] - a[1] <= 6 for a, b in zip(spans, spans[1:]))
+
+
+def _extra_element_stop89(s, depth=0):
+    core = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
+    if not core or core in ("個別開示項目", "公表市場価格"):
+        return None
+    if core.endswith(("株式会社", "有限会社", "合同会社", "有限公司")):
+        return None
+    # 動詞活用（てしまう・てみる・てくる形等）の反復＋集計尾辞
+    if re.search(r"(?:てしまう|てみる|てくる|てほしい|てあげる|"
+                 r"てもらう|てくれる|ております).*(?:てしまう|てみる|"
+                 r"てくる|てほしい|てあげる|てもらう|てくれる|"
+                 r"ております)(?:合計|内訳|事業|部門)$",
+                 core):
+        return "verb-repeat89:" + core
+    # 集計尾辞の前後・内部への助詞挿入、尾辞後の要素・助詞の付着
+    # （決算実績合計の・の決算実績合計・合計琴柱台等の位置の形。
+    # 尾辞＋の＋名詞の通常の修飾は通す）
+    if re.search(r"^(?:の|と).{2,}(?:合計|残高|内訳|事業|部門)$", core) or re.search(
+            r"(?:合計|残高|内訳)(?:の|と)$", core) or re.search(
+            r"(?:合計|残高)(?:[\u3040-\u30ff\u4e00-\u9fff]{2,})$", core) and not re.search(
+            r"(?:合計|残高)(?:の|と|は|が|に|を|へ|から|まで|より)", core):
+        # 合計後の付着は要素である場合だけ止める（下で判定）
+        m89 = re.search(r"(?:合計|残高)([\u3040-\u30ff\u4e00-\u9fff]{2,})$", core)
+        if not m89 or any(m89.group(1).startswith(w)
+                          for w in _BY89.get(m89.group(1)[0], ())):
+            return "tail-particle89:" + core
+    if re.search(r"の.{0,3}(?:合計|残高)$", core) and _spans89(core):
+        return "tail-no89:" + core
+    # 要素積み重ね＋集計・組織尾辞、区切り接続、
+    # 長音接続・の／と挿入（区切りを除くと積み重ね・近接になる形）、
+    # 要素の近接出現（挿入で割れた形・長散文埋め込みを含む）、
+    # 尾辞で終わる形での要素の対（間隔を空けた積み重ね）
+    if _stack89(core):
+        return "elem-stack89:" + core
+    cleaned = re.sub(r"[・とやーの]", "", core)
+    if cleaned != core and (_stack89(cleaned) or _near89(cleaned)):
+        return "elem-sep89:" + core
+    if _near89(core):
+        return "elem-near89:" + core
+    if core.endswith(_TAIL89) and len(_spans89(core)) >= 2:
+        return "elem-pair89:" + core
+    return None
+
+
+
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
@@ -10218,6 +10384,8 @@ def _normal_label(text):
     if _extra_element_stop87(text):
         return False
     if _extra_element_stop88(text):
+        return False
+    if _extra_element_stop89(text):
         return False
     # 長いラベル・句点後置でも未知単位語の判定は省略しない
     # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
