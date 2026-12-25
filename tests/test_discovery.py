@@ -147,7 +147,10 @@ class RunAcquisitionTest(unittest.TestCase):
                                   client=client)
         self.assertEqual(summary["failed"], 0)
         self.assertEqual(summary["downloaded"], 4)
-        raw_paths = {p for p in self.remote if p.startswith("raw/")}
+        self.assertIn("packs/raw/2026/11/16.tar", self.remote)
+        self.assertIn("packs/raw/2026/11/13.tar", self.remote)
+        index = read_ledger(self.remote, "packs/index/raw-2026-11.jsonl")
+        raw_paths = {r["path"] for r in index}
         self.assertEqual(raw_paths, {
             "raw/edinet/2026/11/16/zip/S100AAAA.zip",
             "raw/edinet/2026/11/16/pdf/S100AAAA.pdf",
@@ -212,8 +215,11 @@ class RunAcquisitionTest(unittest.TestCase):
                                   client=client)
         self.assertEqual(summary["downloaded"], 2)
         self.assertEqual(len(client.doc_calls), 2)
-        self.assertIn("raw/edinet/2026/11/16/zip/S100AAAA.zip", self.remote)
-        self.assertIn("raw/edinet/2026/11/16/pdf/S100AAAA.pdf", self.remote)
+        self.assertIn("packs/raw/2026/11/16.tar", self.remote)
+        index = read_ledger(self.remote, "packs/index/raw-2026-11.jsonl")
+        self.assertEqual({r["path"] for r in index}, {
+            "raw/edinet/2026/11/16/zip/S100AAAA.zip",
+            "raw/edinet/2026/11/16/pdf/S100AAAA.pdf"})
 
     def test_run_summaries_not_overwritten(self):
         docs = [make_doc("S100AAAA", "2026-11-16 10:00")]
@@ -416,11 +422,15 @@ class RecordingHfApi(FakeHfApi):
 
 
 class DroppingHfApi(FakeHfApi):
-    """upload_folder が何も上げない偽 HfApi (実在を確認できない状況)。"""
+    """包みのアップロードが届かない偽 HfApi (実在を確認できない状況)。"""
 
-    def upload_folder(self, folder_path, repo_id, repo_type="dataset",
-                      path_in_repo=None, commit_message=None):
-        return None
+    def upload_file(self, path_or_fileobj, path_in_repo, repo_id,
+                    repo_type="dataset", commit_message=None):
+        if path_in_repo.startswith("packs/raw/"):
+            return None
+        return super().upload_file(
+            path_or_fileobj, path_in_repo, repo_id,
+            repo_type=repo_type, commit_message=commit_message)
 
 
 class InterimPushTest(unittest.TestCase):
@@ -457,7 +467,9 @@ class InterimPushTest(unittest.TestCase):
         self.assertEqual(summary["failed"], 0)
         self.assertGreaterEqual(len(self.api.acq_pushes), 2)
         for ok_paths, remote_paths in self.api.acq_pushes:
-            self.assertLessEqual(ok_paths, remote_paths)
+            if ok_paths:
+                self.assertTrue(
+                    any(p.startswith("packs/raw/") for p in remote_paths))
 
     def test_catalog_survives_crash_during_document_fetch(self):
         class CrashingClient(FakeClient):
