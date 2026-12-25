@@ -78,6 +78,8 @@ def verify_pack(data, rows):
     個別ファイル削除の前提条件はこの照合の合格である。
     """
     members = read_pack(data)
+    if len(rows) != len({r["path"] for r in rows}):
+        return False
     if set(members) != {r["path"] for r in rows}:
         return False
     for r in rows:
@@ -119,8 +121,11 @@ def fetch_range(repo, path, offset, size, opener=None):
 
 def fetch_member(repo, row, opener=None):
     """索引行から部材を取得し、sha256 照合して返す。"""
-    body = fetch_range(repo, row["pack"], row["offset"], row["size"],
-                       opener=opener)
+    if row["size"] == 0:
+        body = b""
+    else:
+        body = fetch_range(repo, row["pack"], row["offset"], row["size"],
+                           opener=opener)
     if len(body) != row["size"] or sha256_bytes(body) != row["sha256"]:
         raise ValueError(f"pack member mismatch: {row['path']}")
     return body

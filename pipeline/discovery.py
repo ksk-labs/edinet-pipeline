@@ -491,9 +491,15 @@ def run_acquisition(date, work_dir, repo=DEFAULT_REPO, client=None,
         members = {}
         if pack_repo_path in remote:
             pack_local = os.path.join(stage_dir, "existing.tar")
-            if _download_if_exists(api, repo, pack_repo_path, pack_local):
-                with open(pack_local, "rb") as f:
-                    members = pack.read_pack(f.read())
+            if not _download_if_exists(api, repo, pack_repo_path,
+                                       pack_local):
+                # 一覧にある包みを取得できないまま新規分だけで
+                # 上書きすると既存部材を失い、索引の旧行も壊れる。
+                raise RuntimeError(
+                    f"existing pack listed but not downloadable: "
+                    f"{pack_repo_path}")
+            with open(pack_local, "rb") as f:
+                members = pack.read_pack(f.read())
         for entry in pending_ok:
             if entry["path"].split("/")[2:5] == day.split("-"):
                 with open(os.path.join(stage_dir, entry["path"]),
@@ -516,6 +522,7 @@ def run_acquisition(date, work_dir, repo=DEFAULT_REPO, client=None,
         remote_now = _remote_files(api, repo)
         confirmed = [e for e in pending_ok
                      if pack_repo_path in remote_now
+                     and pack.index_path("raw", month) in remote_now
                      and e["path"] in {r["path"] for r in rows}]
         for entry in confirmed:
             acq.append(entry)

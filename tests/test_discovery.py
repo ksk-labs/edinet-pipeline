@@ -520,5 +520,77 @@ class UploadUnconfirmedTest(unittest.TestCase):
             self.assertEqual(entry["error_kind"], "upload_unconfirmed")
 
 
+class DroppingIndexHfApi(FakeHfApi):
+    """索引のアップロードが届かない偽 HfApi。"""
+
+    def upload_file(self, path_or_fileobj, path_in_repo, repo_id,
+                    repo_type="dataset", commit_message=None):
+        if path_in_repo.startswith("packs/index/"):
+            return None
+        return super().upload_file(
+            path_or_fileobj, path_in_repo, repo_id,
+            repo_type=repo_type, commit_message=commit_message)
+
+
+class PackSafetyTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.remote = {}
+        self.api = FakeHfApi(self.remote)
+        self.download = make_hf_download(
+            self.remote, os.path.join(self.tmp.name, "cache"))
+        patchers = [
+            mock.patch.object(discovery, "HfApi", lambda: self.api),
+            mock.patch.object(
+                discovery, "hf_hub_download",
+                lambda **kw: self.download(**kw)),
+        ]
+        for p in patchers:
+            p.start()
+            self.addCleanup(p.stop)
+        self.docs = [make_doc("S100AAAA", "2026-11-16 10:00")]
+        self.bodies = {("S100AAAA", 1): ZIP_BODY,
+                       ("S100AAAA", 2): PDF_BODY}
+
+    def test_existing_pack_listed_but_undownloadable_stops(self):
+        pack_path = "packs/raw/2026/11/16.tar"
+        self.remote[pack_path] = b"existing pack bytes"
+        real_download = self.download
+
+        def broken_download(repo_id, filename, repo_type="dataset",
+                            local_dir=None, token=None):
+            if filename == pack_path:
+                raise EntryNotFoundError(filename)
+            return real_download(
+                repo_id=repo_id, filename=filename,
+                repo_type=repo_type, local_dir=local_dir, token=token)
+        self.download = broken_download
+        client = FakeClient(self.docs, self.bodies)
+        with self.assertRaises(RuntimeError):
+            run_acquisition("2026-11-16",
+                            os.path.join(self.tmp.name, "w1"),
+                            client=client)
+        # 既存包みは上書きされていない
+        self.assertEqual(self.remote[pack_path], b"existing pack bytes")
+
+    def test_index_missing_on_remote_is_not_ok(self):
+        self.api = DroppingIndexHfApi(self.remote)
+        client = FakeClient(self.docs, self.bodies)
+        summary = run_acquisition("2026-11-16",
+                                  os.path.join(self.tmp.name, "w1"),
+                                  client=client)
+        self.assertIn("packs/raw/2026/11/16.tar", self.remote)
+        self.assertNotIn("packs/index/raw-2026-11.jsonl", self.remote)
+        self.assertEqual(summary["failed"], 2)
+        rows = read_ledger(
+            self.remote, "acquisition/month=2026-11/ledger.jsonl")
+        latest = latest_by_key(rows, lambda e: f"{e['doc_id']}:{e['kind']}")
+        for kind in ("zip", "pdf"):
+            entry = latest[f"S100AAAA:{kind}"]
+            self.assertEqual(entry["status"], "failed")
+            self.assertEqual(entry["error_kind"], "upload_unconfirmed")
+
+
 if __name__ == "__main__":
     unittest.main()

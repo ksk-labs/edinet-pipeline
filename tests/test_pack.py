@@ -52,6 +52,17 @@ class PackTest(unittest.TestCase):
                 pack.fetch_member("repo", row, opener=opener),
                 self.members[row["path"]])
 
+    def test_fetch_empty_member_without_range_request(self):
+        row = next(r for r in self.rows if r["size"] == 0)
+
+        def opener(req):
+            raise AssertionError("size 0 部材で取得してはいけない")
+        self.assertEqual(pack.fetch_member("repo", row, opener=opener), b"")
+
+    def test_verify_detects_duplicate_index_rows(self):
+        self.assertFalse(
+            pack.verify_pack(self.data, self.rows + [self.rows[0]]))
+
     def test_index_merge(self):
         old = [{"path": "a", "pack": "p1", "offset": 0, "size": 1,
                 "sha256": "x"}]
