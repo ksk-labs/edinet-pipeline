@@ -35,15 +35,20 @@ v2 データセット (Yoshi-Dai/financial-lakehouse-v2) の現行ファイル
   (Muse VM 用)。アカウント ID とデータベース UUID は引数で
   受け、コードには書かない。HTTP 層は差し替え可能で、単体テスト
   は Cloudflare へ接続しない。
-- --hf-state 指定時は、同期状態 (mirror.sqlite と sync_state.json)
-  を v2 データセットの serving/state/ へ保存し、開始時に復元する。
-  Actions の実行環境は毎回消えるため、状態の置き場所は他の工程と
-  同じ HF v2 にする (actions/cache は未使用期間で消え、状態の正本に
-  ならない)。入力 cache/ は再取得可能なので保存しない。固定中の
-  入力が手元に無ければ最新を取り直して固定し直す既存の挙動に任せる。
-  状態を失った場合も、INSERT は OR REPLACE で冪等なため、予算の
-  範囲で全量を再適用して再構築できる (目標から消えた行の削除は
-  再構築では拾えず、行数不一致として complete にならない)。
+- 同期状態 (mirror.sqlite と sync_state.json) は work_dir の
+  ローカルファイルが正本で、GitHub Actions では actions/cache で
+  次回実行へ引き継ぐ (serving_sync.yml)。HF v2 は 2026-12-25 に
+  100万ファイル上限へ達し新規ファイルを受け付けないため、状態も
+  診断も HF へ書かない。診断は diag.json と Issue 投稿に一本化する。
+  cache は未使用期間で消えうるが、状態を失っても INSERT は
+  OR REPLACE で冪等なため予算の範囲で再構築でき、予算台帳を
+  失って当日の無料枠上限へ当たっても partial で正常終了する
+  (下記)。入力 cache/ は再取得可能なので保存しない。
+- D1 無料枠の当日書き込み上限 (HTTP 400、code 7500、メッセージに
+  free tier daily row write limit) は想定内の部分完了として扱う。
+  適用済み分と予算台帳を保存し status partial で正常終了し、
+  UTC 日替わり後の次枠で続きから再開する。同じ code 7500 でも
+  SQLITE_TOOBIG 等は従来どおり失敗で、再試行判定も変えない。
 
 使い方:
   python -m pipeline.serving_sync sync --work-dir DIR \
@@ -51,10 +56,8 @@ v2 データセット (Yoshi-Dai/financial-lakehouse-v2) の現行ファイル
       [--cf-api-path PATH] [--dry-run]
 """
 import argparse
-import gzip
 import hashlib
 import importlib.util
-import io
 import json
 import math
 import os
@@ -490,6 +493,20 @@ class D1Error(RuntimeError):
     pass
 
 
+class D1DailyLimitError(D1Error):
+    """D1 無料枠の当日書き込み上限。想定内の部分完了として扱う。"""
+
+
+def _is_daily_limit_response(resp):
+    # code 7500 は SQLITE_TOOBIG と共通のため、メッセージまで見る。
+    for error in (resp.get("errors") or []):
+        if error.get("code") == 7500 and \
+                "free tier daily row write limit" in \
+                str(error.get("message") or ""):
+            return True
+    return False
+
+
 class D1Client:
     """D1 REST の query エンドポイントへの薄いラッパ。
 
@@ -531,6 +548,9 @@ class D1Client:
         status, resp = self._call_with_retry(
             "POST", self._base + "/query", {"sql": sql})
         if status != 200 or not resp.get("success"):
+            if _is_daily_limit_response(resp):
+                raise D1DailyLimitError(
+                    f"D1 daily write limit: status={status} resp={resp}")
             raise D1Error(f"D1 query failed: status={status} resp={resp}")
         result = resp["result"][0]
         rows = result.get("results") or []
@@ -545,9 +565,6 @@ class D1Client:
 
 
 CLOUDFLARE_API_BASE = "https://api.cloudflare.com/client/v4"
-HF_STATE_REPO = "Yoshi-Dai/financial-lakehouse-v2"
-HF_STATE_PREFIX = "serving/state"
-HF_DIAG_PREFIX = "serving/diag"
 
 
 def cloudflare_call(token, opener=urllib.request.urlopen):
@@ -576,67 +593,6 @@ def cloudflare_call(token, opener=urllib.request.urlopen):
                                       "utf-8", "replace")}]}
     return call
 
-
-def _hf_api():
-    from huggingface_hub import HfApi
-    return HfApi(token=os.environ.get("HF_TOKEN"))
-
-
-def restore_state(work_dir, api=None):
-    """HF v2 の serving/state/ から同期状態を復元する。
-
-    ローカルにミラーがある場合は上書きしない。HF 側に状態が無い
-    (初回) 場合は何もせず、空の状態から始める。
-    """
-    if os.path.exists(os.path.join(work_dir, "mirror.sqlite")):
-        return False
-    from huggingface_hub import hf_hub_download
-    from huggingface_hub.utils import EntryNotFoundError
-    os.makedirs(work_dir, exist_ok=True)
-    try:
-        gz = hf_hub_download(HF_STATE_REPO,
-                             f"{HF_STATE_PREFIX}/mirror.sqlite.gz",
-                             repo_type="dataset",
-                             token=os.environ.get("HF_TOKEN"))
-        state = hf_hub_download(HF_STATE_REPO,
-                                f"{HF_STATE_PREFIX}/sync_state.json",
-                                repo_type="dataset",
-                                token=os.environ.get("HF_TOKEN"))
-    except EntryNotFoundError:
-        return False
-    with gzip.open(gz, "rb") as src, open(
-            os.path.join(work_dir, "mirror.sqlite"), "wb") as dst:
-        shutil.copyfileobj(src, dst)
-    shutil.copyfile(state, os.path.join(work_dir, "sync_state.json"))
-    return True
-
-
-def save_state(work_dir, api=None):
-    """同期状態を HF v2 の serving/state/ へ保存する。
-
-    ミラーは gzip して送る (実測 41MB -> 15MB。*.gz は v2 の
-    .gitattributes で LFS 対象)。途中失敗時も呼ぶことで、適用済み
-    分から再開できる。
-    """
-    mirror = os.path.join(work_dir, "mirror.sqlite")
-    if not os.path.exists(mirror):
-        return False
-    conn = sqlite3.connect(mirror)
-    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-    conn.close()
-    gz_path = mirror + ".gz"
-    with open(mirror, "rb") as src, gzip.open(gz_path, "wb") as dst:
-        shutil.copyfileobj(src, dst)
-    api = api or _hf_api()
-    for local, name in ((gz_path, "mirror.sqlite.gz"),
-                        (os.path.join(work_dir, "sync_state.json"),
-                         "sync_state.json")):
-        if os.path.exists(local):
-            api.upload_file(path_or_fileobj=local,
-                            path_in_repo=f"{HF_STATE_PREFIX}/{name}",
-                            repo_id=HF_STATE_REPO, repo_type="dataset",
-                            commit_message="serving sync state")
-    return True
 
 def _redact(text):
     """診断記録へ出す文字列から秘密の値を伏せる。"""
@@ -688,53 +644,23 @@ def read_progress(work_dir):
         return None
 
 
-def write_diag(work_dir, stage, exc, upload=False, api=None):
-    """失敗記録を work_dir/diag.json へ書き、指定時は HF へも送る。
+def write_diag(work_dir, stage, exc):
+    """失敗記録を work_dir/diag.json と標準出力先へ残す。
 
-    Actions のジョブログと artifact は取得できない経路があるため、
-    失敗の型・メッセージ・段階を HF v2 serving/diag/ と標準出力
-    (tee 先の result.json) の両方へ残し、次回に原因を切り分け
-    られるようにする。診断自体の失敗で元の例外を隠さないよう、
-    ここでは例外を外へ出さず記録へ残す。
+    HF へは書かない (100万ファイル上限)。ワークフローの失敗
+    ステップが diag.json を Issue へ投稿する。診断自体の失敗で
+    元の例外を隠さないよう、ここでは例外を外へ出さない。
     """
     record = _diag_record(stage, exc)
     record["progress"] = read_progress(work_dir)
-    if upload:
-        stamp = record["failed_at"].replace(":", "").replace("-", "")
-        name = f"{stamp}-{record['github_run_id'] or 'local'}.json"
-        record["diag_path"] = f"{HF_DIAG_PREFIX}/{name}"
-    local = None
     try:
         os.makedirs(work_dir, exist_ok=True)
-        local = os.path.join(work_dir, "diag.json")
-        with open(local, "w", encoding="utf-8") as f:
+        with open(os.path.join(work_dir, "diag.json"), "w",
+                  encoding="utf-8") as f:
             json.dump(record, f, ensure_ascii=False, indent=1)
     except Exception as diag_exc:  # 診断の失敗で元例外を隠さない
-        local = None
         record["diag_write_error"] = _redact(
             f"{type(diag_exc).__name__}: {diag_exc}")[:500]
-    if upload:
-        name = record["diag_path"].rsplit("/", 1)[1]
-        try:
-            api = api or _hf_api()
-            api.upload_file(
-                path_or_fileobj=local or io.BytesIO(json.dumps(
-                    record, ensure_ascii=False, indent=1).encode()),
-                path_in_repo=f"{HF_DIAG_PREFIX}/{name}",
-                repo_id=HF_STATE_REPO, repo_type="dataset",
-                commit_message="serving sync diag")
-        except Exception as diag_exc:  # 診断の失敗で元例外を隠さない
-            # アップロード自体の失敗もローカル記録へ残す。HF 経路が
-            # 原因そのものの場合、ここが唯一の手がかりになる。
-            record.pop("diag_path", None)
-            record["diag_upload_error"] = _redact(
-                f"{type(diag_exc).__name__}: {diag_exc}")[:500]
-            if local:
-                try:
-                    with open(local, "w", encoding="utf-8") as f:
-                        json.dump(record, f, ensure_ascii=False, indent=1)
-                except OSError:
-                    pass
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         try:
@@ -1018,7 +944,15 @@ def run_sync(work_dir, client=None, daily_budget=DEFAULT_DAILY_BUDGET,
         return report
 
     progress("d1_schema", planned_ops=total_ops)
-    _d1_ensure_schema(client, ledger, all_specs)
+    try:
+        _d1_ensure_schema(client, ledger, all_specs)
+    except D1DailyLimitError:
+        conn.commit()
+        ledger.save()
+        report.update({"status": "partial", "complete": False,
+                       "stop_reason": "d1_daily_write_limit",
+                       "rows_written_today": ledger.used_today()})
+        return report
     progress("d1_apply", planned_ops=total_ops)
     stopped = False
     # 全表の INSERT → UPDATE → DELETE の順。表ごとに最後までやると
@@ -1027,8 +961,17 @@ def run_sync(work_dir, client=None, daily_budget=DEFAULT_DAILY_BUDGET,
         for name in TABLE_ORDER:
             diff = tuple(part if i == kind else []
                          for i, part in enumerate(diffs[name]))
-            applied, stopped = _apply_table(
-                client, ledger, conn, specs[name], diff)
+            try:
+                applied, stopped = _apply_table(
+                    client, ledger, conn, specs[name], diff)
+            except D1DailyLimitError:
+                conn.commit()
+                ledger.save()
+                report.update(
+                    {"status": "partial", "complete": False,
+                     "stop_reason": "d1_daily_write_limit",
+                     "rows_written_today": ledger.used_today()})
+                return report
             report["applied_ops"] += applied
             conn.commit()
             if stopped:
@@ -1060,7 +1003,15 @@ def run_sync(work_dir, client=None, daily_budget=DEFAULT_DAILY_BUDGET,
         ledger.state["applied_snapshot_date"] = meta["snapshot_date"]
         ledger.state.pop("pinned_snapshot_date", None)
         ledger.save()
-    _upsert_meta(client, ledger, conn, meta_values)
+    try:
+        _upsert_meta(client, ledger, conn, meta_values)
+    except D1DailyLimitError:
+        conn.commit()
+        ledger.save()
+        report.update({"status": "partial", "complete": False,
+                       "stop_reason": "d1_daily_write_limit",
+                       "rows_written_today": ledger.used_today()})
+        return report
     info = client.database_info()
     report.update({
         "status": "complete" if complete else "partial",
@@ -1083,8 +1034,6 @@ def main(argv=None):
     sync_parser.add_argument("--daily-budget", type=int,
                              default=DEFAULT_DAILY_BUDGET)
     sync_parser.add_argument("--cf-api-path")
-    sync_parser.add_argument("--hf-state", action="store_true",
-                             help="同期状態を HF v2 へ保存・復元する")
     sync_parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args(argv)
     write_progress(args.work_dir, "client_setup")
@@ -1092,8 +1041,7 @@ def main(argv=None):
     try:
         return _main_sync(args)
     except Exception as exc:
-        record = write_diag(args.work_dir, stage, exc,
-                            upload=args.hf_state)
+        record = write_diag(args.work_dir, stage, exc)
         print(json.dumps(record, ensure_ascii=False, indent=1))
         return 1
 
@@ -1110,42 +1058,16 @@ def _main_sync(args):
         else:
             call = load_cf_module(args.cf_api_path).call
         client = D1Client(call, args.account_id, args.database_id)
-    stage = "restore_state"
+    stage = "run_sync"
     try:
-        if args.hf_state:
-            write_progress(args.work_dir, "restore_state")
-            restore_state(args.work_dir)
-        stage = "run_sync"
         write_progress(args.work_dir, "run_sync")
-        run_failed = False
-        try:
-            report = run_sync(
-                args.work_dir, client=client,
-                daily_budget=args.daily_budget, dry_run=args.dry_run,
-                progress=lambda st, **kw: write_progress(
-                    args.work_dir, st, **kw))
-        except BaseException:
-            run_failed = True
-            raise
-        finally:
-            if args.hf_state and not args.dry_run:
-                # 状態保存の失敗が元の例外を隠さないよう分ける。
-                # 保存できなければ次回は空から再構築になるが、
-                # 原因は diag へ残る。単独の保存失敗も失敗として
-                # 外へ出し、成功扱いにしない。
-                try:
-                    write_progress(args.work_dir, "save_state")
-                    save_state(args.work_dir)
-                except Exception as save_exc:
-                    if run_failed:
-                        write_diag(args.work_dir, "save_state", save_exc,
-                                   upload=args.hf_state)
-                    else:
-                        stage = "save_state"
-                        raise
+        report = run_sync(
+            args.work_dir, client=client,
+            daily_budget=args.daily_budget, dry_run=args.dry_run,
+            progress=lambda st, **kw: write_progress(
+                args.work_dir, st, **kw))
     except Exception as exc:
-        record = write_diag(args.work_dir, stage, exc,
-                            upload=args.hf_state)
+        record = write_diag(args.work_dir, stage, exc)
         print(json.dumps(record, ensure_ascii=False, indent=1))
         return 1
     write_progress(args.work_dir, "done",

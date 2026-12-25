@@ -1,14 +1,12 @@
-name: serving-sync
-
 # 提供層 (Cloudflare D1) への同期 (P2-T6、pipeline.serving_sync)。
-# これまで Muse VM 上の定時実行で回していたものを GitHub Actions
-# へ移す (Muse 非依存化)。資格情報は Repository secret
-# CLOUDFLARE_API_TOKEN (Cloudflare トークン edinet-pipeline-actions、
-# D1 Edit・Workers Scripts Edit・Account Settings Read) と、状態の
-# 保存・復元に使う HF_TOKEN。
-# 同期状態 (mirror.sqlite、sync_state.json) は v2 データセットの
-# serving/state/ に置く (--hf-state)。actions/cache は未使用期間で
-# 消えるため状態の正本にせず、他の工程と同じ HF v2 を使う。
+# 資格情報は Repository secret CLOUDFLARE_API_TOKEN (Cloudflare
+# トークン edinet-pipeline-actions)。
+# 同期状態 (mirror.sqlite、sync_state.json) は actions/cache で
+# 次回実行へ引き継ぐ。HF v2 は 2026-12-25 に100万ファイル上限へ
+# 達し新規ファイルを受け付けないため使わない。cache は未使用期間
+# (7日) で消えうるが、毎日2枠実行するため通常は残り、消えても
+# INSERT OR REPLACE の再構築と無料枠上限時の partial 正常終了で
+# 正しさは保たれる (予算台帳喪失時は上限到達で止まるだけ)。
 # 定期実行は従来の朝 10:00 JST・夜 21:50 JST の2枠をそのまま移す。
 # 両枠は同じ UTC 日にあり、予算台帳 (sync_state.json) が1日
 # 90,000 行の予算を共有するため、二重に予算を使うことはない。
@@ -46,19 +44,23 @@ jobs:
           python-version: "3.12"
       - name: Install dependencies
         run: pip install -r requirements.txt
+      - name: Restore sync state
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            work/serving/mirror.sqlite
+            work/serving/sync_state.json
+          key: serving-state-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            serving-state-
       - name: Run serving sync
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
           DRY_RUN: ${{ inputs.dry_run }}
         run: |
           set -euo pipefail
           if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
             echo "CLOUDFLARE_API_TOKEN secret is missing" >&2
-            exit 1
-          fi
-          if [ -z "$HF_TOKEN" ]; then
-            echo "HF_TOKEN secret is missing" >&2
             exit 1
           fi
           ARGS=()
@@ -70,8 +72,16 @@ jobs:
             --work-dir work/serving \
             --account-id 0a4680e6fddd16f6b341066fb903f63c \
             --database-id 891f25df-249d-4ed2-989c-fd26c17f0f92 \
-            --hf-state "${ARGS[@]}" \
+            "${ARGS[@]}" \
             | tee work/serving/result.json
+      - name: Save sync state
+        if: always() && inputs.dry_run != true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            work/serving/mirror.sqlite
+            work/serving/sync_state.json
+          key: serving-state-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Upload run summary
         if: always()
         uses: actions/upload-artifact@v4
@@ -82,15 +92,13 @@ jobs:
             work/serving/diag.json
             work/serving/progress.json
           if-no-files-found: ignore
-      # 失敗記録は HF アップロード単独に依存しない。HF 経路自体が
-      # 原因の場合に記録が消えるため、GITHUB_TOKEN で Issue #21 へ
+      # 失敗記録は GITHUB_TOKEN で Issue #21 へ
       # 診断・到達段階をコメントし、API で読める場所へ必ず残す。
       - name: Report failure to issue
         if: failure()
         env:
           GH_TOKEN: ${{ github.token }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: |
           python3 - <<'PYEOF'
           import json, os, pathlib
