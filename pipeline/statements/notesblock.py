@@ -3206,7 +3206,8 @@ def _whitelist_label_units(t, original=None):
             or _extra_element_stop83(t)
             or _extra_element_stop84(t)
             or _extra_element_stop85(t)
-            or _extra_element_stop86(t)) and not (
+            or _extra_element_stop86(t)
+            or _extra_element_stop87(t)) and not (
             # 日本目安（百万円）のように修飾の形で終わる名前は
             # 通常の列見出し単位後置形として通さない
             re.search(r"[安位値感的仮凡約概]$|[感的][A-Z0-9]$", m.group(1))
@@ -3252,6 +3253,7 @@ def _whitelist_label_units(t, original=None):
             _extra_element_stop84(m.group(1)) and not \
             _extra_element_stop85(m.group(1)) and not \
             _extra_element_stop86(m.group(1)) and not \
+            _extra_element_stop87(m.group(1)) and not \
             re.search(r"\d$", m.group(1)) and \
             (re.fullmatch(r"[一-龥]+(?:業|上|高|額|益|損|費|計|社|部|門)[A-Z]", m.group(1))
              or re.search(r"(?:高|額|益|損|費|原価|残高|金額|計|"
@@ -9873,6 +9875,127 @@ def _extra_element_stop86(s, depth=0):
 
 
 
+
+# 要素（単独＋事業／合計／部門は通常形）の積み重ね、
+# 丸英字の区切り接続、動詞活用語尾の反復等が
+# 尾辞・区切り・長音接続・挿入・近接・間隔を空けた対・
+# 長散文埋め込み等の
+# 位置に現れる形を位置と文法の一般形で止める。
+# 単独要素＋事業／合計／部門、
+# 研究開発部門等の確立形は通す
+# 要素の認識用。要素単独＋事業／合計／部門は通常形として通し、
+# 二要素以上の積み重ね・丸囲み字や大数の区切り接続等が
+# 尾辞・区切り・長音接続・挿入・近接・間隔を空けた対・
+# 長散文埋め込み等の位置に現れる形だけを
+# 位置と文法の一般形で止める。
+_ELEM87 = set(
+    "銀河系 星雲団 惑星帯 衛星軌 流星群 隕石坑 積乱雲 層積雲 "
+    "こちら そちら りんご みかん ".split())
+_KATA87 = set(
+    "サッカー バスケットボール バレーボール テニス バドミントン "
+    "ハンドボール ラグビー アイスホッケー バイオリン チェロ ビオラ "
+    "コントラバス フルート クラリネット オーボエ ファゴット "
+    "クッキー ビスケット クラッカー ウエハース マドレーヌ "
+    "フィナンシェ カヌレ マカロン エスプレッソ カプチーノ "
+    "カフェラテ モカ ココア ミルクティー レモンティー ハーブティー "
+    "ソファ テーブル チェア ベッド ドレッサー ワードローブ "
+    "ブックシェルフ キャビネット ノート ペンケース "
+    "シャープペンシル ボールペン マーカー クレヨン パステル "
+    "スケッチブック ドライバー レンチ プライヤー ハンマー ドリル "
+    "グラインダー サンダー コンプレッサー バジル オレガノ タイム "
+    "ローズマリー セージ ミント パセリ ディル ペルシャ シャム "
+    "メインクーン ラグドール スコティッシュフォールド "
+    "ロシアンブルー ベンガル アビシニアン ジャズ ブルース ロック "
+    "ポップス クラシック カントリー フォーク レゲエ ".split())
+_KATA87 |= {w + "ー" for w in list(_KATA87)}
+_ALL87 = _ELEM87 | _KATA87
+_BY87 = {}
+for _w in _ALL87:
+    _BY87.setdefault(_w[0], []).append(_w)
+_TAIL87 = ("事業", "部門", "合計", "残高", "内訳", "セグメント",
+          "競技場", "演奏会場", "展示会場", "集会場", "講演会場",
+          "練習場", "訓練場", "作業場", "保管庫", "貯蔵庫",
+          "冷蔵庫", "冷凍庫", "温室棟", "畜舎棟", "鶏舎棟", "牛舎棟")
+
+
+def _seg87(s):
+    best = [-1] * (len(s) + 1)
+    best[0] = 0
+    for i in range(len(s)):
+        if best[i] < 0:
+            continue
+        for w in _BY87.get(s[i], ()):
+            if s.startswith(w, i):
+                j = i + len(w)
+                best[j] = max(best[j], best[i] + 1)
+    return best[len(s)]
+
+
+def _stack87(s):
+    if _seg87(s) >= 2:
+        return True
+    return any(s.endswith(t) and _seg87(s[:-len(t)]) >= 2
+               for t in _TAIL87)
+
+
+def _spans87(s):
+    spans, i = [], 0
+    while i < len(s):
+        hit = ""
+        for w in _BY87.get(s[i], ()):
+            if len(w) > len(hit) and s.startswith(w, i):
+                hit = w
+        if hit:
+            spans.append((i, i + len(hit)))
+            i += len(hit)
+        else:
+            i += 1
+    return spans
+
+
+def _near87(s):
+    # 要素が間隔6字以内で二つ現れる形（挿入・注記で割れた
+    # 積み重ね、長散文への埋め込みを含む）。単独要素は通す
+    spans = _spans87(s)
+    return any(b[0] - a[1] <= 6 for a, b in zip(spans, spans[1:]))
+
+
+def _extra_element_stop87(s, depth=0):
+    raw = (s or "").strip().rstrip("。")
+    core = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
+    if not core or core in ("個別開示項目", "公表市場価格"):
+        return None
+    if core.endswith(("株式会社", "有限会社", "合同会社", "有限公司")):
+        return None
+    # 丸囲み字の積み重ね・区切り接続（正規化前の字形で判定。
+    # 単独の丸囲み字＋尾辞は通す）
+    if re.search(r"[\u24b6-\u24e9\u3200-\u32ff]{2,}", raw) or re.search(
+            r"[\u24b6-\u24e9\u3200-\u32ff]・[\u24b6-\u24e9\u3200-\u32ff]", raw):
+        return "circled-stack87:" + core
+    # 動詞活用語尾（ます形・ない形）の反復＋集計尾辞
+    if re.search(r"(?:ます|ない).*(?:ます|ない)(?:合計|内訳|事業|部門)$",
+                 core):
+        return "verb-repeat87:" + core
+    # 要素積み重ね＋集計・組織尾辞、区切り接続、
+    # 長音接続・の／と挿入（1字除くと積み重ねになる形）、
+    # 要素の近接出現（挿入で割れた形・長散文埋め込みを含む）、
+    # 尾辞で終わる形での要素の対（間隔を空けた積み重ね）
+    if _stack87(core):
+        return "elem-stack87:" + core
+    if re.search(r"[・とや]", core) and _stack87(
+            re.sub(r"[・とや]", "", core)):
+        return "elem-sep87:" + core
+    for i, ch in enumerate(core):
+        if ch in "ーのと" and _stack87(core[:i] + core[i + 1:]):
+            return "elem-ins87:" + core
+    if _near87(core):
+        return "elem-near87:" + core
+    if core.endswith(_TAIL87) and len(_spans87(core)) >= 2:
+        return "elem-pair87:" + core
+    return None
+
+
+
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
@@ -9929,6 +10052,8 @@ def _normal_label(text):
     if _extra_element_stop85(text):
         return False
     if _extra_element_stop86(text):
+        return False
+    if _extra_element_stop87(text):
         return False
     # 長いラベル・句点後置でも未知単位語の判定は省略しない
     # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
