@@ -24,7 +24,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from huggingface_hub.errors import EntryNotFoundError, HfHubHTTPError
 
-from pipeline import hf_sync
+from pipeline import hf_sync, pack
 from pipeline.statements import campaign, generator, textblock
 from pipeline.statements.extractors.common import safe_extract_zip
 
@@ -1809,23 +1809,94 @@ class RunMonthTest(RunMonthTestBase, unittest.TestCase):
                 zip_dir=self.zip_dir, workers=1, fetch_ledger=False,
                 pdf_index={})
 
-    def test_publish_is_one_commit_for_checkpoint(self):
-        api = mock.Mock()
+    def _run_month_upload(self, api, download_side_effect=None):
         with mock.patch.object(campaign.generator, "build",
-                               side_effect=self._fake_build):
-            campaign.run_month(
+                               side_effect=self._fake_build), \
+                mock.patch.object(
+                    campaign, "_download_or_none",
+                    side_effect=download_side_effect
+                    or (lambda *a, **kw: None)):
+            return campaign.run_month(
                 "2026-11", stage=1, work_dir=self.work, out_dir=self.out,
                 manifest_file=self.manifest, silver_file=self.silver,
                 zip_dir=self.zip_dir, workers=1, fetch_ledger=False,
                 pdf_index={}, upload=True, checkpoint_docs=100, api=api)
+
+    def test_publish_is_one_commit_for_checkpoint(self):
+        api = mock.Mock()
+        api.get_paths_info.return_value = []
+        self._run_month_upload(api)
         self.assertEqual(api.create_commit.call_count, 1)
         operations = api.create_commit.call_args.kwargs["operations"]
         paths = [op.path_in_repo for op in operations]
-        self.assertIn("statements/doc/2026-11/OKDOC.json", paths)
-        self.assertIn("statements/doc/2026-11/PARTDOC.json", paths)
+        # 書類 JSON は個別配置でなく月次包み＋索引、台帳・summary は
+        # 同じコミット
+        self.assertNotIn("statements/doc/2026-11/OKDOC.json", paths)
+        self.assertNotIn("statements/doc/2026-11/PARTDOC.json", paths)
+        self.assertIn("packs/statements-doc/2026/11/month.tar", paths)
+        self.assertIn("packs/index/statements-doc-2026-11.jsonl", paths)
         self.assertIn("statements/ledger/month=2026-11.jsonl", paths)
         self.assertIn("statements/ledger/month=2026-11.summary.json",
                       paths)
+        by_path = {op.path_in_repo: op.path_or_fileobj
+                   for op in operations}
+        with open(by_path["packs/statements-doc/2026/11/month.tar"],
+                  "rb") as fh:
+            blob = fh.read()
+        with open(by_path["packs/index/statements-doc-2026-11.jsonl"],
+                  "rb") as fh:
+            rows = pack.parse_index(fh.read())
+        self.assertTrue(pack.verify_pack(blob, rows))
+        self.assertEqual(
+            {r["path"] for r in rows},
+            {"statements/doc/2026-11/OKDOC.json",
+             "statements/doc/2026-11/PARTDOC.json"})
+
+    def test_checkpoint_carries_existing_pack_members(self):
+        old = {"statements/doc/2026-11/OLDDOC.json": b'{"doc_id":"OLD"}'}
+        blob, rows = pack.build_pack(
+            old, "packs/statements-doc/2026/11/month.tar")
+        pack_local = os.path.join(self.tmp, "existing.tar")
+        index_local = os.path.join(self.tmp, "existing.jsonl")
+        with open(pack_local, "wb") as fh:
+            fh.write(blob)
+        with open(index_local, "wb") as fh:
+            fh.write(pack.index_bytes(rows))
+        api = mock.Mock()
+        api.get_paths_info.return_value = [
+            SimpleNamespace(path="packs/statements-doc/2026/11/month.tar"),
+            SimpleNamespace(
+                path="packs/index/statements-doc-2026-11.jsonl")]
+
+        def download(repo_id, filename, local_dir, revision=None):
+            if filename.endswith("month.tar"):
+                return pack_local
+            if filename.startswith("packs/index/"):
+                return index_local
+            return None
+        self._run_month_upload(api, download_side_effect=download)
+        operations = api.create_commit.call_args.kwargs["operations"]
+        by_path = {op.path_in_repo: op.path_or_fileobj
+                   for op in operations}
+        with open(by_path["packs/statements-doc/2026/11/month.tar"],
+                  "rb") as fh:
+            members = pack.read_pack(fh.read())
+        self.assertEqual(
+            members["statements/doc/2026-11/OLDDOC.json"],
+            b'{"doc_id":"OLD"}')
+        self.assertIn("statements/doc/2026-11/OKDOC.json", members)
+        with open(by_path["packs/index/statements-doc-2026-11.jsonl"],
+                  "rb") as fh:
+            index_rows = pack.parse_index(fh.read())
+        self.assertEqual({r["path"] for r in index_rows}, set(members))
+
+    def test_checkpoint_existing_pack_undownloadable_stops(self):
+        api = mock.Mock()
+        api.get_paths_info.return_value = [
+            SimpleNamespace(path="packs/statements-doc/2026/11/month.tar")]
+        with self.assertRaises(RuntimeError):
+            self._run_month_upload(api)
+        api.create_commit.assert_not_called()
 
     def test_tar_acquisition_extracts_only_wanted_zip(self):
         tar_path = os.path.join(self.tmp, "day.tar")
@@ -2507,6 +2578,68 @@ class CommitRateLimitTest(unittest.TestCase):
         # 小さいジョブの回転（約10分・1コミット）でも予算内。
         self.assertLessEqual(8 * 6, campaign.COMMIT_BUDGET_PER_HOUR)
 
+
+
+class PackDualReadTest(unittest.TestCase):
+    """個別ファイルが無い分を包み索引から補う二重読み。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def _index_file(self, kind, month, members, pack_path):
+        _blob, rows = pack.build_pack(members, pack_path)
+        local = os.path.join(self.tmp, f"{kind}-{month}.jsonl")
+        with open(local, "wb") as fh:
+            fh.write(pack.index_bytes(rows))
+        return local, {r["path"]: members[r["path"]] for r in rows}
+
+    def test_fill_missing_docs_from_pack(self):
+        doc_path = "statements/doc/2026-11/OKDOC.json"
+        body = b'{"doc_id":"OKDOC"}'
+        index_local, bodies = self._index_file(
+            "statements-doc", "2026-11", {doc_path: body},
+            "packs/statements-doc/2026/11/month.tar")
+
+        def download(repo_id, filename, local_dir, revision=None):
+            return index_local if filename.startswith("packs/index/") \
+                else None
+
+        def fetch_member(repo, row, revision=None, token=None):
+            self.assertEqual(row["sha256"], pack.sha256_bytes(body))
+            return bodies[row["path"]]
+        root = os.path.join(self.tmp, "aggregate-input")
+        with mock.patch.object(campaign, "_download_or_none",
+                               side_effect=download), \
+                mock.patch.object(pack, "fetch_member",
+                                  side_effect=fetch_member):
+            remaining = campaign._fill_missing_docs(
+                [doc_path, "statements/doc/2026-11/NONE.json"],
+                root, self.tmp)
+        self.assertEqual(remaining, ["statements/doc/2026-11/NONE.json"])
+        with open(os.path.join(root, doc_path), "rb") as fh:
+            self.assertEqual(fh.read(), body)
+
+    def test_acquire_direct_falls_back_to_raw_pack(self):
+        row = campaign.build_manifest([_index_row("D1")])[0]
+        zip_path = "raw/edinet/2026/11/16/zip/D1.zip"
+        index_local, bodies = self._index_file(
+            "raw", "2026-11", {zip_path: b"PK packed"},
+            "packs/raw/2026/11/16.tar")
+
+        def download(repo_id, filename, local_dir, revision=None):
+            return index_local if filename.startswith("packs/index/") \
+                else None
+        with mock.patch.object(campaign, "_download_or_none",
+                               side_effect=download), \
+                mock.patch.object(
+                    pack, "fetch_member",
+                    side_effect=lambda repo, r, revision=None,
+                    token=None: bodies[r["path"]]):
+            path, source = campaign._acquire_direct(row, self.tmp)
+        self.assertEqual(source, "v2_raw_pack")
+        with open(path, "rb") as fh:
+            self.assertEqual(fh.read(), b"PK packed")
 
 
 class ShardingTest(unittest.TestCase):

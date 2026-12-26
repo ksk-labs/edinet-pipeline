@@ -1,9 +1,11 @@
 """EDINET 全書類の再取得 (一次情報化)。
 
 v1 (二次情報) から取り込んだ全書類を、EDINET API (一次情報) から
-改めて取得し、v2 raw (raw/edinet/YYYY/MM/DD/{zip,pdf,attach,english}/)
-へ置く。閲覧期間の満了が近い最も過去の分から取得するため、対象月は
-昇順に処理する。取得できない書類 (閲覧期間満了・取下げ・不開示) は
+改めて取得し、提出日ごとの包み (packs/raw/YYYY/MM/DD.tar、部材名は
+従来の raw/edinet/YYYY/MM/DD/{zip,pdf,attach,english}/<docID>) へ
+詰めて置く。索引は月次 (packs/index/raw-YYYY-MM.jsonl) で、HF v2 の
+100万ファイル上限への対応である (2026-12-26)。閲覧期間の満了が
+近い最も過去の分から取得するため、対象月は昇順に処理する。取得できない書類 (閲覧期間満了・取下げ・不開示) は
 v1 のまま残し、台帳へ v1由来 (二次情報) の印と理由を記録する。
 
 - 列挙は書類一覧 API (提出日ごと)。legalStatus / withdrawalStatus /
@@ -13,20 +15,24 @@ v1 のまま残し、台帳へ v1由来 (二次情報) の印と理由を記録�
 - 進捗は取得台帳 (reacquire/month=YYYY-MM/ledger.jsonl) で管理する。
   台帳で ok の原形と、日次取得の取得目録 (acquisition/) で ok の
   原形 (既に一次情報) は再取得しない (冪等・再開可能)。
-- 原形は一定件数ごとにまとめてアップロードし、成功した分だけ ok を
-  台帳へ書いて台帳も push する。途中で落ちても、ok が実体より先に
-  進むことはない。1書類の失敗で全体を止めず、失敗は理由つきで
-  台帳へ記録して次回実行で再試行する。アップロード (flush) 自体が
-  再試行を尽くして失敗した場合は、理由を summary と diag ファイルへ
-  残して stopped_early で止め、自動再dispatchが台帳から続ける。
+- 原形は一定件数ごとに、提出日ごとの包みと月次索引をアップロード
+  し、成功した分だけ ok を台帳へ書いて台帳も push する。既存の
+  包みがある日は中身を引き継いで詰め直し、遠隔一覧にある包み・
+  索引を取得できない場合は上書きで部材を失わないよう例外で止める。
+  途中で落ちても、ok が実体より先に進むことはない。1書類の失敗で
+  全体を止めず、失敗は理由つきで台帳へ記録して次回実行で再試行
+  する。アップロード (flush) 自体が再試行を尽くして失敗した場合は、
+  理由を summary と diag ファイル (月ごとに1ファイル上書き) へ残して
+  stopped_early で止め、自動再dispatchが台帳から続ける。
 - リクエスト間隔は discovery と同じ 1.1 秒。429 は HTTP 200 + JSON
   ボディの StatusCode で判定され、discovery のクライアントが再試行
   する。
 
-再解析・再生成への接続: 再取得した zip は v2 raw の個別 zip として
-置かれ、生成器は v2 raw を v1 tar より優先して読む
-(pipeline.statements.campaign.acquire_zips)。取得完了後は Silver の
-再解析と財務諸表 JSON の再生成を通常のキャンペーンで回す。
+再解析・再生成への接続: 再取得した zip は包みの中に置かれ、生成器は
+v2 raw (個別ファイルが無ければ包み索引から Range 取得) を v1 tar より
+優先して読む (pipeline.statements.campaign.acquire_zips)。
+取得完了後は Silver の再解析と財務諸表 JSON の再生成を通常の
+キャンペーンで回す。
 """
 import argparse
 import json
@@ -40,10 +46,11 @@ from datetime import date
 
 from huggingface_hub import HfApi
 
+from . import pack
 from .discovery import (ARTIFACTS, DEFAULT_REPO, EdinetClient, EdinetError,
                         _download_if_exists, _now, _upload_file,
-                        _upload_folder, ensure_lfs_patterns, raw_path,
-                        sha256_bytes)
+                        ensure_lfs_patterns, raw_path, sha256_bytes)
+from .hf_sync import _with_retry
 from .ledger import JsonlLedger
 
 _KIND_BY_NAME = {a[0]: a for a in ARTIFACTS}
@@ -143,8 +150,18 @@ def run_reacquire(months, work_dir, repo=DEFAULT_REPO, client=None,
             open(ledger_local, "a", encoding="utf-8").close()
         ledger = JsonlLedger(ledger_local, _key)
         acq = JsonlLedger(acq_local, _key)
+        # 既存包み・索引の実在判定に使う遠隔一覧。対象月の包み・
+        # 索引だけを問い合わせ、全ファイル列挙はしない。flush で
+        # 上げた分はその場で足し、一覧にあるのに取得できない包み・
+        # 索引は上書きで部材を失わないよう例外で止める。
+        pack_paths = [pack.index_path("raw", month)] + [
+            pack.pack_path("raw", day) for day in _dates_of_month(month)]
+        remote = {info.path for info in _with_retry(
+            "get_paths_info",
+            lambda: api.get_paths_info(repo, pack_paths,
+                                       repo_type="dataset"))}
         pending_ok, pending_failed, staged_docs = [], [], 0
-        raw_done = appended = False
+        packs_done = appended = False
         flush_failures_before = len(summary["flush_failures"])
 
         def push_ledger():
@@ -152,25 +169,81 @@ def run_reacquire(months, work_dir, repo=DEFAULT_REPO, client=None,
                          f"reacquire/month={month}/ledger.jsonl",
                          f"reacquire {month}: ledger")
 
+        def upload_packs():
+            """pending_ok を提出日ごとの包みと月次索引で上げる。
+
+            既存包みがある日は中身を引き継いで詰め直す (再開可能・
+            冪等)。索引は flush のたびに取り直して統合する。遠隔
+            一覧にある包み・索引を取得できない場合は例外を出し、
+            新規分だけの上書きで既存部材・索引行を失わない。
+            """
+            index_repo_path = pack.index_path("raw", month)
+            index_local = os.path.join(state_dir, "pack-index.jsonl")
+            index_rows = []
+            if _download_if_exists(api, repo, index_repo_path,
+                                   index_local):
+                with open(index_local, "rb") as f:
+                    index_rows = pack.parse_index(f.read())
+            elif index_repo_path in remote:
+                raise RuntimeError(
+                    "existing pack index listed but not downloadable: "
+                    f"{index_repo_path}")
+            days = sorted({e["path"].split("/")[2] + "-"
+                           + e["path"].split("/")[3] + "-"
+                           + e["path"].split("/")[4]
+                           for e in pending_ok})
+            for day in days:
+                pack_repo_path = pack.pack_path("raw", day)
+                members = {}
+                existing_local = os.path.join(
+                    stage_dir, f"existing-{day}.tar")
+                if _download_if_exists(api, repo, pack_repo_path,
+                                       existing_local):
+                    members = pack.extract_pack_file(
+                        existing_local,
+                        os.path.join(stage_dir, f"existing-{day}"))
+                elif pack_repo_path in remote:
+                    raise RuntimeError(
+                        "existing pack listed but not downloadable: "
+                        f"{pack_repo_path}")
+                for entry in pending_ok:
+                    if entry["path"].split("/")[2:5] == day.split("-"):
+                        members[entry["path"]] = os.path.join(
+                            stage_dir, entry["path"])
+                pack_local = os.path.join(stage_dir, f"pack-{day}.tar")
+                rows = pack.build_pack_file(members, pack_repo_path,
+                                            pack_local)
+                if not pack.verify_pack_file(pack_local, rows):
+                    raise RuntimeError(
+                        f"pack verify failed: {pack_repo_path}")
+                _upload_file(api, repo, pack_local, pack_repo_path,
+                             f"reacquire {month}: raw pack {day}")
+                remote.add(pack_repo_path)
+                index_rows = pack.merge_index(index_rows, rows)
+                with open(index_local, "wb") as f:
+                    f.write(pack.index_bytes(index_rows))
+                _upload_file(api, repo, index_local, index_repo_path,
+                             f"reacquire {month}: pack index")
+                remote.add(index_repo_path)
+
         def flush():
-            """raw→台帳の順で push する。失敗したら理由を残して False。
+            """包み・索引→台帳の順で push する。失敗したら False。
 
             アップロード自体の再試行は discovery 側 (_with_retry) が
             行う。ここでは再試行を尽くした失敗で全体を落とさず、
             summary と diag ファイルへ理由を残し、呼び出し側が
             stopped_early で止めて自動再dispatchに続きを委ねる。
-            ok の台帳行は raw アップロード成功後にだけ追記するため、
-            失敗しても ok が実体より先行することはない。再dispatch時は
-            台帳に ok が無い分を再取得して上書きする (冪等)。
+            ok の台帳行は包みと索引のアップロード成功後にだけ追記
+            するため、失敗しても ok が実体より先行することはない。
+            再dispatch時は台帳に ok が無い分を再取得して詰め直す
+            (既存包みの引き継ぎで冪等)。
             """
             nonlocal pending_ok, pending_failed, staged_docs
-            nonlocal raw_done, appended
+            nonlocal packs_done, appended
             try:
-                if pending_ok and not raw_done:
-                    _upload_folder(api, repo,
-                                   os.path.join(stage_dir, "raw/edinet"),
-                                   "raw/edinet", f"reacquire {month}: raw")
-                    raw_done = True
+                if pending_ok and not packs_done:
+                    upload_packs()
+                    packs_done = True
                 if not appended:
                     for entry in pending_ok + pending_failed:
                         ledger.append(entry)
@@ -181,17 +254,17 @@ def run_reacquire(months, work_dir, repo=DEFAULT_REPO, client=None,
                         "error": client._sanitize(f"{e}")[:500],
                         "pending_ok": len(pending_ok),
                         "pending_failed": len(pending_failed),
-                        "raw_done": raw_done, "updated_at": _now()}
+                        "packs_done": packs_done, "updated_at": _now()}
                 summary["flush_failures"].append(diag)
                 print(f"flush {month} failed: {diag}", file=sys.stderr)
                 try:
                     diag_local = os.path.join(state_dir, "diag.json")
                     with open(diag_local, "w", encoding="utf-8") as f:
                         json.dump(diag, f, ensure_ascii=False)
-                    stamp = diag["updated_at"].replace("-", "").replace(
-                        ":", "").replace("+00:00", "Z")
+                    # diag は月ごとに1ファイル上書きし、新規ファイルを
+                    # 増やさない (ファイル数上限への対応)。
                     _upload_file(api, repo, diag_local,
-                                 f"reacquire/month={month}/diag-{stamp}.json",
+                                 f"reacquire/month={month}/diag.json",
                                  f"reacquire {month}: flush diag")
                 except Exception as diag_error:
                     print(f"diag {month} failed: {diag_error!r}",
@@ -199,7 +272,7 @@ def run_reacquire(months, work_dir, repo=DEFAULT_REPO, client=None,
                 return False
             shutil.rmtree(stage_dir, ignore_errors=True)
             pending_ok, pending_failed, staged_docs = [], [], 0
-            raw_done = appended = False
+            packs_done = appended = False
             return True
 
         for day in _dates_of_month(month):

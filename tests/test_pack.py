@@ -1,4 +1,6 @@
 import io
+import os
+import tempfile
 import unittest
 
 from pipeline import pack
@@ -62,6 +64,64 @@ class PackTest(unittest.TestCase):
     def test_verify_detects_duplicate_index_rows(self):
         self.assertFalse(
             pack.verify_pack(self.data, self.rows + [self.rows[0]]))
+
+    def test_streaming_build_and_verify_match_in_memory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            files = {}
+            for path, body in self.members.items():
+                local = os.path.join(tmp, path.replace("/", "_"))
+                with open(local, "wb") as f:
+                    f.write(body)
+                files[path] = local
+            out = os.path.join(tmp, "pack.tar")
+            rows = pack.build_pack_file(files, self.pack_path, out)
+            with open(out, "rb") as f:
+                self.assertEqual(f.read(), self.data)
+            self.assertEqual(rows, self.rows)
+            self.assertTrue(pack.verify_pack_file(out, rows))
+            # 展開も1件ずつで、元の部材へ戻る
+            extracted = pack.extract_pack_file(
+                out, os.path.join(tmp, "extracted"))
+            for path, body in self.members.items():
+                with open(extracted[path], "rb") as f:
+                    self.assertEqual(f.read(), body)
+
+    def test_streaming_verify_detects_tamper_and_bad_rows(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            files = {}
+            for path, body in self.members.items():
+                local = os.path.join(tmp, path.replace("/", "_"))
+                with open(local, "wb") as f:
+                    f.write(body)
+                files[path] = local
+            out = os.path.join(tmp, "pack.tar")
+            rows = pack.build_pack_file(
+                list(files.items()), self.pack_path, out)
+            # offset の改変・重複行・欠けた行・余分な行はすべて不合格
+            bad = [dict(r) for r in rows]
+            bad[0]["offset"] += 1
+            self.assertFalse(pack.verify_pack_file(out, bad))
+            self.assertFalse(pack.verify_pack_file(out, rows + [rows[0]]))
+            self.assertFalse(pack.verify_pack_file(out, rows[1:]))
+            extra = rows + [{"path": "raw/x", "pack": self.pack_path,
+                             "offset": 0, "size": 0,
+                             "sha256": pack.sha256_bytes(b"")}]
+            self.assertFalse(pack.verify_pack_file(out, extra))
+            # 部材バイトの改変も不合格
+            with open(out, "r+b") as f:
+                f.seek(rows[0]["offset"])
+                f.write(b"X")
+            self.assertFalse(pack.verify_pack_file(out, rows))
+
+    def test_streaming_build_rejects_duplicate_member(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            local = os.path.join(tmp, "a.bin")
+            with open(local, "wb") as f:
+                f.write(b"a")
+            with self.assertRaises(ValueError):
+                pack.build_pack_file(
+                    [("raw/a", local), ("raw/a", local)],
+                    self.pack_path, os.path.join(tmp, "pack.tar"))
 
     def test_index_merge(self):
         old = [{"path": "a", "pack": "p1", "offset": 0, "size": 1,
