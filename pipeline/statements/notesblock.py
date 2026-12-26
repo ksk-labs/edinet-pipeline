@@ -3210,7 +3210,8 @@ def _whitelist_label_units(t, original=None):
             or _extra_element_stop87(t)
             or _extra_element_stop88(t)
             or _extra_element_stop89(t)
-            or _extra_element_stop90(t)) and not (
+            or _extra_element_stop90(t)
+            or _extra_element_stop91(t)) and not (
             # 日本目安（百万円）のように修飾の形で終わる名前は
             # 通常の列見出し単位後置形として通さない
             re.search(r"[安位値感的仮凡約概]$|[感的][A-Z0-9]$", m.group(1))
@@ -3260,6 +3261,7 @@ def _whitelist_label_units(t, original=None):
             _extra_element_stop88(m.group(1)) and not \
             _extra_element_stop89(m.group(1)) and not \
             _extra_element_stop90(m.group(1)) and not \
+            _extra_element_stop91(m.group(1)) and not \
             re.search(r"\d$", m.group(1)) and \
             (re.fullmatch(r"[一-龥]+(?:業|上|高|額|益|損|費|計|社|部|門)[A-Z]", m.group(1))
              or re.search(r"(?:高|額|益|損|費|原価|残高|金額|計|"
@@ -10511,6 +10513,150 @@ def _extra_element_stop90(s, depth=0):
 
 
 
+
+# 要素（単独＋事業／合計／部門は通常形）の積み重ね、
+# 指標語接続、組織・分類尾辞、単独漢字の対、
+# 語を割る中間位置の挿入、間隔50字超の対・
+# 長散文埋め込み等の位置に現れる形を
+# 位置と文法の一般形で止める。
+# 単独要素＋事業／合計／部門、
+# 研究開発部門等の確立形は通す
+# 要素の認識用。要素単独＋事業／合計／部門は通常形として通し、
+# 二要素以上の積み重ね（長音・中黒接続、単独漢字の対、新組織尾辞、
+# 地名積み重ねを含む）、指標語と要素の前後接続・中黒接続、
+# 複合語例外の後置、形容詞句、要素間隔50字超の対、長散文埋め込み、
+# 助詞句、語を割る中間位置の挿入が現れる形だけを
+# 位置と文法の一般形で止める。
+_ELEM91 = set(("恒星光度 惑星軌道 流星群帯 銀河腕部 星雲中心 中性子星 超新星残骸 暗黒物質 重力波源 宇宙背景放射 磁気嵐域 " "極光帯域 酸化還元 触媒表面 結晶格子 電子遷移 同位体比 界面活性 出汁素材 煮汁濃度 焼き目色 蒸し時間 揚げ油温 " "漬け込み液 発酵種菌 麹菌株 酵母培養 乳酸発酵 燻製煙量 乾燥重量 冷凍速度 解凍温度 真空包装 殺菌条件 弦楽器胴 " "管楽器弁 打楽器面 鍵盤機構 響板厚み 共鳴箱体 指板曲率 投げ技型 固め技形 関節技法 絞め技法 打撃角度 蹴り軌道 " "受け身形 構え姿勢 残心姿勢 礼法所作 形演武順 乱取り時間 審判旗色 道場床面 播種密度 育苗期間 定植間隔 施肥量比 " "灌漑水量 除草回数 防除薬剤 収穫適期 乾燥籾重 貯蔵温度 選果等級 接ぎ木法 受粉媒介 漁獲努力 網目寸法 延縄鉤数 " "刺し網長 定置網口 養殖生簀 給餌量比 水温管理 溶存酸素量 稚魚放流 親魚選別 人工授精 選別機種 冷蔵輸送 植栽密度 " "下刈り回数 除伐本数 主伐面積 更新樹種 苗木規格 集材距離 乾燥材含水 製材寸法 木炭焼成 掘削深度 坑道断面 " "支保工法 換気風量 排水ポンプ 選鉱比重 埋蔵鉱量 撚り回数 織物密度 染色堅牢 捺染版数 仕上げ加工 防縮処理 " "織り組織 編み目数 縫製仕様 裁断配置 検針基準 ").split())
+_KATA91 = set(("ティラノサウルス トリケラトプス ステゴサウルス ブラキオサウルス ヴェロキラプトル アンキロサウルス パラサウロロフス " "イグアノドン オリオン カシオペア アンドロメダ ペルセウス ヘルクレス オオグマ コグマ リュウ モヒート " "マルガリータ ダイキリ マンハッタン ネグローニ アペロール カイピリーニャ ピニャコラーダ カマンベール ブリーチーズ " "ゴーダ エダム チェダー パルミジャーノ ゴルゴンゾーラ ロックフォール スパゲッティ ペンネ フジッリ ファルファッレ " "リガトーニ マカロニ フェットチーネ タリアテッレ ワルツ タンゴ ルンバ サンバ チャチャチャ マンボ サルサ " "フラメンコ バイオリン ビオラ チェロ コントラバス フルート オーボエ クラリネット ファゴット シバイヌ アキタイヌ " "コーギー ダックスフント チワワ プードル ゴールデンレトリバー ラブラドール ペルシャ シャム メインクーン " "ラグドール ベンガル アビシニアン スコティッシュフォールド ブリティッシュショートヘア シイタケ マイタケ エノキタケ " "ブナシメジ エリンギ マツタケ ナメコ キクラゲ サンマリノ リヒテンシュタイン アンドラ モナコ ルクセンブルク " "マルタ キプロス アイスランド エストニア ラトビア リトアニア スロベニア クロアチア モンテネグロ アルバニア " "北マケドニア ").split())
+_KATA91 |= {w + "ー" for w in list(_KATA91)}
+_METRIC91 = set(("客単価 来店客数 購買点数 転換率 解約率 継続率 再購入率 紹介率 満足度指数 推奨度指数 認知率 想起率 来訪頻度 " "滞在時間 回遊率 離脱率 売上高 営業利益 経常利益 当期純利益 総資産 純資産 現金及び預金 売掛金 ").split())
+_ALL91 = _ELEM91 | _KATA91 | _METRIC91
+_NEAR91 = _ELEM91 | _KATA91
+_BY91 = {}
+for _w in _ALL91:
+    _BY91.setdefault(_w[0], []).append(_w)
+_TAIL91 = ("事業", "部門", "合計", "残高", "内訳", "セグメント",
+          "連合会", "協会", "組合", "財団", "法人", "機構", "研究所",
+          "センター", "本部", "支部", "分室", "出張所", "営業所", "工場",
+          "事業所", "群", "類", "科", "属", "目", "綱", "門", "界", "種",
+          "亜種", "変種", "品種", "系統", "系列", "分野")
+
+_CACHE91 = {}
+
+
+def _seg91(s):
+    if s in _CACHE91:
+        return _CACHE91[s]
+    best = [-1] * (len(s) + 1)
+    best[0] = 0
+    for i in range(len(s)):
+        if best[i] < 0:
+            continue
+        for w in _BY91.get(s[i], ()):
+            if s.startswith(w, i):
+                j = i + len(w)
+                best[j] = max(best[j], best[i] + 1)
+    if len(_CACHE91) > 20000:
+        _CACHE91.clear()
+    _CACHE91[s] = best[len(s)]
+    return best[len(s)]
+
+
+def _stack91(s):
+    if _seg91(s) >= 2:
+        return True
+    return any(s.endswith(t) and _seg91(s[:-len(t)]) >= 2
+               for t in _TAIL91)
+
+
+_SPANS91 = {}
+
+
+def _spans91(s):
+    if s in _SPANS91:
+        return _SPANS91[s]
+    starts = {}
+    for j, c in enumerate(s):
+        for w in _BY91.get(c, ()):
+            if w in _NEAR91 and s.startswith(w, j) and \
+                    len(w) > len(starts.get(j, "")):
+                starts[j] = w
+    spans, i = [], 0
+    while i < len(s):
+        hit = starts.get(i, "")
+        if hit and "\u30a1" <= hit[0] <= "\u30f6" and (
+                (i and "\u30a1" <= s[i - 1] <= "\u30f6") or
+                (i + len(hit) < len(s)
+                 and "\u30a1" <= s[i + len(hit)] <= "\u30f6")):
+            # 長いカタカナ語の一部にすぎない一致は要素としない。
+            # 要素の積み重ねでできる語は全体が要素へ分割できる
+            a = i
+            while a and ("\u30a1" <= s[a - 1] <= "\u30f6"
+                         or s[a - 1] in "ー・"):
+                a -= 1
+            b = i + len(hit)
+            while b < len(s) and ("\u30a1" <= s[b] <= "\u30f6"
+                                  or s[b] in "ー・"):
+                b += 1
+            # 短い要素は実語の一部への一致が多いため、全体が
+            # 要素へ分割できない限り要素としない
+            if _seg91(re.sub(r"[ー・]", "", s[a:b])) < 2 and (
+                    len(hit) <= 2 or not any(
+                        j != i for j in starts
+                        if i - 8 <= j <= i + len(hit) + 8)):
+                hit = ""
+        if hit:
+            spans.append((i, i + len(hit)))
+            i += len(hit)
+        else:
+            i += 1
+    if len(_SPANS91) > 20000:
+        _SPANS91.clear()
+    _SPANS91[s] = spans
+    return spans
+
+
+def _near91(s):
+    # 要素が間隔6字以内で二つ現れる形（挿入・注記で割れた
+    # 積み重ね、長散文への埋め込みを含む）。単独要素は通す。
+    # 全体の長さでは切らない（長散文埋め込みを止めるため）
+    spans = _spans91(s)
+    return any(b[0] - a[1] <= 6 for a, b in zip(spans, spans[1:]))
+
+
+
+def _extra_element_stop91(s, depth=0):
+    core = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
+    if not core or core in ("個別開示項目", "公表市場価格"):
+        return None
+    if core.endswith(("株式会社", "有限会社", "合同会社", "有限公司")):
+        return None
+    # 単独漢字（動物）の対＋集計尾辞
+    if re.fullmatch(r"[山川海空雲雨雪風星月]{2}事業", core):
+        return "singlekanji91:" + core
+    spans = _spans91(core)
+    # 要素が語頭でも尾辞直前でもない中間位置に現れる形
+    # （既存語を割る挿入形）。単独要素＋尾辞は通す
+    if any(a > 0 and core[b:] not in _TAIL91 and core[b:]
+           for a, b in spans):
+        return "elem-infix91:" + core
+    # 要素積み重ね＋集計・組織尾辞、区切り接続、
+    # 長音接続・の／と挿入（区切りを除くと積み重ね・近接になる形）、
+    # 要素の近接出現（挿入で割れた形・長散文埋め込みを含む）、
+    # 尾辞で終わる形での要素の対（間隔50字超の積み重ねを含む）
+    if _stack91(core):
+        return "elem-stack91:" + core
+    cleaned = re.sub(r"[・とやーの]", "", core)
+    if cleaned != core and (_stack91(cleaned) or _near91(cleaned)):
+        return "elem-sep91:" + core
+    if core.endswith(_TAIL91) and len(spans) >= 2:
+        return "elem-pair91:" + core
+    return None
+
+
+
+
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
@@ -10575,6 +10721,8 @@ def _normal_label(text):
     if _extra_element_stop89(text):
         return False
     if _extra_element_stop90(text):
+        return False
+    if _extra_element_stop91(text):
         return False
     # 長いラベル・句点後置でも未知単位語の判定は省略しない
     # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
