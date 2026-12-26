@@ -3209,7 +3209,8 @@ def _whitelist_label_units(t, original=None):
             or _extra_element_stop86(t)
             or _extra_element_stop87(t)
             or _extra_element_stop88(t)
-            or _extra_element_stop89(t)) and not (
+            or _extra_element_stop89(t)
+            or _extra_element_stop90(t)) and not (
             # 日本目安（百万円）のように修飾の形で終わる名前は
             # 通常の列見出し単位後置形として通さない
             re.search(r"[安位値感的仮凡約概]$|[感的][A-Z0-9]$", m.group(1))
@@ -3258,6 +3259,7 @@ def _whitelist_label_units(t, original=None):
             _extra_element_stop87(m.group(1)) and not \
             _extra_element_stop88(m.group(1)) and not \
             _extra_element_stop89(m.group(1)) and not \
+            _extra_element_stop90(m.group(1)) and not \
             re.search(r"\d$", m.group(1)) and \
             (re.fullmatch(r"[一-龥]+(?:業|上|高|額|益|損|費|計|社|部|門)[A-Z]", m.group(1))
              or re.search(r"(?:高|額|益|損|費|原価|残高|金額|計|"
@@ -10324,6 +10326,191 @@ def _extra_element_stop89(s, depth=0):
 
 
 
+
+# 要素（単独＋事業／合計／部門は通常形）の積み重ね、
+# 指標語と要素の前後・中黒接続、組織尾辞、単独漢字の対、
+# 数字接続、括弧内要素、尾辞重複、間隔50字超の対・
+# 長散文埋め込み等の位置に現れる形を
+# 位置と文法の一般形で止める。
+# 単独要素＋事業／合計／部門、
+# 研究開発部門等の確立形は通す
+# 要素の認識用。要素単独＋事業／合計／部門は通常形として通し、
+# 二要素以上の積み重ね（長音・中黒接続、単独漢字の対、新組織尾辞、
+# 地名積み重ねを含む）、指標語と要素の前後接続・中黒接続、
+# 複合語例外の後置、形容詞句、要素間隔50字超の対、長散文埋め込み、
+# 助詞句、数字接続、括弧内要素、尾辞重複が現れる形だけを
+# 位置と文法の一般形で止める。
+_ELEM90 = set("積乱雲 巻積雲 高積雲 玄武岩 花崗岩 卓球".split())
+_KATA90 = set(
+    "チョウチンアンコウ リュウグウノツカイ ダイオウイカ メンダコ デメニギス "
+    "ホウライエソ ミツクリザメ ラブカ カブトムシ クワガタムシ セミ トンボ "
+    "チョウ ガ ハチ アリ ツバメ スズメ カラス ハト フクロウ ワシ ハヤブサ "
+    "マグロ カツオ サバ アジ イワシ サンマ サクラ ウメ モモ アジサイ "
+    "ヒマワリ チューリップ バラ ユリ ダイヤモンド ルビー サファイア "
+    "エメラルド トパーズ アメジスト シルク コットン リネン ウール カシミヤ "
+    "モヘア サッカー バレーボール テニス バドミントン ゴルフ ラグビー "
+    "セダン ハッチバック ワゴン クーペ コンバーチブル ピックアップ バン "
+    "トラック ドライバー レンチ プライヤー ニッパー ハンマー ドリル "
+    "サンダー グラインダー スヴァールバル ヤンマイエン サウスジョージア "
+    "カーボベルデ サントメ プリンシペ"
+    .split())
+_KATA90 |= {w + "ー" for w in list(_KATA90)}
+_METRIC90 = set(
+    "歩留率 稼働率 回転日数 滞留日数 欠品率 返品率 廃棄率 不良率 直行率 "
+    "段取時間 サイクルタイム リードタイム 在庫日数 欠勤率 離職率 定着率 "
+    "売上高 営業利益 経常利益 当期純利益 総資産 純資産 現金及び預金 売掛金"
+    .split())
+_ALL90 = _ELEM90 | _KATA90 | _METRIC90
+_NEAR90 = _ELEM90 | _KATA90
+_BY90 = {}
+for _w in _ALL90:
+    _BY90.setdefault(_w[0], []).append(_w)
+_TAIL90 = ("事業", "部門", "合計", "残高", "内訳", "セグメント",
+          "審議会", "評議会", "協議会", "懇談会", "検討会", "推進室",
+          "対策本部", "事務局", "分科会", "小委員会", "専門部会",
+          "作業部会", "連絡会", "調整会議", "推進会議", "運営委員会")
+
+_CACHE90 = {}
+
+
+def _seg90(s):
+    if s in _CACHE90:
+        return _CACHE90[s]
+    best = [-1] * (len(s) + 1)
+    best[0] = 0
+    for i in range(len(s)):
+        if best[i] < 0:
+            continue
+        for w in _BY90.get(s[i], ()):
+            if s.startswith(w, i):
+                j = i + len(w)
+                best[j] = max(best[j], best[i] + 1)
+    if len(_CACHE90) > 20000:
+        _CACHE90.clear()
+    _CACHE90[s] = best[len(s)]
+    return best[len(s)]
+
+
+def _stack90(s):
+    if _seg90(s) >= 2:
+        return True
+    return any(s.endswith(t) and _seg90(s[:-len(t)]) >= 2
+               for t in _TAIL90)
+
+
+_SPANS90 = {}
+
+
+def _spans90(s):
+    if s in _SPANS90:
+        return _SPANS90[s]
+    starts = {}
+    for j, c in enumerate(s):
+        for w in _BY90.get(c, ()):
+            if w in _NEAR90 and s.startswith(w, j) and \
+                    len(w) > len(starts.get(j, "")):
+                starts[j] = w
+    spans, i = [], 0
+    while i < len(s):
+        hit = starts.get(i, "")
+        if hit and "\u30a1" <= hit[0] <= "\u30f6" and (
+                (i and "\u30a1" <= s[i - 1] <= "\u30f6") or
+                (i + len(hit) < len(s)
+                 and "\u30a1" <= s[i + len(hit)] <= "\u30f6")):
+            # 長いカタカナ語の一部にすぎない一致は要素としない。
+            # 要素の積み重ねでできる語は全体が要素へ分割できる
+            a = i
+            while a and ("\u30a1" <= s[a - 1] <= "\u30f6"
+                         or s[a - 1] in "ー・"):
+                a -= 1
+            b = i + len(hit)
+            while b < len(s) and ("\u30a1" <= s[b] <= "\u30f6"
+                                  or s[b] in "ー・"):
+                b += 1
+            # 短い要素は実語の一部への一致が多いため、全体が
+            # 要素へ分割できない限り要素としない
+            if _seg90(re.sub(r"[ー・]", "", s[a:b])) < 2 and (
+                    len(hit) <= 2 or not any(
+                        j != i for j in starts
+                        if i - 8 <= j <= i + len(hit) + 8)):
+                hit = ""
+        if hit:
+            spans.append((i, i + len(hit)))
+            i += len(hit)
+        else:
+            i += 1
+    if len(_SPANS90) > 20000:
+        _SPANS90.clear()
+    _SPANS90[s] = spans
+    return spans
+
+
+def _near90(s):
+    # 要素が間隔6字以内で二つ現れる形（挿入・注記で割れた
+    # 積み重ね、長散文への埋め込みを含む）。単独要素は通す。
+    # 全体の長さでは切らない（長散文埋め込みを止めるため）
+    spans = _spans90(s)
+    return any(b[0] - a[1] <= 6 for a, b in zip(spans, spans[1:]))
+
+
+
+def _extra_element_stop90(s, depth=0):
+    core = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
+    if not core or core in ("個別開示項目", "公表市場価格"):
+        return None
+    if core.endswith(("株式会社", "有限会社", "合同会社", "有限公司")):
+        return None
+    # 単独漢字（動物）の対＋集計尾辞
+    if re.fullmatch(r"[猫犬鳥魚馬牛羊豚鶏兎]{2}"
+                    r"(?:事業|部門|合計|内訳|残高)", core):
+        return "singlekanji90:" + core
+    # 数字接続（事業123・事業A2026・2026事業A・第123事業の位置の形）
+    if re.fullmatch(r"事業\d{3,}|事業[A-Z]\d{4}|\d{4}事業[A-Z]|"
+                    r"第\d{3,}事業", core):
+        return "number90:" + core
+    # 尾辞重複（要素＋事業／部門／残高／内訳＋合計）
+    m90 = re.fullmatch(r"(.+?)(?:事業|部門|残高|内訳)合計", core)
+    if m90 and m90.group(1) in _NEAR90:
+        return "taildup90:" + core
+    # 括弧内が要素単独の形（単位括弧は要素でないため通る）
+    for m90 in re.finditer(
+            r"[（(【〔〈《「『\[]([^（）()〔〕〈〉《》「」『』\[\]]+)"
+            r"[）)】〕〉》」』\]]", core):
+        if m90.group(1) in _NEAR90:
+            return "bracket90:" + core
+    # 指標語と要素の前後接続・中黒接続（指標語同士・要素単独は通す）
+    spans = _spans90(core)
+    for w in _METRIC90:
+        start = 0
+        while True:
+            i = core.find(w, start)
+            if i < 0:
+                break
+            j = i + len(w)
+            if any(a == j or b == i or
+                   (core[j:j + 1] == "・" and a == j + 1) or
+                   (core[i - 1:i] == "・" and b == i - 1)
+                   for a, b in spans):
+                return "metricjunk90:" + core
+            start = i + 1
+    # 要素積み重ね＋集計・組織尾辞、区切り接続、
+    # 長音接続・の／と挿入（区切りを除くと積み重ね・近接になる形）、
+    # 要素の近接出現（挿入で割れた形・長散文埋め込みを含む）、
+    # 尾辞で終わる形での要素の対（間隔50字超の積み重ねを含む）
+    if _stack90(core):
+        return "elem-stack90:" + core
+    cleaned = re.sub(r"[・とやーの]", "", core)
+    if cleaned != core and (_stack90(cleaned) or _near90(cleaned)):
+        return "elem-sep90:" + core
+    if _near90(core):
+        return "elem-near90:" + core
+    if core.endswith(_TAIL90) and len(spans) >= 2:
+        return "elem-pair90:" + core
+    return None
+
+
+
+
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
@@ -10386,6 +10573,8 @@ def _normal_label(text):
     if _extra_element_stop88(text):
         return False
     if _extra_element_stop89(text):
+        return False
+    if _extra_element_stop90(text):
         return False
     # 長いラベル・句点後置でも未知単位語の判定は省略しない
     # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
