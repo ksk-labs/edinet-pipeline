@@ -231,7 +231,11 @@ def run(kind, month, dry_run=True, repo=DEFAULT_REPO, api=None,
         raise RuntimeError("remote index differs from local")
     if pack.sha256_file(remote_pack) != pack_sha:
         raise RuntimeError("remote pack differs from local")
-    if not pack.verify_pack_file(remote_pack, remote_rows):
+    # 月次索引は日次包み (discovery・reacquire) の行と共有のため、
+    # 読み戻し照合は月次包みを指す行だけに絞る。索引全体の整合は
+    # 上の remote_rows と merged_rows の一致確認で見ている。
+    month_rows = [r for r in remote_rows if r["pack"] == pack_repo_path]
+    if not pack.verify_pack_file(remote_pack, month_rows):
         raise RuntimeError("remote pack verification failed")
     summary["readback_sec"] = round(time.monotonic() - readback_started, 3)
     summary["verified"] = True

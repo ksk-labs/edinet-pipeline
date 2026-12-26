@@ -167,6 +167,27 @@ class PackExistingTest(unittest.TestCase):
         self.assertEqual(api.remote["packs/raw/2026/11/month.tar"],
                          b"existing")
 
+    def test_daily_pack_rows_in_index_still_verify(self):
+        # 月次索引は日次包み (discovery・reacquire) の行と共有。
+        # 日次行があっても読み戻し照合は月次包みの行だけで行い、
+        # verified に到達し、日次行は索引に残る。
+        daily = {"raw/edinet/2026/11/20/zip/D9.zip": b"PK daily"}
+        _blob, daily_rows = pack.build_pack(
+            daily, "packs/raw/2026/11/20.tar")
+        self.remote["packs/raw/2026/11/20.tar"] = _blob
+        self.remote["packs/index/raw-2026-11.jsonl"] = \
+            pack.index_bytes(daily_rows)
+        summary, api = self.run_it()
+        self.assertTrue(summary["uploaded"])
+        self.assertTrue(summary["verified"])
+        rows = pack.parse_index(api.remote["packs/index/raw-2026-11.jsonl"])
+        self.assertIn("packs/raw/2026/11/20.tar",
+                      {r["pack"] for r in rows})
+        # 再実行も冪等に verified へ到達する
+        summary, _ = self.run_it(api=api)
+        self.assertTrue(summary["verified"])
+        self.assertEqual(api.commits, 1)
+
     def test_invalid_month_and_kind_rejected(self):
         with self.assertRaises(ValueError):
             self.run_it(month="2026-13-01")
