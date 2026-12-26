@@ -7,17 +7,24 @@
   段階1は企業分（府令010、証券コードあり、XBRL あり）の全社直近年度と
   その訂正書類。段階2は
   企業分の残り、段階3はファンド分（府令030）。
-- 生成は提出月単位。書類 zip は v1 日次 tar を主経路とし、v1 索引に
-  無い直近書類は v2 raw/ の個別 zip を使う。Silver は提出月の
-  silver/month=<提出月>/silver.parquet を1回だけ読む。
+- 生成は提出月単位。書類 zip は v2 raw (個別ファイルが無ければ
+  包み索引から Range 取得) を優先し、無い書類は v1 日次 tar を使う。
+  Silver は提出月の silver/month=<提出月>/silver.parquet を1回だけ
+  読む。
 - 再開判定は「マニフェスト − 台帳で完了した分」。完了は ok と
   XBRL なしの skipped。partial / failed は理由コードつきで台帳に残し、
   再実行で再試行する。書類 JSON を書いてから台帳へ記録する。
-- HF への配置は statements/doc/<提出月>/<doc_id>.json と
-  statements/ledger/month=<提出月>.jsonl。HF の1ディレクトリ上限は
-  10,000ファイルであり、平坦配置では全件91,275件に届かないため、
-  書類は提出月（最大月3,274件）で分ける。月次ジョブ内では一定件数
-  ごとにまとめて1コミットにし、書類ごとのコミットはしない。
+- HF への配置は書類 JSON を提出月ごとの包み
+  packs/statements-doc/YYYY/MM/month.tar (部材名は従来の
+  statements/doc/<提出月>/<doc_id>.json) と月次索引
+  packs/index/statements-doc-YYYY-MM.jsonl へ詰め、台帳
+  statements/ledger/month=<提出月>.jsonl・summary と同じコミットに
+  置く。HF v2 の100万ファイル上限への対応である (2026-12-26)。
+  既存包みがある月は中身を引き継いで詰め直す。集約側の読み出しは
+  個別ファイルが無ければ索引から Range 取得して sha256 照合する
+  (二重読み)。会社ファイル・索引・台帳の形は変えない。月次
+  ジョブ内では一定件数ごとにまとめて1コミットにし、書類ごとの
+  コミットはしない。
 - 日次（段階4）は v2 catalog の新規書類をマニフェストへ追加し、
   当月・前月の未完了分を生成して、索引と食い違う会社だけを増分集約
   する。daily_parse の後段で毎日実行し、公開から表示までの遅れを
@@ -43,6 +50,7 @@ import re
 import shutil
 import sys
 import tarfile
+import threading
 import time
 import traceback
 from collections import Counter, defaultdict
@@ -53,6 +61,7 @@ from huggingface_hub import CommitOperationAdd, HfApi, \
     hf_hub_download, snapshot_download
 from huggingface_hub.errors import EntryNotFoundError, HfHubHTTPError
 
+from .. import pack
 from ..hf_sync import _with_retry
 from ..ledger import JsonlLedger
 from . import generator
@@ -642,6 +651,80 @@ def publish_files(files, message, api=None, min_interval_sec=0):
                               min_interval_sec)
 
 
+def _pack_index_rows(kind, month, work_dir, revision=None, cache=None,
+                     lock=None):
+    """包み索引を path -> 行で返す。索引が無ければ空。
+
+    cache は (kind, month, revision) -> 行辞書。並行取得では lock で
+    索引の取得だけを直列化し、同じ索引を重ねて落とさない。
+    """
+    key = (kind, month, revision)
+    if cache is not None and key in cache:
+        return cache[key]
+    if lock is not None:
+        with lock:
+            return _pack_index_rows(kind, month, work_dir,
+                                    revision=revision, cache=cache)
+    local = _download_or_none(
+        V2_REPO, pack.index_path(kind, month),
+        os.path.join(work_dir, "downloads"), revision=revision)
+    rows = {}
+    if local:
+        with open(local, "rb") as fh:
+            rows = {r["path"]: r for r in pack.parse_index(fh.read())}
+    if cache is not None:
+        cache[key] = rows
+    return rows
+
+
+def _fetch_packed_body(kind, month, path, work_dir, revision=None,
+                       cache=None, lock=None):
+    """包み索引から部材を Range 取得し sha256 照合して返す。
+
+    索引・部材が無ければ None。照合不一致は例外にする (欠けた
+    入力として黙って進めない)。
+    """
+    row = _pack_index_rows(kind, month, work_dir, revision=revision,
+                           cache=cache, lock=lock).get(path)
+    if row is None:
+        return None
+    return pack.fetch_member(
+        V2_REPO, row, revision=revision,
+        token=os.environ.get("HF_TOKEN") or None)
+
+
+def _fill_missing_docs(missing, local_root, work_dir, revision=None):
+    """個別ファイルで取れなかった書類 JSON を包みから補い、残りを返す。
+
+    補えた分は local_root 配下の従来配置へ書き、集約側の読み出し
+    (入力ディレクトリ走査) は変えない。
+    """
+    cache = {}
+    remaining = []
+    for path in missing:
+        parts = path.split("/")
+        month = parts[2] if len(parts) >= 4 else None
+        body = _fetch_packed_body(
+            "statements-doc", month, path, work_dir,
+            revision=revision, cache=cache) if month else None
+        if body is None:
+            remaining.append(path)
+            continue
+        dest = os.path.join(local_root, path)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        with open(dest, "wb") as fh:
+            fh.write(body)
+    return remaining
+
+
+def _remote_existing(api, paths):
+    """paths のうち遠隔に実在するものの集合を返す。"""
+    infos = _with_retry(
+        "get_paths_info",
+        lambda: api.get_paths_info(V2_REPO, paths, repo_type="dataset"))
+    return {info.path for info in infos}
+
+
 def fetch_catalog_rows(work_dir):
     """v2 catalog 台帳の全行を読む。直近書類の補完に使う。"""
     local_dir = os.path.join(work_dir, "catalog-snapshot")
@@ -840,21 +923,33 @@ def _direct_zip_path(row):
     return f"raw/edinet/{day}/zip/{row['doc_id']}.zip"
 
 
-def _acquire_direct(row, work_dir):
-    """v2 raw の個別 zip を取得する。失敗は理由コードで返し伝播させない。"""
+def _acquire_direct(row, work_dir, index_cache=None, index_lock=None):
+    """v2 raw の zip を取得する。失敗は理由コードで返し伝播させない。
+
+    個別ファイルが無ければ包み索引から Range 取得する (二重読み)。
+    どちらも一次情報である。
+    """
     filename = _direct_zip_path(row)
     if not filename:
         return None, "E_ZIP_PATH_MISSING"
     local_dir = os.path.join(work_dir, "downloads")
     try:
         path = _download_or_none(V2_REPO, filename, local_dir)
-        if not path:
-            return None, "E_ZIP_MISSING:v2_raw"
         dest = os.path.join(work_dir, "zips", f"{row['doc_id']}.zip")
         os.makedirs(os.path.dirname(dest), exist_ok=True)
-        # downloads 側に写しを残さないよう移動する。
-        shutil.move(path, dest)
-        return dest, "v2_raw"
+        if path:
+            # downloads 側に写しを残さないよう移動する。
+            shutil.move(path, dest)
+            return dest, "v2_raw"
+        parts = filename.split("/")
+        body = _fetch_packed_body(
+            "raw", f"{parts[2]}-{parts[3]}", filename, work_dir,
+            cache=index_cache, lock=index_lock)
+        if body is None:
+            return None, "E_ZIP_MISSING:v2_raw"
+        with open(dest, "wb") as fh:
+            fh.write(body)
+        return dest, "v2_raw_pack"
     except Exception as exc:
         return None, f"E_ZIP_ACQUIRE:{type(exc).__name__}:{exc}"
 
@@ -942,8 +1037,10 @@ def acquire_zips(rows, work_dir, zip_dir=None):
                 acquired[doc_id] = (local, "local")
                 continue
         pending.append(row)
+    index_cache, index_lock = {}, threading.Lock()
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-        futures = {pool.submit(_acquire_direct, row, work_dir):
+        futures = {pool.submit(_acquire_direct, row, work_dir,
+                               index_cache, index_lock):
                    row["doc_id"] for row in pending}
         for future in concurrent.futures.as_completed(futures):
             doc_id = futures[future]
@@ -1075,9 +1172,14 @@ def run_month(month, stage=0, work_dir="work/statements", out_dir=None,
     processed_since_checkpoint = 0
     last_checkpoint_at = None
     silver_sha256 = None
+    # 月次包みの部材 (path -> ローカルパス) と既存索引行。最初の
+    # checkpoint で既存包み・索引を引き継ぎ、以後は積み上げる。
+    pack_members = None
+    pack_index_state = []
 
     def checkpoint(force=False):
         nonlocal processed_since_checkpoint, last_checkpoint_at
+        nonlocal pack_members, pack_index_state, api
         if not upload:
             return
         if not force and processed_since_checkpoint < checkpoint_docs:
@@ -1098,8 +1200,61 @@ def run_month(month, stage=0, work_dir="work/statements", out_dir=None,
         summary_local = os.path.join(
             out_dir, "ledger", f"month={month}.summary.json")
         write_json(summary_local, summary)
-        files = [(DOC_PATH.format(month=month, doc_id=doc_id), path)
-                 for doc_id, path in unpublished]
+        files = []
+        if unpublished:
+            # 書類 JSON は個別配置でなく月次包み＋索引で置く。台帳・
+            # summary と同じコミットであり、包みが無いのに台帳だけ
+            # ok になる状態は作らない。
+            pack_repo_path = pack.pack_path("statements-doc", month)
+            index_repo_path = pack.index_path("statements-doc", month)
+            if pack_members is None:
+                api = api or HfApi()
+                existing = _remote_existing(
+                    api, [pack_repo_path, index_repo_path])
+                carried = {}
+                if pack_repo_path in existing:
+                    local = _download_or_none(
+                        V2_REPO, pack_repo_path,
+                        os.path.join(work_dir, "downloads"))
+                    if not local:
+                        # 一覧にある包みを取得できないまま新規分だけで
+                        # 上書きすると既存部材を失う。
+                        raise RuntimeError(
+                            "existing pack listed but not downloadable: "
+                            f"{pack_repo_path}")
+                    carried = pack.extract_pack_file(
+                        local, os.path.join(work_dir, "pack-existing",
+                                            month))
+                if index_repo_path in existing:
+                    local = _download_or_none(
+                        V2_REPO, index_repo_path,
+                        os.path.join(work_dir, "downloads"))
+                    if not local:
+                        raise RuntimeError(
+                            "existing pack index listed but not "
+                            f"downloadable: {index_repo_path}")
+                    with open(local, "rb") as fh:
+                        pack_index_state = pack.parse_index(fh.read())
+                # 取得がすべて済んでから引き継ぎ済みとする。失敗時に
+                # 空のまま進むと既存部材を上書きで失う。
+                pack_members = carried
+            for doc_id, path in unpublished:
+                pack_members[DOC_PATH.format(month=month,
+                                             doc_id=doc_id)] = path
+            pack_local = os.path.join(
+                out_dir, "pack", f"statements-doc-{month}.tar")
+            rows = pack.build_pack_file(pack_members, pack_repo_path,
+                                        pack_local)
+            if not pack.verify_pack_file(pack_local, rows):
+                raise RuntimeError(f"pack verify failed: {pack_repo_path}")
+            pack_index_state = pack.merge_index(pack_index_state, rows)
+            index_local = os.path.join(
+                out_dir, "pack", f"statements-doc-{month}.jsonl")
+            os.makedirs(os.path.dirname(index_local), exist_ok=True)
+            with open(index_local, "wb") as fh:
+                fh.write(pack.index_bytes(pack_index_state))
+            files.append((pack_repo_path, pack_local))
+            files.append((index_repo_path, index_local))
         files.append((LEDGER_PATH.format(month=month), ledger_local))
         files.append((SUMMARY_PATH.format(month=month), summary_local))
         publish_files(
@@ -1520,6 +1675,11 @@ def _fetch_aggregate_input(work_dir, include_partial=False, shard=None,
         doc_paths, os.path.join(work_dir, "aggregate-input"),
         revision=revision)
     if missing:
+        # 個別ファイルが無い分は包み索引から補う (二重読み)。
+        missing = _fill_missing_docs(
+            missing, os.path.join(work_dir, "aggregate-input"),
+            work_dir, revision=revision)
+    if missing:
         missing_ids = [path.rsplit("/", 1)[-1][:-len(".json")]
                        for path in missing]
         raise ValueError(
@@ -1793,6 +1953,10 @@ def run_aggregate_index(fragment_dir, work_dir="work/statements",
                 os.path.dirname(os.path.abspath(input_dir)),
                 revision=revision)
             if missing:
+                missing = _fill_missing_docs(
+                    missing, os.path.dirname(os.path.abspath(input_dir)),
+                    work_dir, revision=revision)
+            if missing:
                 raise ValueError(
                     f"集約対象の書類 JSON が不足または不一致です: "
                     f"missing={missing[:20]} mismatched=[]")
@@ -1945,24 +2109,30 @@ def _rebuild_companies(keys, manifest_rows, work_dir, out_dir,
         work_dir)
     latest = latest_ledger_entries(entries)
     documents = {}
+    index_cache = {}
     for row in rows:
         entry = latest.get(row["doc_id"])
         if not entry or entry.get("status") != "ok":
             continue
+        doc_path = DOC_PATH.format(month=row["submit_month"],
+                                   doc_id=row["doc_id"])
         local = os.path.join(local_doc_dir, row["submit_month"],
                              f"{row['doc_id']}.json") \
             if local_doc_dir else None
         if not local or not os.path.exists(local):
             local = _download_or_none(
-                V2_REPO,
-                DOC_PATH.format(month=row["submit_month"],
-                                doc_id=row["doc_id"]),
-                os.path.join(work_dir, "downloads"))
-        if not local:
+                V2_REPO, doc_path, os.path.join(work_dir, "downloads"))
+        if local:
+            with open(local, "rb") as fh:
+                payload = fh.read()
+        else:
+            # 個別ファイルが無ければ包み索引から補う (二重読み)。
+            payload = _fetch_packed_body(
+                "statements-doc", row["submit_month"], doc_path,
+                work_dir, cache=index_cache)
+        if payload is None:
             raise FileNotFoundError(
                 f"集約対象の書類 JSON がありません: {row['doc_id']}")
-        with open(local, "rb") as fh:
-            payload = fh.read()
         documents[row["doc_id"]] = (
             json.loads(payload.decode("utf-8")),
             hashlib.sha256(payload).hexdigest())

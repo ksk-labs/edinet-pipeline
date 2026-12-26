@@ -65,6 +65,10 @@ class FakeHfApi:
     def list_repo_files(self, repo, repo_type="dataset"):
         return sorted(self.remote)
 
+    def get_paths_info(self, repo, paths, repo_type="dataset"):
+        from types import SimpleNamespace
+        return [SimpleNamespace(path=p) for p in paths if p in self.remote]
+
     def upload_file(self, path_or_fileobj, path_in_repo, repo_id,
                     repo_type="dataset", commit_message=None):
         with open(path_or_fileobj, "rb") as f:

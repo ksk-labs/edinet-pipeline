@@ -1,0 +1,80 @@
+name: pack_existing
+
+# 既存の個別ファイル（raw / statements-doc の1か月分）を月次包みへ
+# 詰める手動ワークフロー（pipeline.pack_existing）。HF v2 の100万
+# ファイル上限対策（docs/2026-12-26-hf-pack-design.md）。既定は
+# dry-run で件数・総バイト・包み見込みだけを出し、dry_run=false の
+# ときだけ包みと索引を置いて読み戻し照合する。個別ファイルの削除は
+# 含めない（照合結果の確認後に別途行う）。所要時間と包みサイズは
+# summary へ記録する（1か月実測用）。
+
+on:
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: "対象の種別"
+        required: true
+        type: choice
+        options:
+          - raw
+          - statements-doc
+      month:
+        description: "対象月 YYYY-MM"
+        required: true
+        type: string
+      dry_run:
+        description: "件数・総バイト・見込みだけ出すか"
+        required: false
+        type: boolean
+        default: true
+
+# 同じ種別・月の二重実行で包みを競合させない。
+concurrency:
+  group: pack-existing-${{ inputs.kind }}-${{ inputs.month }}
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  pack-existing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Pack existing month
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          KIND: ${{ inputs.kind }}
+          MONTH: ${{ inputs.month }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          args=(--kind "$KIND" --month "$MONTH"
+                --work-dir work/pack-existing)
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          else
+            args+=(--no-dry-run)
+          fi
+          python -m pipeline.pack_existing "${args[@]}" \
+            | tee work/pack-existing.json
+          {
+            echo "## pack_existing $KIND $MONTH (dry_run=$DRY_RUN)"
+            echo '```json'
+            cat work/pack-existing.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload run evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pack-existing-${{ inputs.kind }}-${{ inputs.month }}
+          path: work/pack-existing.json
+          if-no-files-found: warn

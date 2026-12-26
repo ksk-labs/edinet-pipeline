@@ -22,6 +22,15 @@ def sha256_bytes(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def sha256_file(path):
+    """ファイルの sha256 を一定量ずつ読んで返す (全量を載せない)。"""
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def pack_path(kind, day):
     """包みの repo パス。day は YYYY-MM-DD (日次) か YYYY-MM (月次)。"""
     y, m = day[:4], day[5:7]
@@ -91,6 +100,127 @@ def verify_pack(data, rows):
     return True
 
 
+class _HashReader:
+    """読みながら sha256 を取るファイルラッパ (tarfile へ渡す)。"""
+
+    def __init__(self, raw):
+        self._raw = raw
+        self.digest = hashlib.sha256()
+
+    def read(self, size=-1):
+        chunk = self._raw.read(size)
+        self.digest.update(chunk)
+        return chunk
+
+
+def build_pack_file(members, pack_repo_path, out_path):
+    """部材ファイル列から包みをファイルへ書き、索引行を返す。
+
+    members は path -> ローカルパス (dict) か (path, ローカルパス)
+    の列。部材を1件ずつ読み、包みもファイルへ書くため、月次包み
+    (raw 平均約3.7GB) でも全量をメモリへ載せない。部材は path 順に
+    詰め、同じ入力からは build_pack と同じ包みになる (冪等)。
+    """
+    items = members.items() if hasattr(members, "items") else members
+    items = sorted(items)
+    if len(items) != len({path for path, _ in items}):
+        raise ValueError("duplicate pack member path")
+    hashes = {}
+    parent = os.path.dirname(os.path.abspath(out_path))
+    os.makedirs(parent, exist_ok=True)
+    with tarfile.open(out_path, mode="w") as tar:
+        for path, local in items:
+            info = tarfile.TarInfo(path)
+            info.size = os.path.getsize(local)
+            info.mtime = 0
+            with open(local, "rb") as raw:
+                reader = _HashReader(raw)
+                tar.addfile(info, reader)
+            hashes[path] = reader.digest.hexdigest()
+    rows = []
+    with tarfile.open(out_path, mode="r:") as tar:
+        for info in tar.getmembers():
+            if info.isfile():
+                rows.append({
+                    "path": info.name, "pack": pack_repo_path,
+                    "offset": info.offset_data, "size": info.size,
+                    "sha256": hashes[info.name],
+                })
+    if {r["path"] for r in rows} != set(hashes):
+        raise ValueError(f"pack member set mismatch: {pack_repo_path}")
+    return rows
+
+
+def verify_pack_file(pack_local_path, rows):
+    """包みファイルの中身が索引行と全件一致するか照合する。
+
+    部材を1件ずつ読み、集合・サイズ・sha256・offset 範囲 (包み
+    ファイル内に収まり、部材どうしで重ならないこと) をすべて見る。
+    全量をメモリへ載せない。個別ファイル削除の前提条件はこの
+    照合の合格である。
+    """
+    if len(rows) != len({r["path"] for r in rows}):
+        return False
+    expected = {r["path"]: r for r in rows}
+    pack_size = os.path.getsize(pack_local_path)
+    ranges = []
+    seen = set()
+    with tarfile.open(pack_local_path, mode="r|") as tar:
+        for info in tar:
+            if not info.isfile():
+                continue
+            row = expected.get(info.name)
+            if row is None or info.name in seen:
+                return False
+            seen.add(info.name)
+            if info.size != row["size"] \
+                    or info.offset_data != row["offset"]:
+                return False
+            start, end = row["offset"], row["offset"] + row["size"]
+            if start < 0 or end > pack_size:
+                return False
+            ranges.append((start, end))
+            digest = hashlib.sha256()
+            src = tar.extractfile(info)
+            if src is None:
+                return False
+            for chunk in iter(lambda: src.read(1024 * 1024), b""):
+                digest.update(chunk)
+            if digest.hexdigest() != row["sha256"]:
+                return False
+    if seen != set(expected):
+        return False
+    ranges.sort()
+    return all(ranges[i][1] <= ranges[i + 1][0]
+               for i in range(len(ranges) - 1))
+
+
+def extract_pack_file(pack_local_path, dest_dir):
+    """包みファイルの部材を dest_dir 配下へ1件ずつ展開する。
+
+    戻り値は path -> ローカルパス。包みの外へ出る部材名は拒否する
+    (既存包みの引き継ぎで使う)。
+    """
+    members = {}
+    root = os.path.abspath(dest_dir)
+    with tarfile.open(pack_local_path, mode="r|") as tar:
+        for info in tar:
+            if not info.isfile():
+                continue
+            dest = os.path.abspath(os.path.join(root, info.name))
+            if dest != root and not dest.startswith(root + os.sep):
+                raise ValueError(f"pack member escapes dest: {info.name}")
+            os.makedirs(os.path.dirname(dest), exist_ok=True)
+            src = tar.extractfile(info)
+            if src is None:
+                raise ValueError(f"pack member unreadable: {info.name}")
+            with open(dest, "wb") as f:
+                for chunk in iter(lambda: src.read(1024 * 1024), b""):
+                    f.write(chunk)
+            members[info.name] = dest
+    return members
+
+
 def merge_index(old_rows, new_rows):
     """索引行を path 単位で統合する (新しい行が勝つ)。"""
     by_path = {r["path"]: r for r in old_rows}
@@ -109,23 +239,28 @@ def parse_index(data):
             if line.strip()]
 
 
-def fetch_range(repo, path, offset, size, opener=None):
+def fetch_range(repo, path, offset, size, opener=None, revision=None,
+                token=None):
     """包みから部材の範囲だけを取得する。"""
     url = HF_BASE.format(repo=repo, path=path)
-    req = urllib.request.Request(
-        url, headers={"Range": f"bytes={offset}-{offset + size - 1}"})
+    if revision:
+        url = url.replace("/resolve/main/", f"/resolve/{revision}/")
+    headers = {"Range": f"bytes={offset}-{offset + size - 1}"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    req = urllib.request.Request(url, headers=headers)
     open_fn = opener or urllib.request.urlopen
     with open_fn(req) as resp:
         return resp.read()
 
 
-def fetch_member(repo, row, opener=None):
+def fetch_member(repo, row, opener=None, revision=None, token=None):
     """索引行から部材を取得し、sha256 照合して返す。"""
     if row["size"] == 0:
         body = b""
     else:
         body = fetch_range(repo, row["pack"], row["offset"], row["size"],
-                           opener=opener)
+                           opener=opener, revision=revision, token=token)
     if len(body) != row["size"] or sha256_bytes(body) != row["sha256"]:
         raise ValueError(f"pack member mismatch: {row['path']}")
     return body
