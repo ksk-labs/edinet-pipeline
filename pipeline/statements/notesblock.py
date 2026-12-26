@@ -3211,7 +3211,8 @@ def _whitelist_label_units(t, original=None):
             or _extra_element_stop88(t)
             or _extra_element_stop89(t)
             or _extra_element_stop90(t)
-            or _extra_element_stop91(t)) and not (
+            or _extra_element_stop91(t)
+            or _extra_element_stop92(t)) and not (
             # 日本目安（百万円）のように修飾の形で終わる名前は
             # 通常の列見出し単位後置形として通さない
             re.search(r"[安位値感的仮凡約概]$|[感的][A-Z0-9]$", m.group(1))
@@ -3262,6 +3263,7 @@ def _whitelist_label_units(t, original=None):
             _extra_element_stop89(m.group(1)) and not \
             _extra_element_stop90(m.group(1)) and not \
             _extra_element_stop91(m.group(1)) and not \
+            _extra_element_stop92(m.group(1)) and not \
             re.search(r"\d$", m.group(1)) and \
             (re.fullmatch(r"[一-龥]+(?:業|上|高|額|益|損|費|計|社|部|門)[A-Z]", m.group(1))
              or re.search(r"(?:高|額|益|損|費|原価|残高|金額|計|"
@@ -10657,6 +10659,188 @@ def _extra_element_stop91(s, depth=0):
 
 
 
+
+# 要素（単独＋事業／合計／部門は通常形）の積み重ね、
+# 指標語接続、組織・分類尾辞、単独漢字の対、
+# 語を割る中間位置の挿入、尾辞での要素の対・
+# 長散文埋め込み等の位置に現れる形を
+# 要素の出自によらない位置と文法の一般形で止める。
+# 単独要素＋事業／合計／部門、
+# 研究開発部門等の確立形は通す
+# 要素の認識用。要素単独＋事業／合計／部門は通常形として通し、
+# 二要素以上の積み重ね（長音・中黒・と接続、単独漢字の対・四連、
+# 組織・分類尾辞、地名積み重ねを含む）、指標語と要素の接続、
+# 語を割る中間位置の挿入、長散文埋め込みが現れる形だけを
+# 位置と文法の一般形で止める。漢字8字以上の積み重ね＋事業／合計／部門、
+# 組織尾辞の字類（会・室・局・所・場）で終わる漢字10字以上、
+# 分類尾辞の字類（門・綱・科・属・類・群）で終わる漢字8字以上、
+# とで結ばれた漢字部品の対は、要素の出自によらず文法だけで止める。
+_ELEM92 = set(("筆圧変化 墨色濃淡 紙質吸水 運筆速度 起筆角度 収筆形状 転折部位 余白配置 行間距離 字間均整 落款位置 印泥色調 額装仕様 表装裂地 軸先材質 掛緒長さ "
+ "胎土粒度 釉薬配合 焼成温度 還元雰囲 酸化雰囲 窯詰配置 成形厚み 削り仕上 高台形状 口縁処理 底面糸切 絵付筆致 下絵顔料 上絵金彩 冷却速度 素焼温度 "
+ "土器文様 石器刃部 遺構配置 層位深度 炭化物量 骨角器形 貝塚組成 住居跡形 墓坑形状 副葬品数 銅鏡文様 埴輪造形 須恵器色 土師器質 黒曜石産 翡翠勾玉 "
+ "音韻体系 形態素形 統語構造 意味役割 語用機能 方言境界 借用語源 敬語体系 助詞用法 活用変化 語順類型 声調対立 母音長短 子音有声 唇音化率 鼻音化度 "
+ "形而上学 認識論的 倫理規範 美学判断 論理形式 弁証法式 現象還元 志向性向 自由意志 決定論的 功利主義 義務論的 徳倫理学 契約論的 実存主義 構造主義 "
+ "祭礼行列 神輿渡御 盆踊り歌 年中行事 通過儀礼 昔話類型 伝説分布 妖怪譚話 占い習俗 葬送儀礼 婚姻習俗 出産習俗 農耕儀礼 漁撈習俗 狩猟習俗 歳時記名 "
+ "発芽温度 間引き間隔 支柱設置 誘引方法 摘心時期 花芽分化 結実率値 糖度測定 酸度測定 果皮色調 種子保存 苗床温度 培養土質 液肥濃度 遮光率値 換気回数 "
+ "植栽配置 景石配置 飛石間隔 蹲踞形状 灯籠造形 垣根仕様 苔庭面積 池泉水深 滝口形状 橋梁造形 四阿屋根 門扉仕様 敷石材質 砂紋様式 剪定樹形 借景構成 "
+ "柱間寸法 梁成寸法 屋根勾配 軒出寸法 基礎形式 壁体構成 開口部率 階段勾配 廊下幅員 天井高さ 床仕上材 外壁仕上 防水仕様 断熱厚み 遮音性能 耐火被覆 "
+ "石材硬度 木材木目 鋳造温度 型取り法 塑像粘土 乾漆技法 寄木造形 一木造形 彩色仕上 金箔押し 截金文様 螺鈿細工 象嵌技法 彫り深さ 磨き仕上 台座形状 ").split())
+_KATA92 = set(("ダイヤモンド ルビー サファイア エメラルド アメジスト トパーズ ガーネット オパール ターコイズ ラピスラズリ ムーンストーン アクアマリン ペリドット シトリン クンツァイト タンザナイト "
+ "ベルガモット ネロリ ジャスミン チュベローズ イランイラン パチュリ ベチバー サンダルウッド ムスク アンバー バニラ トンカビーン オークモス ガルバナム フランキンセンス ミルラ "
+ "ダージリン アッサム ウバ ヌワラエリヤ ディンブラ キャンディ キーマン ラプサンスーチョン アールグレイ レディグレイ ロシアンキャラバン モロッカンミント チャイマサラ セイロン ニルギリ ドアーズ "
+ "カルダモン コリアンダー クミン ターメリック パプリカ シナモン クローブ ナツメグ メース スターアニス フェンネル フェヌグリーク マスタードシード ブラックペッパー ホワイトペッパー ピンクペッパー "
+ "ラナンキュラス アネモネ ダリア ガーベラ トルコギキョウ スイートピー フリージア ヒヤシンス ムスカリ アリウム デルフィニウム ルピナス ジギタリス ホリホック エキナセア ルドベキア "
+ "フラミンゴ ペリカン アルバトロス コンドル ハヤブサ フクロウ ミミズク キツツキ カワセミ ツバメ ヒバリ ウグイス メジロ シジュウカラ コマドリ ルリビタキ "
+ "マグロ カツオ サバ アジ イワシ サンマ ブリ ヒラマサ カンパチ マダイ ヒラメ カレイ フグ ウナギ アナゴ "
+ "カブトムシ クワガタムシ テントウムシ カマキリ バッタ コオロギ スズムシ セミ トンボ ガ ハチ アリ ダンゴムシ ゲンゴロウ ホタル "
+ "アワビ サザエ ハマグリ アサリ シジミ ホタテ カキ ムール貝 ホッキ貝 トリ貝 ミル貝 タイラギ アカガイ バイ貝 ツブ貝 アゲマキ "
+ "シャルドネ リースリング ピノグリ ヴィオニエ セミヨン メルロー シラー グルナッシュ テンプラニーリョ サンジョヴェーゼ ネッビオーロ バルベーラ ガメイ ムールヴェードル カリニャン サンソー "
+ "フィジー トンガ サモア バヌアツ ソロモン諸島 キリバス ツバル ナウル パラオ マーシャル諸島 ミクロネシア パプアニューギニア バハマ バルバドス ジャマイカ トリニダードトバゴ ").split())
+_KATA92 |= {w + "ー" for w in list(_KATA92)}
+_METRIC92 = set(("客室稼働率 客室単価 宿泊客数 平均滞在泊 予約取消率 直予約比率 満室日数 閑散期率 繁忙期率 リピート率 口コミ評価 清掃時間 連泊比率 素泊比率 朝食比率 夕食比率 "
+ "売上高 営業利益 経常利益 当期純利益 総資産 純資産 現金及び預金 売掛金 ").split())
+_ALL92 = _ELEM92 | _KATA92 | _METRIC92
+_NEAR92 = _ELEM92 | _KATA92
+_BY92 = {}
+for _w in _ALL92:
+    _BY92.setdefault(_w[0], []).append(_w)
+_TAIL92 = ("事業", "部門", "合計", "残高", "内訳", "セグメント",
+          "連合会", "協会", "組合", "財団", "法人", "機構", "研究所",
+          "センター", "本部", "支部", "分室", "出張所", "営業所", "工場",
+          "事業所", "審議会", "委員会", "協議会", "連絡会", "懇話会",
+          "研究会", "学会", "振興会", "対策室", "準備室", "事務局",
+          "監査室", "検査所", "試験場", "観測所", "相談所",
+          "群", "類", "科", "属", "目", "綱", "門", "界", "種",
+          "亜種", "変種", "品種", "亜門", "亜綱", "亜目", "亜科",
+          "亜属", "上科", "上目", "下目", "小目", "類群", "系群",
+          "枝群", "節群", "層群", "帯群", "区群",
+          "系統", "系列", "分野")
+
+_CACHE92 = {}
+
+
+def _seg92(s):
+    if s in _CACHE92:
+        return _CACHE92[s]
+    best = [-1] * (len(s) + 1)
+    best[0] = 0
+    for i in range(len(s)):
+        if best[i] < 0:
+            continue
+        for w in _BY92.get(s[i], ()):
+            if s.startswith(w, i):
+                j = i + len(w)
+                best[j] = max(best[j], best[i] + 1)
+    if len(_CACHE92) > 20000:
+        _CACHE92.clear()
+    _CACHE92[s] = best[len(s)]
+    return best[len(s)]
+
+
+def _stack92(s):
+    if _seg92(s) >= 2:
+        return True
+    return any(s.endswith(t) and _seg92(s[:-len(t)]) >= 2
+               for t in _TAIL92)
+
+
+_SPANS92 = {}
+
+
+def _spans92(s):
+    if s in _SPANS92:
+        return _SPANS92[s]
+    starts = {}
+    for j, c in enumerate(s):
+        for w in _BY92.get(c, ()):
+            if w in _NEAR92 and s.startswith(w, j) and \
+                    len(w) > len(starts.get(j, "")):
+                starts[j] = w
+    spans, i = [], 0
+    while i < len(s):
+        hit = starts.get(i, "")
+        if hit and "\u30a1" <= hit[0] <= "\u30f6" and (
+                (i and "\u30a1" <= s[i - 1] <= "\u30f6") or
+                (i + len(hit) < len(s)
+                 and "\u30a1" <= s[i + len(hit)] <= "\u30f6")):
+            # 長いカタカナ語の一部にすぎない一致は要素としない。
+            # 要素の積み重ねでできる語は全体が要素へ分割できる
+            a = i
+            while a and ("\u30a1" <= s[a - 1] <= "\u30f6"
+                         or s[a - 1] in "ー・"):
+                a -= 1
+            b = i + len(hit)
+            while b < len(s) and ("\u30a1" <= s[b] <= "\u30f6"
+                                  or s[b] in "ー・"):
+                b += 1
+            # 短い要素は実語の一部への一致が多いため、全体が
+            # 要素へ分割できない限り要素としない
+            if _seg92(re.sub(r"[ー・]", "", s[a:b])) < 2 and (
+                    len(hit) <= 2 or not any(
+                        j != i for j in starts
+                        if i - 8 <= j <= i + len(hit) + 8)):
+                hit = ""
+        if hit:
+            spans.append((i, i + len(hit)))
+            i += len(hit)
+        else:
+            i += 1
+    if len(_SPANS92) > 20000:
+        _SPANS92.clear()
+    _SPANS92[s] = spans
+    return spans
+
+
+def _grammar92(core):
+    # 要素の出自によらない文法。実ラベル・通常形で反転する形
+    # （残高・内訳尾辞、科目、・／ー／及び接続のカタカナ対）は除く
+    if re.fullmatch(r"[一-龥々]{8,}(事業|合計|部門)", core):
+        return True
+    if re.fullmatch(r"[一-龥々]{10,}", core) and \
+            core[-1] in "会室局所場":
+        return True
+    if re.fullmatch(r"[一-龥々]{8,}", core) and \
+            core[-1] in "門綱科属類群":
+        return True
+    if re.fullmatch(r"[一-龥々]{4,}と[一-龥々]{4,}"
+                    r"(事業|合計|部門|内訳|残高)", core):
+        return True
+    return False
+
+
+def _extra_element_stop92(s, depth=0):
+    core = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
+    if not core or core in ("個別開示項目", "公表市場価格"):
+        return None
+    if core.endswith(("株式会社", "有限会社", "合同会社", "有限公司")):
+        return None
+    # 単独漢字（自然物）の対・四連＋事業（星空・山鳥等の通常形は通す）
+    if re.fullmatch(r"[木根獣花草虫魚鳥]{2,4}事業", core):
+        return "singlekanji92:" + core
+    # 要素の出自によらない文法（_grammar92）
+    if _grammar92(core):
+        return "grammar92:" + core
+    spans = _spans92(core)
+    # 要素が語頭でも尾辞直前でもない中間位置に現れる形
+    # （既存語を割る挿入形）。単独要素＋尾辞は通す
+    if any(a > 0 and core[b:] not in _TAIL92 and core[b:]
+           for a, b in spans):
+        return "elem-infix92:" + core
+    # 要素積み重ね＋集計・組織尾辞、区切り接続
+    # （区切りを除くと積み重ねになる形）、
+    # 尾辞で終わる形での要素の対（間隔の大きい積み重ねを含む）
+    if _stack92(core):
+        return "elem-stack92:" + core
+    cleaned = re.sub(r"[・とやーのー]", "", core)
+    if cleaned != core and _stack92(cleaned):
+        return "elem-sep92:" + core
+    if core.endswith(_TAIL92) and len(spans) >= 2:
+        return "elem-pair92:" + core
+    return None
+
+
+
+
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
@@ -10723,6 +10907,8 @@ def _normal_label(text):
     if _extra_element_stop90(text):
         return False
     if _extra_element_stop91(text):
+        return False
+    if _extra_element_stop92(text):
         return False
     # 長いラベル・句点後置でも未知単位語の判定は省略しない
     # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
