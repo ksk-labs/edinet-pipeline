@@ -3213,7 +3213,8 @@ def _whitelist_label_units(t, original=None):
             or _extra_element_stop90(t)
             or _extra_element_stop91(t)
             or _extra_element_stop92(t)
-            or _extra_element_stop93(t)) and not (
+            or _extra_element_stop93(t)
+            or _extra_element_stop94(t)) and not (
             # 日本目安（百万円）のように修飾の形で終わる名前は
             # 通常の列見出し単位後置形として通さない
             re.search(r"[安位値感的仮凡約概]$|[感的][A-Z0-9]$", m.group(1))
@@ -3266,6 +3267,7 @@ def _whitelist_label_units(t, original=None):
             _extra_element_stop91(m.group(1)) and not \
             _extra_element_stop92(m.group(1)) and not \
             _extra_element_stop93(m.group(1)) and not \
+            _extra_element_stop94(m.group(1)) and not \
             re.search(r"\d$", m.group(1)) and \
             (re.fullmatch(r"[一-龥]+(?:業|上|高|額|益|損|費|計|社|部|門)[A-Z]", m.group(1))
              or re.search(r"(?:高|額|益|損|費|原価|残高|金額|計|"
@@ -10687,6 +10689,7 @@ _ELEM92 = set(("筆圧変化 墨色濃淡 紙質吸水 運筆速度 起筆角度
  "植栽配置 景石配置 飛石間隔 蹲踞形状 灯籠造形 垣根仕様 苔庭面積 池泉水深 滝口形状 橋梁造形 四阿屋根 門扉仕様 敷石材質 砂紋様式 剪定樹形 借景構成 "
  "柱間寸法 梁成寸法 屋根勾配 軒出寸法 基礎形式 壁体構成 開口部率 階段勾配 廊下幅員 天井高さ 床仕上材 外壁仕上 防水仕様 断熱厚み 遮音性能 耐火被覆 "
  "気圧配置 潮位変化 "
+ "列車運行 岸壁延長 滑走路長 管制塔下 線路延長 荷役機械 "
  "石材硬度 木材木目 鋳造温度 型取り法 塑像粘土 乾漆技法 寄木造形 一木造形 彩色仕上 金箔押し 截金文様 螺鈿細工 象嵌技法 彫り深さ 磨き仕上 台座形状 ").split())
 _KATA92 = set(("ダイヤモンド ルビー サファイア エメラルド アメジスト トパーズ ガーネット オパール ターコイズ ラピスラズリ ムーンストーン アクアマリン ペリドット シトリン クンツァイト タンザナイト "
  "ベルガモット ネロリ ジャスミン チュベローズ イランイラン パチュリ ベチバー サンダルウッド ムスク アンバー バニラ トンカビーン オークモス ガルバナム フランキンセンス ミルラ "
@@ -10699,6 +10702,7 @@ _KATA92 = set(("ダイヤモンド ルビー サファイア エメラルド ア
  "アワビ サザエ ハマグリ アサリ シジミ ホタテ カキ ムール貝 ホッキ貝 トリ貝 ミル貝 タイラギ アカガイ バイ貝 ツブ貝 アゲマキ "
  "シャルドネ リースリング ピノグリ ヴィオニエ セミヨン メルロー シラー グルナッシュ テンプラニーリョ サンジョヴェーゼ ネッビオーロ バルベーラ ガメイ ムールヴェードル カリニャン サンソー "
  "アルバ アンティグアバーブーダ エダム エノキタケ エリンギ キュラソー キューバ グラナパダーノ グレナダ シイタケ セントキッツネービス セントビンセント セントルシア タリアテッレ チャチャチャ トリュフ ハイチ パルミジャーノ フェットチーネ ブカティーニ ブナシメジ プエルトリコ ペコリーノ ボネール ポルチーニ マイタケ マッシュルーム マルティニーク リガトーニ リングイネ ヴェニーズワルツ "
+ "お玉 アクション アグリコラ アドベンチャー アニメーション ウエスタン カタン カルカソンヌ カントリー クラシック クーラーボックス コントラクトブリッジ コンパス コードネーム サスペンス ザル シミュレーション ジャズ ストラテジー スポーツ スロット タープ チェア チケットトゥライド テント ドキュメンタリー ドミニオン ドラマ バカラ バーナー パズル パンデミック ヒップホップ ビンゴ フィルムノワール フライパン ブラックジャック ブリッジ ブルース ボウル ポップス ポーカー マット マーカー ミュージカル モノポリー ランタン ルーレット レゲエ レーシング ロック ロールプレイング 鍋 "
  "フィジー トンガ サモア バヌアツ ソロモン諸島 キリバス ツバル ナウル パラオ マーシャル諸島 ミクロネシア パプアニューギニア バハマ バルバドス ジャマイカ トリニダードトバゴ ").split())
 _KATA92 |= {w + "ー" for w in list(_KATA92)}
 _METRIC92 = set(("客室稼働率 客室単価 宿泊客数 平均滞在泊 予約取消率 直予約比率 満室日数 閑散期率 繁忙期率 リピート率 口コミ評価 清掃時間 連泊比率 素泊比率 朝食比率 夕食比率 "
@@ -10900,6 +10904,76 @@ def _extra_element_stop93(s, depth=0):
     g = _grammar93(core)
     return (g + "93:" + core) if g else None
 
+
+# 混合ブロック（3〜6字、漢字1字以上、送り仮名2字まで、
+# カタカナ4字まで。3字は漢字2字＋送り仮名1字のみ）の対・
+# 接続、動詞命令形の対、地名要素の語頭・尾辞直前位置を
+# 位置と文法の一般形で止める。単独ブロック・単独要素・
+# 単独地名＋事業／合計／部門、助詞句の実ラベル、
+# 海外製造系及びサービス系事業等の確立形は通す。
+# 新分野要素（最小化済みカタカナ53+漢字6）は既存要素集合へ
+# 加え、地名4は位置規則用にここへ置いた
+_GEO94 = set("オーレスン スヴァールバル ボーンホルム ヤンマイエン".split())
+_OKURI94 = set("さきみめりれけげせぜてでねべぺまばぱらわしじちぢつづぬふぶぷむるぐずす")
+# 注: し/じ/ち/つ/ぬ/ふ/む/る/ぐ/ず/す は焼き増し・綴じ加工・引き伸ばし等の送り仮名
+
+def _block94(b):
+    if not 3 <= len(b) <= 6:
+        return False
+    kanji = sum(1 for c in b if "一" <= c <= "龥" or c == "々")
+    hira = [c for c in b if "ぁ" <= c <= "ん"]
+    kata = sum(1 for c in b if "ァ" <= c <= "ヶ" or c == "ー")
+    if len(b) == 3 and not (kanji >= 2 and len(hira) == 1):
+        return False
+    return kanji >= 1 and len(hira) <= 2 and kata <= 4 and \
+        all(c in _OKURI94 for c in hira) and \
+        kanji + len(hira) + kata == len(b)
+
+_SEP94 = r"(?:と|・|の|及び|または|並びに|ならびに|もしくは|若しくは|あるいは|や)"
+
+def _grammar94(core):
+    for tail in ("事業", "合計", "部門", "残高", "内訳"):
+        if core.endswith(tail):
+            stem = core[:-len(tail)]
+            parts = re.split(_SEP94, stem)
+            if len(parts) in (2, 3) and all(_block94(p) for p in parts) and \
+                    not ("及び" in stem and any(
+                        sum(1 for c in p if "ァ" <= c <= "ヶ" or c == "ー") >= 3
+                        for p in parts)):
+                return "blocksep94"
+            if tail in ("事業", "合計", "部門") and any(
+                    _block94(stem[:i]) and _block94(stem[i:]) and
+                    not (("ァ" <= stem[i - 1] <= "ヶ" or stem[i - 1] == "ー")
+                         and "ァ" <= stem[i] <= "ヶ")
+                    for i in range(3, len(stem) - 2)):
+                return "blockpair94"
+    # 動詞命令形（〜え/け/…＋見ろ等）の積み重ね＋尾辞
+    if re.fullmatch(r"([一-龥][えけせてねへめれげぜでべぺろ]){2}"
+                    r"(合計|内訳|事業|部門)", core):
+        return "verbform94"
+    # 地名要素が集計尾辞の直前／語頭にあり、残りが3字以上ある形
+    # （単独地名＋尾辞は通す。相手地名が未知でも位置で止める。
+    # デンマークは実ラベル散文に現れるため要素に入れず残り側で受ける）
+    for tail in ("事業", "合計", "部門"):
+        if core.endswith(tail):
+            stem = core[:-len(tail)]
+            for w in _GEO94:
+                if len(stem) >= len(w) + 3 and \
+                        (stem.startswith(w) or stem.endswith(w)):
+                    return "geoedge94"
+    return None
+
+
+
+def _extra_element_stop94(s, depth=0):
+    core = unicodedata.normalize("NFKC", s or "").strip().rstrip("。")
+    if not core or core in ("個別開示項目", "公表市場価格"):
+        return None
+    if core.endswith(("株式会社", "有限会社", "合同会社", "有限公司")):
+        return None
+    g = _grammar94(core)
+    return (g + ":" + core) if g else None
+
 def _normal_label(text):
     """ラベル全体が通常形なら True（許可形外は fail-closed）。"""
     s = unicodedata.normalize("NFKC", text or "").strip()
@@ -10970,6 +11044,8 @@ def _normal_label(text):
     if _extra_element_stop92(text):
         return False
     if _extra_element_stop93(text):
+        return False
+    if _extra_element_stop94(text):
         return False
     # 長いラベル・句点後置でも未知単位語の判定は省略しない
     # （許可語の長い挟み込み・句点後置の迂回防止）。未知の
