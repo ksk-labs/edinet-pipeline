@@ -1046,3 +1046,33 @@ class Diag2Test(unittest.TestCase):
         self.assertIn("actions/cache/restore", workflow)
         self.assertIn("actions/cache/save", workflow)
         self.assertNotIn("--hf-state", workflow)
+
+
+class Issue104FixTest(SyncEndToEndTest):
+    def test_resume_on_unique_constraint_failure(self):
+        run_sync(self.work_dir, client=self.fake.client())
+        orig_call = self.fake.call
+        calls = {"count": 0}
+        def failing_call(method, path, body=None):
+            if method == "POST" and body and 'INSERT INTO "companies"' in body.get("sql", ""):
+                calls["count"] += 1
+                if calls["count"] == 1:
+                    raise D1Error("UNIQUE constraint failed: companies.internal_id")
+            return orig_call(method, path, body)
+        
+        cache_dir = os.path.join(self.work_dir, "cache")
+        companies = pq.read_table(
+            os.path.join(cache_dir, "master_companies.parquet")).to_pylist()
+        companies[0]["status"] = "inactive"
+        write_parquet(cache_dir, "master/companies.parquet",
+                      pa.Table.from_pylist(companies))
+        state_path = os.path.join(self.work_dir, "sync_state.json")
+        with open(state_path, encoding="utf-8") as f:
+            state = json.load(f)
+        state["days"] = {}
+        with open(state_path, "w", encoding="utf-8") as f:
+            json.dump(state, f)
+
+        report = run_sync(self.work_dir, client=D1Client(failing_call, "acct", "dbid", retry_base_delay_s=0))
+        self.assertIn(report["status"], ("complete", "partial"))
+
