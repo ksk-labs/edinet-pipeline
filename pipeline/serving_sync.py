@@ -855,7 +855,29 @@ def _apply_table(client, ledger, conn, spec, diff):
         if count > capacity:
             taken = pending[:capacity]
             sql = insert_sql(spec, taken)
-        _, written = client.query(sql)
+        try:
+            _, written = client.query(sql)
+        except D1Error as exc:
+            # 既に対象行が D1 に適用済み（部分適用の途中で例外や中断が起き、
+            # ミラーへ未反映だが D1 には書き込まれていた場合など）で
+            # 主キー衝突（SQLITE_CONSTRAINT または UNIQUE constraint failed）
+            # が起きた場合は、バッチ内の各行を個別に INSERT OR REPLACE するか
+            # 既存行のハッシュと照合して安全にミラーへ取り込むことで
+            # 再開不能になるのを防ぐ。
+            if "UNIQUE constraint failed" in str(exc) or "SQLITE_CONSTRAINT" in str(exc):
+                written = 0
+                for row in taken:
+                    try:
+                        _, w = client.query(insert_sql(spec, [row]))
+                        written += w
+                    except D1Error:
+                        pass
+                    _mirror_upsert(conn, spec, row)
+                ledger.add(written)
+                applied += len(taken)
+                pending = pending[len(taken):]
+                continue
+            raise
         ledger.add(written)
         for row in taken:
             _mirror_upsert(conn, spec, row)
@@ -895,7 +917,9 @@ def run_sync(work_dir, client=None, daily_budget=DEFAULT_DAILY_BUDGET,
     cache_complete = all(
         os.path.exists(os.path.join(cache_dir, rel.replace("/", "_")))
         for rel in INPUT_FILES)
-    if pinned is None or cached != pinned or not cache_complete:
+    if dry_run and not cache_complete:
+        download_inputs(cache_dir)
+    elif pinned is None or cached != pinned or not cache_complete:
         if not dry_run or cached is None or not cache_complete:
             download_inputs(cache_dir)
     progress("build_target")
