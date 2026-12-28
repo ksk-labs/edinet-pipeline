@@ -85,7 +85,7 @@ from huggingface_hub import HfApi, hf_hub_download
 from huggingface_hub.errors import EntryNotFoundError
 from lxml import etree
 
-from .hf_sync import _with_retry
+from .hf_sync import _with_retry, list_files
 
 LIST_PAGE_URL = "https://www.fsa.go.jp/search/EDINET_Taxonomy_All.html"
 PORTAL_URL = "https://disclosure2.edinet-fsa.go.jp/weee0020.aspx"
@@ -695,9 +695,7 @@ _EDITION_META_RE = re.compile(r"^taxonomy/edition=(\d+)/meta\.json$")
 
 
 def _remote_files(api, repo):
-    return set(_with_retry(
-        "list_repo_files",
-        lambda: api.list_repo_files(repo, repo_type="dataset")))
+    return set(list_files(api, repo, "taxonomy"))
 
 
 def _download_if_exists(api, repo, path_in_repo, local_path):
