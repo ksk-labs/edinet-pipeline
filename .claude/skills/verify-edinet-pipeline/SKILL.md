@@ -34,6 +34,14 @@ RUN_ID="run-$(date +%Y%m%d-%H%M%S)-$$"
 
 副サーフェス（Python CLI）には常駐サーバはない。確認前に `.claude/skills/verify-edinet-pipeline/helpers/run_checks.sh worker` / `guard` / `stdlib` を実行する（`all` は `requirements.txt` の `lxml==6.1.3`・`pyarrow==26.0.1`・`huggingface_hub==2.4.0`・`pyyaml==6.0.3` が導入済みの環境で実行する）。
 
+`pipeline.cli` による 1 書類ローカル変換を隔離環境で確認するには、依存導入済みの Python を指定して `helpers/run_cli_sample.py` を実行する（入力の最小 XBRL tar と `jobs.csv` を一時ディレクトリへ作り、変換→冪等再実行→出力削除まで自動実行する）。
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 "$PYTHON_BIN" -B \
+  .claude/skills/verify-edinet-pipeline/helpers/run_cli_sample.py \
+  --run-id "$RUN_ID"
+```
+
 ## Doctor
 
 何かおかしいと感じたら、操作の前にまず読み取り専用の健全性チェックを実行する。
@@ -121,6 +129,15 @@ RUN_ID="run-$(date +%Y%m%d-%H%M%S)-$$"
   - `.claude/skills/verify-edinet-pipeline/helpers/run_checks.sh guard`
   - `.claude/skills/verify-edinet-pipeline/helpers/run_checks.sh stdlib`
   - `.claude/skills/verify-edinet-pipeline/helpers/run_checks.sh all`（`requirements.txt` 導入済み環境）
+- [helpers/run_cli_sample.py](./helpers/run_cli_sample.py) — `pipeline.cli` の最小 1 書類ローカル変換・冪等性確認・証跡保存・一時状態削除。
+  - `PYTHONDONTWRITEBYTECODE=1 "$PYTHON_BIN" -B .claude/skills/verify-edinet-pipeline/helpers/run_cli_sample.py --run-id "$RUN_ID"`
+
+## リリース／バックフィル検証ツールの位置づけ
+
+日常のローカル PR 検証と切り分け、以下の 2 ツールは特定工程のゲートとして扱う（詳細は [features/release-and-backfill-checks.md](./features/release-and-backfill-checks.md)）。
+
+- `tests/equiv_check.py`（＋ `tests/equiv_samples.json`）: **`arelle` 版更新時**の標本 8 書類等価性照合（9,078 事実）。要 `arelle-release==2.47.5`・標本 zip（取得に `EDINET_API_KEY` が必要）・タクソノミキャッシュ。抽出事実の厳密多重集合一致を保証し、標本外・訂正系譜列・共通誤りは保証しない。
+- `verification/reconcile_backfill.py`: **バックフィル／補完取得／移行完了時**の v1 索引母数と v2 月次成果物の全数照合。要 `pyarrow`・v1 索引 parquet（キャッシュ欠落時はトークンなし HTTPS で HF 公開データセットを取得）。`doc_id` 網羅性と行数一致・未収穫 4 区分分類を保証し、値の中身・鮮度確認・`packs/...` 移行後・Gold/D1 整合は保証しない。
 
 ## 代役環境と実環境の違い
 

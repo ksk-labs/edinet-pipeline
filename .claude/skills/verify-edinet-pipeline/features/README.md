@@ -43,4 +43,5 @@
 - [Search companies](./serving-api-companies.md) は `/v1/companies` の名称検索（`q` と LIKE エスケープ）、コード検索（`code`）、ページングと `400` 検証を扱う。
 - [Company detail and time series](./serving-api-company-detail.md) は `/v1/companies/:id` と `annual` / `quarterly` / `dividends` / `events` の取得順と `404` 応答を扱う。
 - [Screen companies by indicator](./serving-api-screen.md) は `/v1/screen` の指標指定・上下限フィルタ・降順整列・未知指標 / 不正値拒否を扱う。
-- [Pipeline CLI and guards](./pipeline-cli-and-guards.md) は Worker テスト、`list_repo_files` AST ガード、Python CLI（`serving_sync --dry-run` の注意点を含む）を扱う。
+- [Pipeline CLI and guards](./pipeline-cli-and-guards.md) は Worker テスト、`list_repo_files` AST ガード、`pipeline.cli` 最小 1 書類変換（冪等性含む）と `serving_sync --dry-run` の注意点を扱う。
+- [Release and backfill checks](./release-and-backfill-checks.md) は `tests/equiv_check.py`（`arelle` 版更新時の標本照合）と `verification/reconcile_backfill.py`（バックフィル全数照合）の保証範囲と位置づけを扱う。
