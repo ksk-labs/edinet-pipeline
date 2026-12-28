@@ -80,6 +80,28 @@ def _with_retry(what, fn):
             time.sleep(delays[attempt])
 
 
+def list_files(api, repo, *prefixes):
+    """接頭辞配下のファイルパスだけを列挙する。
+
+    保管庫は100万ファイル規模のため、全一覧 (list_repo_files) は
+    日次工程の制限時間を超える (2026-12-28実測: codelist約56分、
+    company-masterは60分で打ち切り)。tree APIで対象接頭辞だけを
+    引く。存在しない接頭辞は空として扱う。
+    """
+    from huggingface_hub.errors import EntryNotFoundError
+    out = []
+    for prefix in prefixes:
+        def fetch(prefix=prefix):
+            try:
+                return [item.path for item in api.list_repo_tree(
+                    repo, path_in_repo=prefix, repo_type="dataset",
+                    recursive=True) if hasattr(item, "size")]
+            except EntryNotFoundError:
+                return []
+        out.extend(_with_retry("list_repo_tree", fetch))
+    return out
+
+
 def _split_shards(combined_path, silver_dir):
     """結合 parquet を書類ごとのシャードへ割る。戻り値はシャード数。"""
     table = pq.read_table(combined_path)
@@ -105,10 +127,7 @@ def fetch(repo, month, state_dir, out_dir):
     """v2 からその月の状態を復元する。未着手の月は fresh を返す。"""
     prefix = _prefix(month)
     api = HfApi()
-    files = [f for f in _with_retry(
-        "list_repo_files",
-        lambda: api.list_repo_files(repo, repo_type="dataset"))
-        if f.startswith(prefix + "/")]
+    files = list_files(api, repo, prefix)
     if f"{prefix}/ledger.jsonl" not in files:
         return {"month": month, "status": "fresh"}
     with tempfile.TemporaryDirectory() as tmp:

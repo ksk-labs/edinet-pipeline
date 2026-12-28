@@ -52,8 +52,13 @@ class _FakeApi:
     def __init__(self, store):
         self.store = store
 
-    def list_repo_files(self, repo, repo_type="dataset"):
-        return sorted(self.store)
+    def list_repo_tree(self, repo, path_in_repo=None,
+                       repo_type="dataset", recursive=False):
+        from types import SimpleNamespace
+        return [SimpleNamespace(path=p, size=1)
+                for p in sorted(self.store)
+                if path_in_repo is None
+                or p.startswith(path_in_repo + "/")]
 
     def upload_file(self, path_or_fileobj, path_in_repo, repo_id,
                     repo_type="dataset", commit_message=None):

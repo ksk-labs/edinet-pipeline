@@ -62,8 +62,13 @@ class FakeHfApi:
     def __init__(self, remote=None):
         self.remote = remote if remote is not None else {}
 
-    def list_repo_files(self, repo, repo_type="dataset"):
-        return sorted(self.remote)
+    def list_repo_tree(self, repo, path_in_repo=None,
+                       repo_type="dataset", recursive=False):
+        from types import SimpleNamespace
+        return [SimpleNamespace(path=p, size=1)
+                for p in sorted(self.remote)
+                if path_in_repo is None
+                or p.startswith(path_in_repo + "/")]
 
     def get_paths_info(self, repo, paths, repo_type="dataset"):
         from types import SimpleNamespace

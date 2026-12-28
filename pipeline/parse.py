@@ -90,7 +90,7 @@ from huggingface_hub.errors import EntryNotFoundError
 from . import pack
 from .batch import SILVER_SCHEMA
 from .convert_core import normalize_prefix
-from .hf_sync import _with_retry
+from .hf_sync import _with_retry, list_files
 
 ARELLE_VERSION = "2.47.5"
 DEFAULT_REPO = "Yoshi-Dai/financial-lakehouse-v2"
@@ -138,9 +138,7 @@ def sha256_bytes(data):
 
 
 def _remote_files(api, repo):
-    return _with_retry(
-        "list_repo_files",
-        lambda: api.list_repo_files(repo, repo_type="dataset"))
+    return list_files(api, repo, "acquisition", "catalog", "parse", "silver", "monitor", "codelist", "master", "gold")
 
 
 def _download_if_exists(api, repo, path_in_repo, local_path):

@@ -109,7 +109,7 @@ import pyarrow.parquet as pq
 import yaml
 from huggingface_hub import HfApi, hf_hub_download
 
-from .hf_sync import _with_retry
+from .hf_sync import _with_retry, list_files
 
 DEFAULT_REPO = "Yoshi-Dai/financial-lakehouse-v2"
 V1_REPO = "Yoshi-Dai/financial-lakehouse"
@@ -1105,8 +1105,7 @@ def fetch_inputs(work_dir, months):
             repo_type="dataset"))
         _copy(src, os.path.join(dst, "silver.parquet"))
     api = HfApi()
-    files = _with_retry("list files", lambda: api.list_repo_files(
-        DEFAULT_REPO, repo_type="dataset"))
+    files = list_files(api, DEFAULT_REPO, "master", "catalog")
     for name in files:
         if name.startswith("master/") and (
                 name.endswith(".parquet") or name.endswith(".json")):
@@ -1462,8 +1461,7 @@ def _resolve_paths(args):
 
 def _remote_months(since_month):
     api = HfApi()
-    files = _with_retry("list files", lambda: api.list_repo_files(
-        DEFAULT_REPO, repo_type="dataset"))
+    files = list_files(api, DEFAULT_REPO, "silver")
     months = set()
     for name in files:
         if name.startswith("silver/month=") and name.endswith(
