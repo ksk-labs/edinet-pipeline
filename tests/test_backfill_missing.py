@@ -8,6 +8,7 @@ import os
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -84,9 +85,23 @@ class FakeClient:
 class FakeHfApi:
     def __init__(self, remote=None):
         self.remote = remote if remote is not None else {}
+        self.tree_calls = []
 
-    def list_repo_files(self, repo, repo_type="dataset"):
-        return sorted(self.remote)
+    def list_repo_tree(self, repo, path_in_repo=None, repo_type="dataset",
+                       recursive=True):
+        self.tree_calls.append((repo, path_in_repo, repo_type, recursive))
+        prefix = path_in_repo.rstrip("/") + "/" if path_in_repo else ""
+        items = [
+            SimpleNamespace(path=p, size=len(data))
+            for p, data in sorted(self.remote.items())
+            if p == path_in_repo or p.startswith(prefix)
+        ]
+        if not items and path_in_repo:
+            raise EntryNotFoundError(path_in_repo)
+        return items
+
+    def list_repo_files(self, *a, **k):
+        raise AssertionError("全一覧取得を使ってはならない")
 
     def upload_file(self, path_or_fileobj, path_in_repo, repo_id,
                     repo_type="dataset", commit_message=None):
@@ -212,6 +227,11 @@ class RunAcquireTest(unittest.TestCase):
                          "v1_index_fallback")
         # zip (type=1) だけを取得する
         self.assertEqual({t for _, t in client.doc_calls}, {1})
+        # 全一覧ではなく対象日の接頭辞だけを引く
+        self.assertTrue(self.api.tree_calls)
+        self.assertEqual(
+            {c[1] for c in self.api.tree_calls},
+            {"raw/edinet/2026/03/13/zip"})
 
     def test_rerun_skips_done(self):
         client = FakeClient(bodies={"OK1": ZIP_BODY, "NG1": ZIP_BODY})
