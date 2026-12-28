@@ -52,7 +52,7 @@ from huggingface_hub import HfApi, hf_hub_download
 from huggingface_hub.errors import EntryNotFoundError
 
 from . import pack
-from .hf_sync import _with_retry
+from .hf_sync import _with_retry, list_files
 from .ledger import JsonlLedger
 
 API_BASE = "https://api.edinet-fsa.go.jp/api/v2"
@@ -272,9 +272,7 @@ def _download_if_exists(api, repo, path_in_repo, local_path):
 
 
 def _remote_files(api, repo):
-    return set(_with_retry(
-        "list_repo_files",
-        lambda: api.list_repo_files(repo, repo_type="dataset")))
+    return set(list_files(api, repo, "catalog", "packs"))
 
 
 def _upload_file(api, repo, local_path, path_in_repo, message):

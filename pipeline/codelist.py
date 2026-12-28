@@ -60,7 +60,7 @@ from zoneinfo import ZoneInfo
 from huggingface_hub import HfApi, hf_hub_download
 from huggingface_hub.errors import EntryNotFoundError
 
-from .hf_sync import _with_retry
+from .hf_sync import _with_retry, list_files
 
 CODELIST_URL = ("https://disclosure2dl.edinet-fsa.go.jp"
                 "/searchdocument/codelist/Edinetcode.zip")
@@ -276,9 +276,7 @@ def snapshot_paths(date):
 
 
 def _remote_files(api, repo):
-    return set(_with_retry(
-        "list_repo_files",
-        lambda: api.list_repo_files(repo, repo_type="dataset")))
+    return set(list_files(api, repo, "codelist"))
 
 
 def _download_if_exists(api, repo, path_in_repo, local_path):

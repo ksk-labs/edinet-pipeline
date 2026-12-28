@@ -564,5 +564,32 @@ class RunAllOrchestrationTest(OrchestrationBase):
         self.assertIsNone(again["ingest"])
 
 
+class RemoteFilesTest(unittest.TestCase):
+    def test_remote_files_uses_taxonomy_prefix_only(self):
+        calls = []
+
+        class Item:
+            def __init__(self, path, size=None):
+                self.path = path
+                if size is not None:
+                    self.size = size
+
+        class FakeApi:
+            def list_repo_tree(self, repo, path_in_repo=None,
+                               repo_type=None, recursive=False):
+                calls.append((repo, path_in_repo, repo_type, recursive))
+                return [Item("taxonomy/edition=2026/meta.json", 10),
+                        Item("taxonomy/edition=2026"),
+                        Item("taxonomy/state.json", 20)]
+
+            def list_repo_files(self, *a, **k):
+                raise AssertionError("全一覧取得を使ってはならない")
+
+        got = taxonomy._remote_files(FakeApi(), "repo")
+        self.assertEqual(got, {"taxonomy/edition=2026/meta.json",
+                               "taxonomy/state.json"})
+        self.assertEqual(calls, [("repo", "taxonomy", "dataset", True)])
+
+
 if __name__ == "__main__":
     unittest.main()

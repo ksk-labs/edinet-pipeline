@@ -106,7 +106,7 @@ from huggingface_hub import HfApi, hf_hub_download
 from huggingface_hub.errors import EntryNotFoundError
 
 from .codelist import CODELIST_URL, EXPECTED_COLUMNS
-from .hf_sync import _with_retry
+from .hf_sync import _with_retry, list_files
 from .reconstruct_v1 import change_key, normalize_name
 
 DEFAULT_REPO = "Yoshi-Dai/financial-lakehouse-v2"
@@ -1179,8 +1179,7 @@ _CATALOG_LEDGER_RE = re.compile(r"^catalog/month=\d{4}-\d{2}/ledger\.jsonl$")
 def download_catalog_rows(repo, work_dir):
     """v2 の catalog/ から全月の書類目録を読み、行のリストで返す。"""
     api = HfApi()
-    files = _with_retry("list_repo_files", lambda: api.list_repo_files(
-        repo, repo_type="dataset"))
+    files = list_files(api, repo, "catalog")
     rows = []
     for path in sorted(f for f in files if _CATALOG_LEDGER_RE.match(f)):
         local = _with_retry("hf_hub_download", lambda path=path:
@@ -1262,8 +1261,7 @@ def download_snapshots(repo, work_dir):
     """v2 の codelist/ から全スナップショットを (日付, 行, sha256) で
     取得する。sha256 は CSV バイト列のものである。"""
     api = HfApi()
-    files = _with_retry("list_repo_files", lambda: api.list_repo_files(
-        repo, repo_type="dataset"))
+    files = list_files(api, repo, "codelist")
     dates = sorted(m.group(1) for f in files
                    if (m := _SNAPSHOT_PATH_RE.match(f)))
     snapshots = []
