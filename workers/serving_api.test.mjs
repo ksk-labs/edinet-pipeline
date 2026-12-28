@@ -1,7 +1,6 @@
 // workers/serving_api.js のテスト (P2-T6)。
-// 実行: リポジトリのルートで `node workers/serving_api.test.mjs`
-// (CI の tests.yml は Python のみのため、本テストはローカル実行用。
-//  D1 は SQL とバインド値を記録するフェイクで置き換える)
+// 実行: リポジトリのルートで `node --test workers/serving_api.test.mjs`
+// (D1 は SQL とバインド値を記録するフェイクで置き換える)
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
