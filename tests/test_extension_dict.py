@@ -195,6 +195,30 @@ class BuildFromFilesTest(unittest.TestCase):
         self.assertEqual(saved["output_rows"], 1)
 
 
+class _FakeTreeApi:
+    def __init__(self, remote):
+        self.remote = list(remote)
+        self.tree_calls = []
+
+    def list_repo_tree(self, repo, path_in_repo=None, repo_type="dataset",
+                       recursive=True):
+        from types import SimpleNamespace
+        from huggingface_hub.errors import EntryNotFoundError
+        self.tree_calls.append((repo, path_in_repo, repo_type, recursive))
+        prefix = path_in_repo.rstrip("/") + "/" if path_in_repo else ""
+        items = [
+            SimpleNamespace(path=p, size=10)
+            for p in sorted(self.remote)
+            if p == path_in_repo or p.startswith(prefix)
+        ]
+        if not items and path_in_repo:
+            raise EntryNotFoundError(path_in_repo)
+        return items
+
+    def list_repo_files(self, *a, **k):
+        raise AssertionError("全一覧取得を使ってはならない")
+
+
 class SyncPartialUploadTest(unittest.TestCase):
     REMOTE = [
         "parse/month=2026-10/extension_labels.jsonl",
@@ -206,11 +230,10 @@ class SyncPartialUploadTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
-        api = mock.MagicMock()
-        api.list_repo_files.return_value = list(self.REMOTE)
+        self.api = _FakeTreeApi(self.REMOTE)
         self.uploads = []
         patches = [
-            mock.patch.object(ed, "HfApi", return_value=api),
+            mock.patch.object(ed, "HfApi", return_value=self.api),
             mock.patch.object(ed, "_download", return_value=True),
             mock.patch.object(
                 ed, "build_from_files",
@@ -233,6 +256,10 @@ class SyncPartialUploadTest(unittest.TestCase):
                           allow_partial_upload=True)
         self.assertEqual(len(self.uploads), 2)
         self.assertEqual(summary["months"], ["2026-11"])
+        self.assertEqual(
+            [c[1] for c in self.api.tree_calls],
+            ["parse", "catalog/month=2026-11",
+             "dictionary/backfill/month=2026-11"])
 
     def test_all_months_upload_is_allowed(self):
         summary = ed.sync("repo", ["2026-10", "2026-11"], self.tmp,
@@ -262,8 +289,7 @@ class SyncBackfillCatalogTest(unittest.TestCase):
     def test_backfill_catalog_is_passed_to_build(self):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, ignore_errors=True)
-        api = mock.MagicMock()
-        api.list_repo_files.return_value = list(self.REMOTE)
+        api = _FakeTreeApi(self.REMOTE)
         captured = {}
 
         def fake_build(label_paths, catalog_paths, out_path, summary_path):
@@ -280,6 +306,10 @@ class SyncBackfillCatalogTest(unittest.TestCase):
         self.assertEqual(len(captured["catalogs"]), 2)
         self.assertTrue(any("dictionary_backfill" in p
                             for p in captured["catalogs"]))
+        self.assertEqual(
+            [c[1] for c in api.tree_calls],
+            ["parse", "catalog/month=2026-11",
+             "dictionary/backfill/month=2026-11"])
 
 
 if __name__ == "__main__":

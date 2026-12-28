@@ -58,7 +58,7 @@ import pyarrow.parquet as pq
 from huggingface_hub import HfApi, hf_hub_download
 from huggingface_hub.errors import EntryNotFoundError
 
-from .hf_sync import _with_retry
+from .hf_sync import _with_retry, list_files
 
 DEFAULT_REPO = "Yoshi-Dai/financial-lakehouse-v2"
 DICT_PATH_IN_REPO = "dictionary/extension_elements.parquet"
@@ -318,11 +318,9 @@ def sync(repo, months, work_dir, upload=False, allow_partial_upload=False):
     エラーで止める (部分月の内容で辞書全体が縮むのを防ぐ)。
     """
     api = HfApi()
-    remote = _with_retry(
-        "list_repo_files",
-        lambda: api.list_repo_files(repo, repo_type="dataset"))
+    parse_files = list_files(api, repo, "parse")
     all_label_paths = sorted(
-        p for p in remote
+        p for p in parse_files
         if p.startswith("parse/month=")
         and p.endswith("/extension_labels.jsonl"))
     available_months = sorted(
@@ -345,6 +343,16 @@ def sync(repo, months, work_dir, upload=False, allow_partial_upload=False):
             f" 対象月: {sorted(set(months))} / 実在する全月:"
             f" {available_months}")
 
+    label_months = sorted(
+        {p.split("/")[1].split("=", 1)[1] for p in label_paths})
+    catalog_prefixes = [
+        prefix
+        for month in label_months
+        for prefix in (f"catalog/month={month}",
+                       f"dictionary/backfill/month={month}")
+    ]
+    remote_catalogs = set(list_files(api, repo, *catalog_prefixes))
+
     local_labels = []
     local_catalogs = []
     for path in label_paths:
@@ -354,7 +362,7 @@ def sync(repo, months, work_dir, upload=False, allow_partial_upload=False):
             raise SystemExit(f"取得できませんでした: {path}")
         local_labels.append(local)
         catalog_path = f"catalog/month={month}/ledger.jsonl"
-        if catalog_path in remote:
+        if catalog_path in remote_catalogs:
             local_cat = os.path.join(
                 work_dir, "inputs", catalog_path.replace("/", "_"))
             if _download(api, repo, catalog_path, local_cat):
@@ -365,7 +373,7 @@ def sync(repo, months, work_dir, upload=False, allow_partial_upload=False):
         # 実観測の行がある書類では合成行は使われない。
         backfill_catalog_path = \
             f"dictionary/backfill/month={month}/catalog.jsonl"
-        if backfill_catalog_path in remote:
+        if backfill_catalog_path in remote_catalogs:
             local_bf = os.path.join(
                 work_dir, "inputs",
                 backfill_catalog_path.replace("/", "_"))

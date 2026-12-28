@@ -54,7 +54,7 @@ from huggingface_hub.errors import EntryNotFoundError
 from .batch import load_index_rows
 from .discovery import (EdinetClient, EdinetError, JsonlLedger,
                         _acq_key, catalog_row, raw_path, sha256_bytes)
-from .hf_sync import _with_retry
+from .hf_sync import _with_retry, list_files
 
 DEFAULT_REPO = "Yoshi-Dai/financial-lakehouse-v2"
 SOURCE_KIND = "edinet_api"
@@ -129,10 +129,8 @@ def _download_if_exists(api, repo, path_in_repo, local_path):
     return True
 
 
-def _remote_files(api, repo):
-    return set(_with_retry(
-        "list_repo_files",
-        lambda: api.list_repo_files(repo, repo_type="dataset")))
+def _remote_files(api, repo, *prefixes):
+    return set(list_files(api, repo, *prefixes))
 
 
 def _upload_file(api, repo, local_path, path_in_repo, message):
@@ -176,7 +174,12 @@ def run_acquire(index_path, work_dir, repo=DEFAULT_REPO, client=None,
         "list_failures": [], "stopped_early": False,
         "acquired_doc_ids": [], "failed_doc_ids": [],
     }
-    remote = _remote_files(api, repo)
+    target_dirs = sorted({
+        os.path.dirname(raw_path(
+            dict(catalog_doc_from_index(row), docID=row["doc_id"]), "zip"))
+        for row in targets
+    })
+    remote = _remote_files(api, repo, *target_dirs) if target_dirs else set()
 
     # 提出日ごとに一覧を取得し、書類目録の行の源泉にする。
     # 失敗した日は索引由来の行で代用する (理由はサマリに残す)。
@@ -289,7 +292,7 @@ def run_acquire(index_path, work_dir, repo=DEFAULT_REPO, client=None,
         for rel_dir, local_dir in sorted(staged_dirs.items()):
             _upload_folder(api, repo, local_dir, rel_dir,
                            "backfill-missing: raw zip")
-            remote_now = _remote_files(api, repo)
+            remote_now = _remote_files(api, repo, rel_dir)
             confirmed = [e for e in pending_ok
                          if os.path.dirname(e["path"]) == rel_dir
                          and e["path"] in remote_now]
@@ -299,7 +302,9 @@ def run_acquire(index_path, work_dir, repo=DEFAULT_REPO, client=None,
             if confirmed:
                 push_acquisition_ledger()
         if pending_ok:
-            remote_after = _remote_files(api, repo)
+            pending_dirs = sorted(
+                {os.path.dirname(e["path"]) for e in pending_ok})
+            remote_after = _remote_files(api, repo, *pending_dirs)
             for entry in pending_ok:
                 if entry["path"] in remote_after:
                     acq.append(entry)
