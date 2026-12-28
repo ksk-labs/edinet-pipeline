@@ -1049,23 +1049,16 @@ class Diag2Test(unittest.TestCase):
 
 
 class Issue104FixTest(SyncEndToEndTest):
-    def test_resume_on_unique_constraint_failure(self):
-        run_sync(self.work_dir, client=self.fake.client())
-        orig_call = self.fake.call
-        calls = {"count": 0}
-        def failing_call(method, path, body=None):
-            if method == "POST" and body and 'INSERT INTO "companies"' in body.get("sql", ""):
-                calls["count"] += 1
-                if calls["count"] == 1:
-                    raise D1Error("UNIQUE constraint failed: companies.internal_id")
-            return orig_call(method, path, body)
-        
+    def _append_new_companies(self, new_ids):
         cache_dir = os.path.join(self.work_dir, "cache")
-        companies = pq.read_table(
-            os.path.join(cache_dir, "master_companies.parquet")).to_pylist()
-        companies[0]["status"] = "inactive"
+        path = os.path.join(cache_dir, "master_companies.parquet")
+        table = pq.read_table(path)
+        rows = table.to_pylist()
+        template = dict(rows[0])
+        for cid in new_ids:
+            rows.append(dict(template, internal_id=cid))
         write_parquet(cache_dir, "master/companies.parquet",
-                      pa.Table.from_pylist(companies))
+                      pa.Table.from_pylist(rows, schema=table.schema))
         state_path = os.path.join(self.work_dir, "sync_state.json")
         with open(state_path, encoding="utf-8") as f:
             state = json.load(f)
@@ -1073,6 +1066,95 @@ class Issue104FixTest(SyncEndToEndTest):
         with open(state_path, "w", encoding="utf-8") as f:
             json.dump(state, f)
 
-        report = run_sync(self.work_dir, client=D1Client(failing_call, "acct", "dbid", retry_base_delay_s=0))
-        self.assertIn(report["status"], ("complete", "partial"))
+    def _mirror_company_ids(self):
+        conn = sqlite3.connect(os.path.join(self.work_dir, "mirror.sqlite"))
+        try:
+            return [r[0] for r in conn.execute(
+                'SELECT internal_id FROM "companies" ORDER BY internal_id')]
+        finally:
+            conn.close()
+
+    def test_insert_batch_constraint_retries_per_row(self):
+        run_sync(self.work_dir, client=self.fake.client())
+        self._append_new_companies([4, 5])
+        orig_call = self.fake.call
+        insert_calls = []
+
+        def failing_call(method, path, body=None):
+            sql = (body or {}).get("sql", "")
+            if method == "POST" and 'INSERT OR REPLACE INTO "companies"' in sql:
+                insert_calls.append(sql)
+                if len(insert_calls) == 1:
+                    return 400, {"success": False, "errors": [
+                        {"code": 7500,
+                         "message": "UNIQUE constraint failed: companies.internal_id"}]}
+            return orig_call(method, path, body)
+
+        report = run_sync(
+            self.work_dir,
+            client=D1Client(failing_call, "acct", "dbid", retry_base_delay_s=0))
+        self.assertEqual(len(insert_calls), 3)
+        self.assertEqual(report["status"], "complete")
+        self.assertTrue(report["complete"])
+        self.assertEqual(
+            sorted(r["internal_id"] for r in self.fake.rows("companies")),
+            [1, 2, 3, 4, 5])
+        self.assertEqual(self._mirror_company_ids(), [1, 2, 3, 4, 5])
+
+    def test_per_row_retry_propagates_daily_limit_without_mirror_drift(self):
+        run_sync(self.work_dir, client=self.fake.client())
+        self._append_new_companies([4, 5])
+        orig_call = self.fake.call
+        insert_calls = []
+
+        def failing_call(method, path, body=None):
+            sql = (body or {}).get("sql", "")
+            if method == "POST" and 'INSERT OR REPLACE INTO "companies"' in sql:
+                insert_calls.append(sql)
+                if len(insert_calls) == 1:
+                    return 400, {"success": False, "errors": [
+                        {"code": 7500,
+                         "message": "UNIQUE constraint failed: companies.internal_id"}]}
+                if len(insert_calls) == 3:
+                    return 400, {"success": False, "errors": [
+                        {"code": 7500,
+                         "message": "free tier daily row write limit exceeded"}]}
+            return orig_call(method, path, body)
+
+        report = run_sync(
+            self.work_dir,
+            client=D1Client(failing_call, "acct", "dbid", retry_base_delay_s=0))
+        self.assertEqual(report["status"], "partial")
+        self.assertFalse(report["complete"])
+        self.assertEqual(report["stop_reason"], "d1_daily_write_limit")
+        self.assertEqual(
+            sorted(r["internal_id"] for r in self.fake.rows("companies")),
+            [1, 2, 3, 4])
+        self.assertEqual(self._mirror_company_ids(), [1, 2, 3, 4])
+
+    def test_per_row_retry_propagates_other_d1_error_without_mirror_drift(self):
+        run_sync(self.work_dir, client=self.fake.client())
+        self._append_new_companies([4, 5])
+        orig_call = self.fake.call
+        insert_calls = []
+
+        def failing_call(method, path, body=None):
+            sql = (body or {}).get("sql", "")
+            if method == "POST" and 'INSERT OR REPLACE INTO "companies"' in sql:
+                insert_calls.append(sql)
+                if len(insert_calls) == 1:
+                    return 400, {"success": False, "errors": [
+                        {"code": 7500,
+                         "message": "UNIQUE constraint failed: companies.internal_id"}]}
+                if len(insert_calls) == 3:
+                    return 400, {"success": False, "errors": [
+                        {"code": 7500,
+                         "message": "SQLITE_TOOBIG: string or blob too big"}]}
+            return orig_call(method, path, body)
+
+        with self.assertRaises(D1Error):
+            run_sync(
+                self.work_dir,
+                client=D1Client(failing_call, "acct", "dbid", retry_base_delay_s=0))
+        self.assertNotIn(5, self._mirror_company_ids())
 

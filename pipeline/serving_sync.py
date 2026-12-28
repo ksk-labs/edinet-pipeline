@@ -858,26 +858,22 @@ def _apply_table(client, ledger, conn, spec, diff):
         try:
             _, written = client.query(sql)
         except D1Error as exc:
-            # 既に対象行が D1 に適用済み（部分適用の途中で例外や中断が起き、
-            # ミラーへ未反映だが D1 には書き込まれていた場合など）で
-            # 主キー衝突（SQLITE_CONSTRAINT または UNIQUE constraint failed）
-            # が起きた場合は、バッチ内の各行を個別に INSERT OR REPLACE するか
-            # 既存行のハッシュと照合して安全にミラーへ取り込むことで
-            # 再開不能になるのを防ぐ。
-            if "UNIQUE constraint failed" in str(exc) or "SQLITE_CONSTRAINT" in str(exc):
-                written = 0
-                for row in taken:
-                    try:
-                        _, w = client.query(insert_sql(spec, [row]))
-                        written += w
-                    except D1Error:
-                        pass
-                    _mirror_upsert(conn, spec, row)
-                ledger.add(written)
-                applied += len(taken)
-                pending = pending[len(taken):]
-                continue
-            raise
+            if isinstance(exc, D1DailyLimitError) or (
+                    "UNIQUE constraint failed" not in str(exc)
+                    and "SQLITE_CONSTRAINT" not in str(exc)):
+                raise
+            # 制約衝突で束 INSERT が失敗した場合は行単位で再送する。
+            # 上限到達やその他の D1Error は握りつぶさず伝播させ、
+            # 未適用の行をミラーへ反映しない。
+            for row in taken:
+                if factor > ledger.remaining():
+                    return applied, True
+                _, w = client.query(insert_sql(spec, [row]))
+                ledger.add(w)
+                _mirror_upsert(conn, spec, row)
+                applied += 1
+            pending = pending[len(taken):]
+            continue
         ledger.add(written)
         for row in taken:
             _mirror_upsert(conn, spec, row)
