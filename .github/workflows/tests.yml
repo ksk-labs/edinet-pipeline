@@ -82,7 +82,7 @@ jobs:
           }
           capture_expect_200 "meta-get" "/v1/meta"
           capture_expect_200 "companies-search" "/v1/companies?q=%E3%82%A2%E3%83%AB%E3%83%95%E3%82%A1"
-          capture_expect_200 "company-detail" "/v1/companies/999"
+          capture_expect_200 "company-detail" "/v1/companies/1"
           capture_expect_200 "screen-roe" "/v1/screen?indicator=roe"
       - name: Cleanup serving API harness
         if: always()
