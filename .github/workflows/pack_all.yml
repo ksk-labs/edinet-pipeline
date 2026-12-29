@@ -51,7 +51,15 @@ jobs:
           url = 'https://huggingface.co/api/datasets/Yoshi-Dai/financial-lakehouse-v2/tree/main/packs/index?recursive=true'
           data = json.load(urllib.request.urlopen(url, timeout=60))
           pre = f'packs/index/{kind}-'
-          done = {x['path'][len(pre):-6] for x in data if x['path'].startswith(pre)}
+          indexed = {x['path'][len(pre):-6] for x in data if x['path'].startswith(pre)}
+          url2 = f'https://huggingface.co/api/datasets/Yoshi-Dai/financial-lakehouse-v2/tree/main/packs/{kind}?recursive=true'
+          data2 = json.load(urllib.request.urlopen(url2, timeout=60))
+          packed = set()
+          for x in data2:
+              parts = x['path'].split('/')
+              if len(parts) == 5 and parts[4] == 'month.tar':
+                  packed.add(parts[2] + '-' + parts[3])
+          done = indexed & packed
           y, m = map(int, start.split('-')); y2, m2 = map(int, end.split('-')); months = []
           while (y, m) <= (y2, m2):
               mo = f'{y}-{m:02d}'
@@ -74,7 +82,7 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
-      max-parallel: 8
+      max-parallel: 4
       matrix:
         month: ${{ fromJSON(needs.plan.outputs.months) }}
     steps:
