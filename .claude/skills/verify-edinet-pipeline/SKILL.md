@@ -12,6 +12,13 @@ description: "edinet-pipeline の提供層読み取り専用 HTTP API（workers/
 
 ## Launch
 
+実行環境の前提:
+
+- **Node.js:** 22.13 以降または 24（`node:sqlite` をフラグなしで使用するため。CI の `.github/workflows/tests.yml` の `verify` ジョブは `node-version: "22"` を使用）。
+- **Python:** 3.12（`venv` モジュール付き。CI の `verify` ジョブは `python-version: "3.12"` を使用）。
+
+### 1. 提供層 API（隔離インスタンス）の起動
+
 提供層 API を隔離インスタンスとして起動する。空の状態ディレクトリに使い捨て SQLite DB（`pipeline/serving_sync.py` と同じ 9 表スキーマ）を作成・シードし、`GET /v1/meta` が期待の `snapshot_date` と全表件数で HTTP 200 を返すまで待機してから戻る。
 
 ```bash
@@ -32,15 +39,26 @@ RUN_ID="run-$(date +%Y%m%d-%H%M%S)-$$"
 - `--artifacts-dir DIR`: 証跡ディレクトリを上書き（環境変数 `EDINET_VERIFY_ARTIFACTS_DIR` でもベースを指定可）
 - `--port N`: 固定ポートを使う場合（既定 `0` = 自動割り当て）
 
-副サーフェス（Python CLI）には常駐サーバはない。確認前に `.claude/skills/verify-edinet-pipeline/helpers/run_checks.sh worker` / `guard` / `stdlib` を実行する（`all` は `requirements.txt` の `lxml==6.1.3`・`pyarrow==26.0.1`・`huggingface_hub==2.4.0`・`pyyaml==6.0.3` が導入済みの環境で実行する）。
+### 2. Python 仮想環境（venv）の作成と依存インストール
 
-`pipeline.cli` による 1 書類ローカル変換を隔離環境で確認するには、依存導入済みの Python を指定して `helpers/run_cli_sample.py` を実行する（入力の最小 XBRL tar と `jobs.csv` を一時ディレクトリへ作り、変換→冪等再実行→出力削除まで自動実行する）。
+副サーフェス（Python CLI）には常駐サーバはない。`helpers/run_checks.sh worker` / `guard` / `stdlib` は追加パッケージ不要だが、`helpers/run_checks.sh all` と `helpers/run_cli_sample.py` には `requirements.txt`（`lxml==6.1.3`・`pyarrow==26.0.1`・`huggingface_hub==2.4.0`・`pyyaml==6.0.3`）が必要。リポジトリ外に venv を作って導入する（CI の `verify` ジョブと同じ手順）。
+
+```bash
+VENV_DIR="${TMPDIR:-/tmp}/edinet-verify-venv"
+python3 -m venv "$VENV_DIR"
+"$VENV_DIR/bin/pip" install -r requirements.txt
+PYTHON_BIN="$VENV_DIR/bin/python"
+```
+
+`pipeline.cli` による 1 書類ローカル変換を隔離環境で確認するには、上の `$PYTHON_BIN` を指定して `helpers/run_cli_sample.py` を実行する（入力の最小 XBRL tar と `jobs.csv` を一時ディレクトリへ作り、変換→冪等再実行→出力削除まで自動実行する）。
 
 ```bash
 PYTHONDONTWRITEBYTECODE=1 "$PYTHON_BIN" -B \
   .claude/skills/verify-edinet-pipeline/helpers/run_cli_sample.py \
   --run-id "$RUN_ID"
 ```
+
+`serving_harness.mjs capture` は負系（`204` / `400` / `404` / `405`）も記録できるよう非 200 応答では終了コード `0` を返す。CI の `verify` ジョブでは正常系ルートに対して `status === 200` を明示的に検査し、200 以外なら失敗させる。
 
 ## Doctor
 
