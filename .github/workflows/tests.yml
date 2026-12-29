@@ -38,8 +38,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       RUN_ID: ci-${{ github.run_id }}-${{ github.run_attempt }}
-      EDINET_VERIFY_ARTIFACTS_DIR: ${{ runner.temp }}/edinet-verify-artifacts
-      VENV_DIR: ${{ runner.temp }}/edinet-verify-venv
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -50,9 +48,11 @@ jobs:
           node-version: "22"
       - name: Create venv and install dependencies
         run: |
-          python3 -m venv "$VENV_DIR"
-          "$VENV_DIR/bin/pip" install -r requirements.txt
+          python3 -m venv "$RUNNER_TEMP/edinet-verify-venv"
+          "$RUNNER_TEMP/edinet-verify-venv/bin/pip" install -r requirements.txt
       - name: Launch serving API harness
+        env:
+          EDINET_VERIFY_ARTIFACTS_DIR: ${{ runner.temp }}/edinet-verify-artifacts
         run: |
           node .claude/skills/verify-edinet-pipeline/helpers/serving_harness.mjs \
             launch --run-id "$RUN_ID"
@@ -61,6 +61,8 @@ jobs:
           node .claude/skills/verify-edinet-pipeline/helpers/serving_harness.mjs \
             doctor --run-id "$RUN_ID"
       - name: Capture serving API responses and verify HTTP 200
+        env:
+          EDINET_VERIFY_ARTIFACTS_DIR: ${{ runner.temp }}/edinet-verify-artifacts
         run: |
           set -euo pipefail
           HARNESS=".claude/skills/verify-edinet-pipeline/helpers/serving_harness.mjs"
@@ -84,11 +86,15 @@ jobs:
           capture_expect_200 "screen-roe" "/v1/screen?indicator=roe"
       - name: Cleanup serving API harness
         if: always()
+        env:
+          EDINET_VERIFY_ARTIFACTS_DIR: ${{ runner.temp }}/edinet-verify-artifacts
         run: |
           node .claude/skills/verify-edinet-pipeline/helpers/serving_harness.mjs \
             cleanup --run-id "$RUN_ID"
       - name: Run pipeline CLI sample conversion
+        env:
+          EDINET_VERIFY_ARTIFACTS_DIR: ${{ runner.temp }}/edinet-verify-artifacts
         run: |
-          PYTHONDONTWRITEBYTECODE=1 "$VENV_DIR/bin/python" -B \
+          PYTHONDONTWRITEBYTECODE=1 "$RUNNER_TEMP/edinet-verify-venv/bin/python" -B \
             .claude/skills/verify-edinet-pipeline/helpers/run_cli_sample.py \
             --run-id "$RUN_ID"
