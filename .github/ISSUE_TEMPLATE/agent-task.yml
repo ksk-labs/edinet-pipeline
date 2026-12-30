@@ -4,6 +4,14 @@ title: "fix: "
 labels: ["ready-for-agent"]
 body:
   - type: textarea
+    id: kind
+    attributes:
+      label: 種別宣言行
+      description: "そのまま変更せず送信してください（docs/agents/issue-tracker.md の規則により、行全体が「種別: チケット」または「種別: 仕様」である必要があります）"
+      value: "種別: チケット"
+    validations:
+      required: true
+  - type: textarea
     id: symptom
     attributes:
       label: 症状と実測
