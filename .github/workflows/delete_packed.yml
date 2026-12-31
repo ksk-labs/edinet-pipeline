@@ -1,0 +1,106 @@
+name: delete_packed
+
+# 月次包みへ詰め済みの個別ファイルを月ごとに削除するワークフロー。
+# 索引に含まれサイズも一致するものだけを消し、包み・索引と
+# 索引に無い分は残す。再実行は冪等で、続きから進む。
+# 既定は一覧のみ (dry-run) で、execute=true のときだけ削除する。
+# 前提: 包みと元の全件照合が済み、ユーザーの確認が得られていること
+# (docs/2026-12-26-hf-pack-design.md)。
+
+on:
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: "対象の種別"
+        required: true
+        type: choice
+        options:
+          - raw
+          - statements-doc
+      start_month:
+        description: "開始月 YYYY-MM"
+        required: true
+        type: string
+      end_month:
+        description: "終了月 YYYY-MM"
+        required: true
+        type: string
+      execute:
+        description: "実際に削除するか (false は一覧のみ)"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: delete-packed-${{ inputs.kind }}
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      months: ${{ steps.plan.outputs.months }}
+    steps:
+      - name: Plan months
+        id: plan
+        env:
+          START: ${{ inputs.start_month }}
+          END: ${{ inputs.end_month }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+          start, end = os.environ['START'], os.environ['END']
+          y, m = map(int, start.split('-')); y2, m2 = map(int, end.split('-'))
+          months = []
+          while (y, m) <= (y2, m2):
+              months.append(f'{y}-{m:02d}')
+              m += 1
+              if m > 12:
+                  y += 1; m = 1
+          print('months', len(months), months)
+          with open(os.environ['GITHUB_OUTPUT'], 'a') as f:
+              f.write('months=' + json.dumps(months) + '\n')
+          PY
+
+  delete:
+    needs: plan
+    if: needs.plan.outputs.months != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        month: ${{ fromJSON(needs.plan.outputs.months) }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Delete packed month
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          KIND: ${{ inputs.kind }}
+          MONTH: ${{ matrix.month }}
+          EXECUTE: ${{ inputs.execute }}
+        run: |
+          set -euo pipefail
+          mkdir -p work
+          args=()
+          if [ "$EXECUTE" = "true" ]; then args+=(--execute); fi
+          python -m pipeline.delete_packed --kind "$KIND" --month "$MONTH" \
+            "${args[@]}" | tee work/delete-packed.json
+          {
+            echo "## delete_packed $KIND $MONTH"
+            echo '```json'
+            cat work/delete-packed.json
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
