@@ -48,7 +48,17 @@
 
 - 包み1ファイルの大きさ: raw月平均約3.7GB。HFの1ファイル上限と
   アップロード時間は移行実施時に実測し、超える月は分割する。
-- 上書きと新規追加を混ぜたコミットの挙動は未確認。
+- 上書きと新規追加を混ぜたコミットの挙動: **実測確認済み（2026-12-31）**。
+  - 実行: https://github.com/ksk-labs/edinet-pipeline/actions/runs/52918308839
+  - 対象: 事前作成した非公開検証用 dataset repo `Yoshi-Dai/edinet-pack-verify-scratch`（本番 `Yoshi-Dai/financial-lakehouse-v2` には一切触れていない）。
+  - 合格（4/5 ケース）:
+    - `seed_pack` (2.784s): 初期パック・索引コミット、`verify="full"` と読み戻し SHA-256 一致。
+    - `mixed_pack_overwrite_and_new_extras` (3.735s): 単一 `HfPackStore.commit` で既存の `packs/raw/2026/11/01.tar`・`packs/index/raw-2026-11.jsonl` の上書きと新規 `verify/2026-11/ledger.jsonl`・`verify/2026-11/summary.json` の追加を同時実行し、`verify="full"` と `m1`(v2)・`m2`(new)・`ledger`・`summary` 全件の SHA-256 一致を確認。
+    - `mixed_repo_overwrite_and_add` (0.678s): `HfPackRepository.commit` で `ledger.jsonl` 上書きと新規 `extra2.json` 追加を同時実行し、双方の SHA-256 一致を確認。
+    - `conflict_fail_closed` (0.999s): `overwrite=False` 競合時に `PackMemberConflictError` を送出し、遠隔 `m1` が不変であることを確認。
+  - ケース5観測（`no_changes_idempotent`, 0.175s）: 同一バイト列（`verify/2026-11/extra2.json`）の再コミット時、実 HF は 4xx の `"no-changes"` エラーではなく正常成功（`outcome="committed"`, `hf_error=null`）を返した。検証スクリプトが `"no_changes"` を厳格に要求したため終了コード 1 となったが、運用上の障害ではない（`HfPackRepository.commit` は通常成功と 4xx `"no-changes"` の両方を冪等に許容する）。
+  - 後始末: 作成した5ファイルは `CommitOperationDelete` で全件削除済み（`files_deleted: true`, `files_cleanup_error: null`）。事前作成 repo 自体はオーナーによる手動削除のため残置。
+  - PR #132/#133 で追加した一時検証ワークフロー・スクリプト・テスト3ファイルは本 PR で削除済み。
 
 ## 本塊の実装（2026-12-26、ローカル実装とテストまで）
 
