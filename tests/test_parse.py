@@ -20,8 +20,10 @@ from unittest import mock
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-from pipeline import hf_sync, parse
+from pipeline import hf_sync, pack, parse
 from pipeline.batch import SILVER_SCHEMA
+from pipeline.pack_store import HfPackStore
+from tests.fake_pack_repo import InMemoryPackRepository
 
 
 def _row(doc_id, submit_at, superseded_by=None, is_correction=False,
@@ -345,6 +347,97 @@ class FailureStreaksTest(unittest.TestCase):
         ]}
         streaks = parse.failure_streaks(ledgers)
         self.assertEqual(streaks, {"A": 1, "B": 0})
+
+
+class FetchRawTest(unittest.TestCase):
+    """_fetch_raw の HfPackStore 境界テスト (InMemoryPackRepository 使用)。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+
+    def _seed_raw_pack(self, repo, period, members, *, revision=None):
+        pack_path = pack.pack_path("raw", period)
+        index_path = pack.index_path("raw", period[:7])
+        blob, rows = pack.build_pack(members, pack_path)
+        repo.set_file(pack_path, blob, revision=revision)
+        repo.set_file(index_path, pack.index_bytes(rows), revision=revision)
+        return pack_path, index_path
+
+    def test_unpacked_hit_skips_pack_index(self):
+        path = "raw/edinet/2026/11/16/zip/D1.zip"
+        repo = InMemoryPackRepository({path: b"PK unpacked"})
+        store = HfPackStore("fake/repo", work_dir=self.tmp, storage=repo)
+        local = parse._fetch_raw("fake/repo", path, self.tmp, store=store)
+        with open(local, "rb") as f:
+            self.assertEqual(f.read(), b"PK unpacked")
+        self.assertEqual(repo.range_calls, [])
+        self.assertEqual(
+            [p for p, _rev, _force in repo.download_calls], [path])
+
+    def test_falls_back_to_pack_and_reuses_index_cache(self):
+        p1 = "raw/edinet/2026/11/16/zip/D1.zip"
+        p2 = "raw/edinet/2026/11/16/zip/D2.zip"
+        repo = InMemoryPackRepository()
+        _pack_path, idx_path = self._seed_raw_pack(
+            repo, "2026-11-16", {p1: b"zip-1", p2: b"zip-2"})
+        store = HfPackStore("fake/repo", work_dir=self.tmp, storage=repo)
+
+        l1 = parse._fetch_raw("fake/repo", p1, self.tmp, store=store)
+        l2 = parse._fetch_raw("fake/repo", p2, self.tmp, store=store)
+        with open(l1, "rb") as f:
+            self.assertEqual(f.read(), b"zip-1")
+        with open(l2, "rb") as f:
+            self.assertEqual(f.read(), b"zip-2")
+        idx_downloads = [
+            p for p, _rev, _force in repo.download_calls if p == idx_path]
+        self.assertEqual(len(idx_downloads), 1)
+        self.assertEqual(len(repo.range_calls), 2)
+
+    def test_missing_raises_file_not_found(self):
+        path = "raw/edinet/2026/11/16/zip/MISSING.zip"
+        repo = InMemoryPackRepository()
+        store = HfPackStore("fake/repo", work_dir=self.tmp, storage=repo)
+        with self.assertRaises(FileNotFoundError):
+            parse._fetch_raw("fake/repo", path, self.tmp, store=store)
+
+    def test_pack_checksum_mismatch_fails_closed(self):
+        path = "raw/edinet/2026/11/16/zip/BAD.zip"
+        repo = InMemoryPackRepository()
+        self._seed_raw_pack(repo, "2026-11-16", {path: b"good-bytes"})
+        repo.range_override = lambda _p, _off, _sz, body: b"X" + body[1:]
+        store = HfPackStore("fake/repo", work_dir=self.tmp, storage=repo)
+        with self.assertRaises(ValueError):
+            parse._fetch_raw("fake/repo", path, self.tmp, store=store)
+        self.assertFalse(
+            os.path.exists(os.path.join(self.tmp, "BAD.zip")))
+
+    def test_pack_size_mismatch_fails_closed(self):
+        path = "raw/edinet/2026/11/16/zip/SHORT.zip"
+        repo = InMemoryPackRepository()
+        self._seed_raw_pack(repo, "2026-11-16", {path: b"good-bytes"})
+        repo.range_override = lambda _p, _off, _sz, body: body[:-1]
+        store = HfPackStore("fake/repo", work_dir=self.tmp, storage=repo)
+        with self.assertRaises(ValueError):
+            parse._fetch_raw("fake/repo", path, self.tmp, store=store)
+        self.assertFalse(
+            os.path.exists(os.path.join(self.tmp, "SHORT.zip")))
+
+    def test_revision_pinning_passed_through_store(self):
+        path = "raw/edinet/2026/11/16/zip/REV.zip"
+        rev = "rev-abc123"
+        repo = InMemoryPackRepository()
+        self._seed_raw_pack(repo, "2026-11-16", {path: b"rev-zip"},
+                            revision=rev)
+        store = HfPackStore(
+            "fake/repo", work_dir=self.tmp, revision=rev, storage=repo)
+        local = parse._fetch_raw("fake/repo", path, self.tmp, store=store)
+        with open(local, "rb") as f:
+            self.assertEqual(f.read(), b"rev-zip")
+        self.assertTrue(
+            all(r == rev for _p, r, _f in repo.download_calls))
+        self.assertTrue(
+            all(r == rev for _p, _o, _s, r in repo.range_calls))
 
 
 if __name__ == "__main__":

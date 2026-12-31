@@ -25,8 +25,10 @@ import pyarrow.parquet as pq
 from huggingface_hub.errors import EntryNotFoundError, HfHubHTTPError
 
 from pipeline import hf_sync, pack
+from pipeline.pack_store import HfPackStore
 from pipeline.statements import campaign, generator, textblock
 from pipeline.statements.extractors.common import safe_extract_zip
+from tests.fake_pack_repo import InMemoryPackRepository
 
 
 def _index_row(doc_id, **overrides):
@@ -1907,14 +1909,24 @@ class RunMonthTest(RunMonthTestBase, unittest.TestCase):
                 info.size = len(data)
                 tf.addfile(info, io.BytesIO(data))
         row = campaign.build_manifest([_index_row("OKDOC")])[0]
+        repo = InMemoryPackRepository()
+        store = HfPackStore(
+            campaign.V2_REPO, work_dir=self.work, storage=repo)
+        v1_calls = []
+
         def fake_download(repo_id, filename, local_dir, revision=None):
-            return None if repo_id == campaign.V2_REPO else tar_path
+            v1_calls.append((repo_id, filename, revision))
+            return tar_path
 
         with mock.patch.object(campaign, "_download_or_none",
                                side_effect=fake_download):
-            acquired = campaign.acquire_zips([row], self.work)
+            acquired = campaign.acquire_zips([row], self.work, store=store)
         path, source = acquired["OKDOC"]
         self.assertEqual(source, "v1_tar")
+        self.assertEqual(
+            v1_calls,
+            [(campaign.V1_REPO, "raw/edinet/2026/11/16.tar",
+              campaign.V1_REVISION)])
         with open(path, "rb") as fh:
             self.assertEqual(fh.read(), b"zip-OKDOC")
         self.assertFalse(os.path.exists(tar_path))
@@ -2082,9 +2094,12 @@ class ReviewFixTest(unittest.TestCase):
 
     def test_acquire_failures_are_isolated_with_reason_codes(self):
         row = campaign.build_manifest([_index_row("D1")])[0]
-        with mock.patch.object(campaign, "_download_or_none",
-                               side_effect=RuntimeError("boom")):
-            path, reason = campaign._acquire_direct(row, self.tmp)
+        repo = InMemoryPackRepository()
+        repo.download_errors["raw/edinet/2026/11/16/zip/D1.zip"] = \
+            RuntimeError("boom")
+        store = HfPackStore(
+            campaign.V2_REPO, work_dir=self.tmp, storage=repo)
+        path, reason = campaign._acquire_direct(row, self.tmp, store=store)
         self.assertIsNone(path)
         self.assertTrue(reason.startswith("E_ZIP_ACQUIRE:RuntimeError"))
         # tar が壊れていても理由コードで隔離される。
@@ -2098,10 +2113,15 @@ class ReviewFixTest(unittest.TestCase):
         self.assertEqual(acquired["D1"],
                          (None, "E_ZIP_MISSING:v1_tar+v2_raw"))
         # v2 raw (一次情報) があれば tar より優先される。
-        with mock.patch.object(campaign, "_acquire_direct",
-                               return_value=("/tmp/D1.zip", "v2_raw")):
-            acquired = campaign.acquire_zips([row], self.tmp)
-        self.assertEqual(acquired["D1"], ("/tmp/D1.zip", "v2_raw"))
+        raw_repo = InMemoryPackRepository(
+            {"raw/edinet/2026/11/16/zip/D1.zip": b"PK unpacked"})
+        raw_store = HfPackStore(
+            campaign.V2_REPO, work_dir=self.tmp, storage=raw_repo)
+        acquired = campaign.acquire_zips([row], self.tmp, store=raw_store)
+        path, source = acquired["D1"]
+        self.assertEqual(source, "v2_raw")
+        with open(path, "rb") as fh:
+            self.assertEqual(fh.read(), b"PK unpacked")
 
     def test_generate_one_isolates_configure_and_copy_failures(self):
         row = campaign.build_manifest([_index_row("D1")])[0]
@@ -2581,65 +2601,183 @@ class CommitRateLimitTest(unittest.TestCase):
 
 
 class PackDualReadTest(unittest.TestCase):
-    """個別ファイルが無い分を包み索引から補う二重読み。"""
+    """個別ファイルが無い分を包み索引から補う二重読み (HfPackStore 境界)。"""
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
 
-    def _index_file(self, kind, month, members, pack_path):
-        _blob, rows = pack.build_pack(members, pack_path)
-        local = os.path.join(self.tmp, f"{kind}-{month}.jsonl")
-        with open(local, "wb") as fh:
-            fh.write(pack.index_bytes(rows))
-        return local, {r["path"]: members[r["path"]] for r in rows}
+    def _seed_pack(self, repo, kind, period, members, *, revision=None):
+        pack_path = pack.pack_path(kind, period)
+        index_path = pack.index_path(kind, period[:7])
+        blob, rows = pack.build_pack(members, pack_path)
+        repo.set_file(pack_path, blob, revision=revision)
+        repo.set_file(index_path, pack.index_bytes(rows), revision=revision)
+        return pack_path, index_path
 
     def test_fill_missing_docs_from_pack(self):
         doc_path = "statements/doc/2026-11/OKDOC.json"
         body = b'{"doc_id":"OKDOC"}'
-        index_local, bodies = self._index_file(
-            "statements-doc", "2026-11", {doc_path: body},
-            "packs/statements-doc/2026/11/month.tar")
-
-        def download(repo_id, filename, local_dir, revision=None):
-            return index_local if filename.startswith("packs/index/") \
-                else None
-
-        def fetch_member(repo, row, revision=None, token=None):
-            self.assertEqual(row["sha256"], pack.sha256_bytes(body))
-            return bodies[row["path"]]
+        rev = "rev-fixed-1"
+        repo = InMemoryPackRepository()
+        _pack_path, idx_path = self._seed_pack(
+            repo, "statements-doc", "2026-11", {doc_path: body},
+            revision=rev)
+        store = HfPackStore(
+            campaign.V2_REPO, work_dir=self.tmp, revision=rev, storage=repo)
         root = os.path.join(self.tmp, "aggregate-input")
-        with mock.patch.object(campaign, "_download_or_none",
-                               side_effect=download), \
-                mock.patch.object(pack, "fetch_member",
-                                  side_effect=fetch_member):
-            remaining = campaign._fill_missing_docs(
-                [doc_path, "statements/doc/2026-11/NONE.json"],
-                root, self.tmp)
+        remaining = campaign._fill_missing_docs(
+            [doc_path, "statements/doc/2026-11/NONE.json"],
+            root, self.tmp, revision=rev, store=store)
         self.assertEqual(remaining, ["statements/doc/2026-11/NONE.json"])
         with open(os.path.join(root, doc_path), "rb") as fh:
             self.assertEqual(fh.read(), body)
+        # prefer_unpacked=False のため個別ファイルは取得し直さず索引だけ1回引く。
+        self.assertEqual(repo.download_calls, [(idx_path, rev, False)])
+        self.assertTrue(
+            all(r == rev for _p, _o, _s, r in repo.range_calls))
+
+    def test_fill_missing_docs_checksum_mismatch_fails_closed(self):
+        doc_path = "statements/doc/2026-11/BAD.json"
+        repo = InMemoryPackRepository()
+        self._seed_pack(
+            repo, "statements-doc", "2026-11", {doc_path: b'{"ok":true}'})
+        repo.range_override = lambda _p, _o, _s, body: b"X" + body[1:]
+        store = HfPackStore(
+            campaign.V2_REPO, work_dir=self.tmp, storage=repo)
+        root = os.path.join(self.tmp, "aggregate-input")
+        with self.assertRaises(ValueError):
+            campaign._fill_missing_docs(
+                [doc_path], root, self.tmp, store=store)
+        self.assertFalse(os.path.exists(os.path.join(root, doc_path)))
 
     def test_acquire_direct_falls_back_to_raw_pack(self):
         row = campaign.build_manifest([_index_row("D1")])[0]
         zip_path = "raw/edinet/2026/11/16/zip/D1.zip"
-        index_local, bodies = self._index_file(
-            "raw", "2026-11", {zip_path: b"PK packed"},
-            "packs/raw/2026/11/16.tar")
-
-        def download(repo_id, filename, local_dir, revision=None):
-            return index_local if filename.startswith("packs/index/") \
-                else None
-        with mock.patch.object(campaign, "_download_or_none",
-                               side_effect=download), \
-                mock.patch.object(
-                    pack, "fetch_member",
-                    side_effect=lambda repo, r, revision=None,
-                    token=None: bodies[r["path"]]):
-            path, source = campaign._acquire_direct(row, self.tmp)
+        repo = InMemoryPackRepository()
+        self._seed_pack(
+            repo, "raw", "2026-11-16", {zip_path: b"PK packed"})
+        store = HfPackStore(
+            campaign.V2_REPO, work_dir=self.tmp, storage=repo)
+        path, source = campaign._acquire_direct(row, self.tmp, store=store)
         self.assertEqual(source, "v2_raw_pack")
         with open(path, "rb") as fh:
             self.assertEqual(fh.read(), b"PK packed")
+
+    def test_acquire_direct_prefers_unpacked_over_pack(self):
+        row = campaign.build_manifest([_index_row("D1")])[0]
+        zip_path = "raw/edinet/2026/11/16/zip/D1.zip"
+        repo = InMemoryPackRepository({zip_path: b"PK unpacked"})
+        self._seed_pack(
+            repo, "raw", "2026-11-16", {zip_path: b"PK packed"})
+        store = HfPackStore(
+            campaign.V2_REPO, work_dir=self.tmp, storage=repo)
+        path, source = campaign._acquire_direct(row, self.tmp, store=store)
+        self.assertEqual(source, "v2_raw")
+        with open(path, "rb") as fh:
+            self.assertEqual(fh.read(), b"PK unpacked")
+        self.assertEqual(repo.range_calls, [])
+
+    def test_acquire_zips_three_stage_fallback_order(self):
+        rows = campaign.build_manifest([
+            _index_row("U1"),
+            _index_row("P1"),
+            _index_row("T1"),
+            _index_row("M1"),
+        ])
+        repo = InMemoryPackRepository(
+            {"raw/edinet/2026/11/16/zip/U1.zip": b"from-unpacked"})
+        _pack_path, idx_path = self._seed_pack(
+            repo, "raw", "2026-11-16",
+            {"raw/edinet/2026/11/16/zip/P1.zip": b"from-pack"})
+        store = HfPackStore(
+            campaign.V2_REPO, work_dir=self.tmp, storage=repo)
+        tar_path = os.path.join(self.tmp, "day.tar")
+        with tarfile.open(tar_path, "w") as tf:
+            data = b"from-v1-tar"
+            info = tarfile.TarInfo("zip/T1.zip")
+            info.size = len(data)
+            tf.addfile(info, io.BytesIO(data))
+        v1_calls = []
+
+        def fake_download(repo_id, filename, local_dir, revision=None):
+            v1_calls.append((repo_id, filename, revision))
+            return tar_path
+
+        with mock.patch.object(campaign, "_download_or_none",
+                               side_effect=fake_download):
+            acquired = campaign.acquire_zips(rows, self.tmp, store=store)
+
+        self.assertEqual(acquired["U1"][1], "v2_raw")
+        self.assertEqual(acquired["P1"][1], "v2_raw_pack")
+        self.assertEqual(acquired["T1"][1], "v1_tar")
+        self.assertEqual(acquired["M1"], (None, "E_ZIP_MISSING:v1_tar+v2_raw"))
+        for doc_id, expected in (
+                ("U1", b"from-unpacked"),
+                ("P1", b"from-pack"),
+                ("T1", b"from-v1-tar")):
+            with open(acquired[doc_id][0], "rb") as fh:
+                self.assertEqual(fh.read(), expected)
+        self.assertEqual(
+            v1_calls,
+            [(campaign.V1_REPO, "raw/edinet/2026/11/16.tar",
+              campaign.V1_REVISION)])
+        idx_downloads = [
+            p for p, _rev, _force in repo.download_calls if p == idx_path]
+        self.assertEqual(len(idx_downloads), 1)
+
+    def test_rebuild_companies_falls_back_to_pack_and_reuses_index(self):
+        manifest = campaign.build_manifest([
+            _index_row("D1", edinet_code="E00001"),
+            _index_row("D2", edinet_code="E00001"),
+        ])
+        doc1 = AggregateTest()._doc("D1")
+        doc2 = AggregateTest()._doc("D2")
+        raw1 = json.dumps(doc1, ensure_ascii=False).encode("utf-8")
+        raw2 = json.dumps(doc2, ensure_ascii=False).encode("utf-8")
+        repo = InMemoryPackRepository()
+        _pack_path, idx_path = self._seed_pack(
+            repo, "statements-doc", "2026-11",
+            {
+                "statements/doc/2026-11/D1.json": raw1,
+                "statements/doc/2026-11/D2.json": raw2,
+            })
+        store = HfPackStore(
+            campaign.V2_REPO, work_dir=self.tmp, storage=repo)
+        entries = [
+            {"doc_id": "D1", "status": "ok",
+             "sha256": hashlib.sha256(raw1).hexdigest(),
+             "processed_at": "2026-11-17T00:00:00+00:00"},
+            {"doc_id": "D2", "status": "ok",
+             "sha256": hashlib.sha256(raw2).hexdigest(),
+             "processed_at": "2026-11-17T00:00:00+00:00"},
+        ]
+        with mock.patch.object(campaign, "_download_ledger_entries",
+                               return_value=entries):
+            files, companies = campaign._rebuild_companies(
+                {"E00001"}, manifest, self.tmp,
+                os.path.join(self.tmp, "out"), store=store)
+        self.assertEqual(len(files), 1)
+        self.assertEqual(
+            [d["doc_id"] for d in companies["E00001"]["documents"]],
+            ["D1", "D2"])
+        idx_downloads = [
+            p for p, _rev, _force in repo.download_calls if p == idx_path]
+        self.assertEqual(len(idx_downloads), 1)
+
+    def test_rebuild_companies_missing_raises_file_not_found(self):
+        manifest = campaign.build_manifest([_index_row("MISS")])
+        repo = InMemoryPackRepository()
+        store = HfPackStore(
+            campaign.V2_REPO, work_dir=self.tmp, storage=repo)
+        entries = [{"doc_id": "MISS", "status": "ok",
+                    "processed_at": "2026-11-17T00:00:00+00:00"}]
+        with mock.patch.object(campaign, "_download_ledger_entries",
+                               return_value=entries):
+            with self.assertRaises(FileNotFoundError):
+                campaign._rebuild_companies(
+                    {"E00001"}, manifest, self.tmp,
+                    os.path.join(self.tmp, "out"), store=store)
 
 
 class ShardingTest(unittest.TestCase):
@@ -3095,23 +3233,26 @@ class PartialFixCampaignTest(unittest.TestCase):
                 payload = b"zip-bytes"
                 info.size = len(payload)
                 tf.addfile(info, io.BytesIO(payload))
+            repo = InMemoryPackRepository()
+            store = HfPackStore(
+                campaign.V2_REPO, work_dir=tmp, storage=repo)
             downloads = []
 
             def fake_download(repo_id, filename, local_dir, revision=None):
-                downloads.append((repo_id, filename))
-                if repo_id == campaign.V2_REPO:
-                    return None
+                downloads.append((repo_id, filename, revision))
                 return tar_path
 
             with mock.patch.object(campaign, "_download_or_none",
                                    side_effect=fake_download):
-                acquired = campaign.acquire_zips([row], tmp)
+                acquired = campaign.acquire_zips([row], tmp, store=store)
             path, source = acquired["D1"]
             self.assertEqual(source, "v1_tar")
             with open(path, "rb") as fh:
                 self.assertEqual(fh.read(), b"zip-bytes")
-            self.assertIn(
-                (campaign.V1_REPO, "raw/edinet/2026/11/16.tar"), downloads)
+            self.assertEqual(
+                downloads,
+                [(campaign.V1_REPO, "raw/edinet/2026/11/16.tar",
+                  campaign.V1_REVISION)])
 
 
 class Stage2PartialGeneratorTest(unittest.TestCase):
