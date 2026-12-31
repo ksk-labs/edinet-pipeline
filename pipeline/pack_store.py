@@ -623,7 +623,9 @@ class HfPackStore:
 
     def _invalidate_index_cache(self, kind: PackKind, month: str) -> None:
         with self._index_lock:
-            self._index_cache.pop((kind, month, None), None)
+            self._index_cache.pop((kind, month, self._revision), None)
+            if self._revision is not None:
+                self._index_cache.pop((kind, month, None), None)
 
     def status(
         self, kind: PackKind, month: str, *, days: Iterable[str] = ()

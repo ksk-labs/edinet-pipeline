@@ -46,12 +46,11 @@ from datetime import date
 
 from huggingface_hub import HfApi
 
-from . import pack
 from .discovery import (ARTIFACTS, DEFAULT_REPO, EdinetClient, EdinetError,
                         _download_if_exists, _now, _upload_file,
                         ensure_lfs_patterns, raw_path, sha256_bytes)
-from .hf_sync import _with_retry
 from .ledger import JsonlLedger
+from .pack_store import HfPackRepository, HfPackStore
 
 _KIND_BY_NAME = {a[0]: a for a in ARTIFACTS}
 
@@ -118,9 +117,13 @@ def _key(entry):
 
 def run_reacquire(months, work_dir, repo=DEFAULT_REPO, client=None,
                   api=None, batch_docs=500, max_docs=None, kinds=None,
-                  time_budget_sec=None):
+                  time_budget_sec=None, storage=None, store=None):
     """対象月 (昇順) の全書類を再取得し、実行サマリ (dict) を返す。"""
     api = api or HfApi()
+    repo_client = storage if storage is not None else HfPackRepository(
+        repo, api=api)
+    pack_store = store if store is not None else HfPackStore(
+        repo, work_dir=work_dir, storage=repo_client)
     # 原形 (特に PDF) の LFS 追跡を汎用パターンに揃えてから上げる。
     # 揃っていないと .gitattributes の個別行が増え続け、やがて
     # 10 MiB を超えて raw の flush 自体が拒否される (discovery 参照)。
@@ -150,16 +153,6 @@ def run_reacquire(months, work_dir, repo=DEFAULT_REPO, client=None,
             open(ledger_local, "a", encoding="utf-8").close()
         ledger = JsonlLedger(ledger_local, _key)
         acq = JsonlLedger(acq_local, _key)
-        # 既存包み・索引の実在判定に使う遠隔一覧。対象月の包み・
-        # 索引だけを問い合わせ、全ファイル列挙はしない。flush で
-        # 上げた分はその場で足し、一覧にあるのに取得できない包み・
-        # 索引は上書きで部材を失わないよう例外で止める。
-        pack_paths = [pack.index_path("raw", month)] + [
-            pack.pack_path("raw", day) for day in _dates_of_month(month)]
-        remote = {info.path for info in _with_retry(
-            "get_paths_info",
-            lambda: api.get_paths_info(repo, pack_paths,
-                                       repo_type="dataset"))}
         pending_ok, pending_failed, staged_docs = [], [], 0
         packs_done = appended = False
         flush_failures_before = len(summary["flush_failures"])
@@ -172,59 +165,25 @@ def run_reacquire(months, work_dir, repo=DEFAULT_REPO, client=None,
         def upload_packs():
             """pending_ok を提出日ごとの包みと月次索引で上げる。
 
-            既存包みがある日は中身を引き継いで詰め直す (再開可能・
-            冪等)。索引は flush のたびに取り直して統合する。遠隔
-            一覧にある包み・索引を取得できない場合は例外を出し、
-            新規分だけの上書きで既存部材・索引行を失わない。
+            v1 (二次情報) から一次情報への意図的な差し替えのため、
+            overwrite=True を明示して HfPackStore.commit へ委譲する。
+            既存包み・索引の引き継ぎ統合、取得不能時の fail-closed、
+            409/412 競合時の再取得・再統合、実在検証は store 側が担う。
             """
-            index_repo_path = pack.index_path("raw", month)
-            index_local = os.path.join(state_dir, "pack-index.jsonl")
-            index_rows = []
-            if _download_if_exists(api, repo, index_repo_path,
-                                   index_local):
-                with open(index_local, "rb") as f:
-                    index_rows = pack.parse_index(f.read())
-            elif index_repo_path in remote:
-                raise RuntimeError(
-                    "existing pack index listed but not downloadable: "
-                    f"{index_repo_path}")
             days = sorted({e["path"].split("/")[2] + "-"
                            + e["path"].split("/")[3] + "-"
                            + e["path"].split("/")[4]
                            for e in pending_ok})
             for day in days:
-                pack_repo_path = pack.pack_path("raw", day)
-                members = {}
-                existing_local = os.path.join(
-                    stage_dir, f"existing-{day}.tar")
-                if _download_if_exists(api, repo, pack_repo_path,
-                                       existing_local):
-                    members = pack.extract_pack_file(
-                        existing_local,
-                        os.path.join(stage_dir, f"existing-{day}"))
-                elif pack_repo_path in remote:
-                    raise RuntimeError(
-                        "existing pack listed but not downloadable: "
-                        f"{pack_repo_path}")
-                for entry in pending_ok:
-                    if entry["path"].split("/")[2:5] == day.split("-"):
-                        members[entry["path"]] = os.path.join(
-                            stage_dir, entry["path"])
-                pack_local = os.path.join(stage_dir, f"pack-{day}.tar")
-                rows = pack.build_pack_file(members, pack_repo_path,
-                                            pack_local)
-                if not pack.verify_pack_file(pack_local, rows):
-                    raise RuntimeError(
-                        f"pack verify failed: {pack_repo_path}")
-                _upload_file(api, repo, pack_local, pack_repo_path,
-                             f"reacquire {month}: raw pack {day}")
-                remote.add(pack_repo_path)
-                index_rows = pack.merge_index(index_rows, rows)
-                with open(index_local, "wb") as f:
-                    f.write(pack.index_bytes(index_rows))
-                _upload_file(api, repo, index_local, index_repo_path,
-                             f"reacquire {month}: pack index")
-                remote.add(index_repo_path)
+                day_members = {
+                    entry["path"]: os.path.join(stage_dir, entry["path"])
+                    for entry in pending_ok
+                    if entry["path"].split("/")[2:5] == day.split("-")
+                }
+                pack_store.commit(
+                    "raw", day, day_members,
+                    message=f"reacquire {month}: raw pack {day}",
+                    overwrite=True, verify="presence")
 
         def flush():
             """包み・索引→台帳の順で push する。失敗したら False。
