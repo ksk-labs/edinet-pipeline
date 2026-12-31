@@ -1811,94 +1811,90 @@ class RunMonthTest(RunMonthTestBase, unittest.TestCase):
                 zip_dir=self.zip_dir, workers=1, fetch_ledger=False,
                 pdf_index={})
 
-    def _run_month_upload(self, api, download_side_effect=None):
+    def _run_month_upload(self, repo, doc_ids=None, build_fn=None):
         with mock.patch.object(campaign.generator, "build",
-                               side_effect=self._fake_build), \
-                mock.patch.object(
-                    campaign, "_download_or_none",
-                    side_effect=download_side_effect
-                    or (lambda *a, **kw: None)):
+                               side_effect=build_fn or self._fake_build):
             return campaign.run_month(
                 "2026-11", stage=1, work_dir=self.work, out_dir=self.out,
                 manifest_file=self.manifest, silver_file=self.silver,
                 zip_dir=self.zip_dir, workers=1, fetch_ledger=False,
-                pdf_index={}, upload=True, checkpoint_docs=100, api=api)
+                pdf_index={}, upload=True, checkpoint_docs=100,
+                doc_ids=doc_ids, storage=repo)
 
     def test_publish_is_one_commit_for_checkpoint(self):
-        api = mock.Mock()
-        api.get_paths_info.return_value = []
-        self._run_month_upload(api)
-        self.assertEqual(api.create_commit.call_count, 1)
-        operations = api.create_commit.call_args.kwargs["operations"]
-        paths = [op.path_in_repo for op in operations]
+        repo = InMemoryPackRepository()
+        self._run_month_upload(repo)
+        self.assertEqual(len(repo.commit_calls), 1)
+        payload, _message = repo.commit_calls[0]
+        paths = set(payload)
         # 書類 JSON は個別配置でなく月次包み＋索引、台帳・summary は
-        # 同じコミット
+        # 同じコミット (extra_files 原子コミット)
         self.assertNotIn("statements/doc/2026-11/OKDOC.json", paths)
         self.assertNotIn("statements/doc/2026-11/PARTDOC.json", paths)
-        self.assertIn("packs/statements-doc/2026/11/month.tar", paths)
-        self.assertIn("packs/index/statements-doc-2026-11.jsonl", paths)
-        self.assertIn("statements/ledger/month=2026-11.jsonl", paths)
-        self.assertIn("statements/ledger/month=2026-11.summary.json",
-                      paths)
-        by_path = {op.path_in_repo: op.path_or_fileobj
-                   for op in operations}
-        with open(by_path["packs/statements-doc/2026/11/month.tar"],
-                  "rb") as fh:
-            blob = fh.read()
-        with open(by_path["packs/index/statements-doc-2026-11.jsonl"],
-                  "rb") as fh:
-            rows = pack.parse_index(fh.read())
+        self.assertEqual(paths, {
+            "packs/statements-doc/2026/11/month.tar",
+            "packs/index/statements-doc-2026-11.jsonl",
+            "statements/ledger/month=2026-11.jsonl",
+            "statements/ledger/month=2026-11.summary.json",
+        })
+        blob = payload["packs/statements-doc/2026/11/month.tar"]
+        rows = pack.parse_index(
+            payload["packs/index/statements-doc-2026-11.jsonl"])
         self.assertTrue(pack.verify_pack(blob, rows))
         self.assertEqual(
             {r["path"] for r in rows},
             {"statements/doc/2026-11/OKDOC.json",
              "statements/doc/2026-11/PARTDOC.json"})
 
-    def test_checkpoint_carries_existing_pack_members(self):
-        old = {"statements/doc/2026-11/OLDDOC.json": b'{"doc_id":"OLD"}'}
+    def test_checkpoint_carries_existing_pack_members_and_overwrites(self):
+        old = {
+            "statements/doc/2026-11/OLDDOC.json": b'{"doc_id":"OLD"}',
+            "statements/doc/2026-11/OKDOC.json": b'{"doc_id":"OLD-OK"}',
+        }
         blob, rows = pack.build_pack(
             old, "packs/statements-doc/2026/11/month.tar")
-        pack_local = os.path.join(self.tmp, "existing.tar")
-        index_local = os.path.join(self.tmp, "existing.jsonl")
-        with open(pack_local, "wb") as fh:
-            fh.write(blob)
-        with open(index_local, "wb") as fh:
-            fh.write(pack.index_bytes(rows))
-        api = mock.Mock()
-        api.get_paths_info.return_value = [
-            SimpleNamespace(path="packs/statements-doc/2026/11/month.tar"),
-            SimpleNamespace(
-                path="packs/index/statements-doc-2026-11.jsonl")]
-
-        def download(repo_id, filename, local_dir, revision=None):
-            if filename.endswith("month.tar"):
-                return pack_local
-            if filename.startswith("packs/index/"):
-                return index_local
-            return None
-        self._run_month_upload(api, download_side_effect=download)
-        operations = api.create_commit.call_args.kwargs["operations"]
-        by_path = {op.path_in_repo: op.path_or_fileobj
-                   for op in operations}
-        with open(by_path["packs/statements-doc/2026/11/month.tar"],
-                  "rb") as fh:
-            members = pack.read_pack(fh.read())
+        repo = InMemoryPackRepository({
+            "packs/statements-doc/2026/11/month.tar": blob,
+            "packs/index/statements-doc-2026-11.jsonl":
+                pack.index_bytes(rows),
+        })
+        self._run_month_upload(repo)
+        self.assertEqual(len(repo.commit_calls), 1)
+        payload, _message = repo.commit_calls[0]
+        members = pack.read_pack(
+            payload["packs/statements-doc/2026/11/month.tar"])
+        # 既存部材は引き継ぎ、再生成対象は overwrite=True で更新される
         self.assertEqual(
             members["statements/doc/2026-11/OLDDOC.json"],
             b'{"doc_id":"OLD"}')
-        self.assertIn("statements/doc/2026-11/OKDOC.json", members)
-        with open(by_path["packs/index/statements-doc-2026-11.jsonl"],
-                  "rb") as fh:
-            index_rows = pack.parse_index(fh.read())
+        self.assertNotEqual(
+            members["statements/doc/2026-11/OKDOC.json"],
+            b'{"doc_id":"OLD-OK"}')
+        self.assertIn("statements/doc/2026-11/PARTDOC.json", members)
+        index_rows = pack.parse_index(
+            payload["packs/index/statements-doc-2026-11.jsonl"])
         self.assertEqual({r["path"] for r in index_rows}, set(members))
 
     def test_checkpoint_existing_pack_undownloadable_stops(self):
-        api = mock.Mock()
-        api.get_paths_info.return_value = [
-            SimpleNamespace(path="packs/statements-doc/2026/11/month.tar")]
+        repo = InMemoryPackRepository({
+            "packs/statements-doc/2026/11/month.tar": b"existing pack",
+        })
+        repo.undownloadable.add("packs/statements-doc/2026/11/month.tar")
         with self.assertRaises(RuntimeError):
-            self._run_month_upload(api)
-        api.create_commit.assert_not_called()
+            self._run_month_upload(repo)
+        self.assertEqual(repo.commit_calls, [])
+
+    def test_checkpoint_ledger_only_commits_via_repository_directly(self):
+        repo = InMemoryPackRepository()
+        self._run_month_upload(repo, doc_ids=["NOXBRL"])
+        self.assertEqual(len(repo.commit_calls), 1)
+        payload, _message = repo.commit_calls[0]
+        self.assertEqual(set(payload), {
+            "statements/ledger/month=2026-11.jsonl",
+            "statements/ledger/month=2026-11.summary.json",
+        })
+        self.assertNotIn("packs/statements-doc/2026/11/month.tar", repo.files)
+        self.assertNotIn("packs/index/statements-doc-2026-11.jsonl", repo.files)
 
     def test_tar_acquisition_extracts_only_wanted_zip(self):
         tar_path = os.path.join(self.tmp, "day.tar")

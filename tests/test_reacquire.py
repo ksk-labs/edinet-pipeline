@@ -13,6 +13,7 @@ from unittest import mock
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from pipeline import discovery, hf_sync, pack, reacquire
+from tests.fake_pack_repo import InMemoryPackRepository
 from tests.test_discovery import FakeHfApi, make_hf_download, read_ledger
 
 
@@ -98,30 +99,36 @@ class RunReacquireTest(unittest.TestCase):
         self.work = os.path.join(self.tmp.name, "work")
         self.cache = os.path.join(self.tmp.name, "cache")
 
-    def run_it(self, client, remote=None, api=None, **kw):
+    def run_it(self, client, remote=None, api=None, pack_repo=None, **kw):
         if api is None:
             api = FakeHfApi(remote if remote is not None else {})
+        if pack_repo is None:
+            pack_repo = InMemoryPackRepository(
+                {p: b for p, b in api.remote.items()
+                 if p.startswith("packs/")})
         with mock.patch.object(
                 discovery, "hf_hub_download",
                 make_hf_download(api.remote, self.cache)):
             summary = reacquire.run_reacquire(
-                ["2026-11"], self.work, client=client, api=api, **kw)
-        return summary, api
+                ["2026-11"], self.work, client=client, api=api,
+                storage=pack_repo, **kw)
+        return summary, api, pack_repo
 
     def test_downloads_and_records_provenance(self):
         client = FakeClient({"2026-11-16": [make_doc("D1")]})
-        summary, api = self.run_it(client)
+        summary, api, pack_repo = self.run_it(client)
         self.assertEqual(summary["downloaded"], 2)
         # 原形は個別ファイルでなく提出日ごとの包み＋月次索引へ入る
-        self.assertNotIn("raw/edinet/2026/11/16/zip/D1.zip", api.remote)
-        self.assertNotIn("raw/edinet/2026/11/16/pdf/D1.pdf", api.remote)
-        blob = api.remote["packs/raw/2026/11/16.tar"]
+        self.assertNotIn("raw/edinet/2026/11/16/zip/D1.zip", pack_repo.files)
+        self.assertNotIn("raw/edinet/2026/11/16/pdf/D1.pdf", pack_repo.files)
+        blob = pack_repo.files["packs/raw/2026/11/16.tar"]
         members = pack.read_pack(blob)
         self.assertEqual(members["raw/edinet/2026/11/16/zip/D1.zip"],
                          b"PK fake")
         self.assertEqual(members["raw/edinet/2026/11/16/pdf/D1.pdf"],
                          b"%PDF fake")
-        rows = pack.parse_index(api.remote["packs/index/raw-2026-11.jsonl"])
+        rows = pack.parse_index(
+            pack_repo.files["packs/index/raw-2026-11.jsonl"])
         self.assertTrue(pack.verify_pack(blob, rows))
         self.assertEqual({r["path"] for r in rows}, set(members))
         rows = read_ledger(api.remote, "reacquire/month=2026-11/ledger.jsonl")
@@ -136,7 +143,7 @@ class RunReacquireTest(unittest.TestCase):
                          submitDateTime=None),
                 make_doc("D3", disclosureStatus="2")]
         client = FakeClient({"2026-11-16": docs})
-        summary, api = self.run_it(client)
+        summary, api, _ = self.run_it(client)
         self.assertEqual(client.doc_calls, [])
         self.assertEqual((summary["expired"], summary["withdrawn"],
                           summary["undisclosed"]), (1, 1, 1))
@@ -148,9 +155,10 @@ class RunReacquireTest(unittest.TestCase):
 
     def test_rerun_skips_done_and_existing_acquisition(self):
         client = FakeClient({"2026-11-16": [make_doc("D1")]})
-        _, api = self.run_it(client)
+        _, api, pack_repo = self.run_it(client)
         client2 = FakeClient({"2026-11-16": [make_doc("D1")]})
-        summary, _ = self.run_it(client2, remote=api.remote)
+        summary, _, _ = self.run_it(
+            client2, remote=api.remote, pack_repo=pack_repo)
         self.assertEqual(client2.doc_calls, [])
         self.assertEqual(summary["skipped_done"], 2)
         # 日次取得済み (acquisition ok) も再取得しない
@@ -162,7 +170,7 @@ class RunReacquireTest(unittest.TestCase):
                   (acq + "\n").encode()}
         client3 = FakeClient({"2026-11-16": [
             make_doc("D9", pdfFlag="0")]})
-        summary, api = self.run_it(client3, remote=remote)
+        summary, api, _ = self.run_it(client3, remote=remote)
         self.assertEqual(client3.doc_calls, [])
         rows = read_ledger(api.remote, "reacquire/month=2026-11/ledger.jsonl")
         self.assertEqual(rows[-1]["note"], "existing_acquisition")
@@ -171,7 +179,7 @@ class RunReacquireTest(unittest.TestCase):
         client = FakeClient(
             {"2026-11-16": [make_doc("D1"), make_doc("D2")]},
             errors={("D1", 1): discovery.EdinetError("boom")})
-        summary, api = self.run_it(client)
+        summary, api, _ = self.run_it(client)
         self.assertEqual(summary["failed"], 1)
         self.assertEqual(summary["downloaded"], 3)
         rows = read_ledger(api.remote, "reacquire/month=2026-11/ledger.jsonl")
@@ -181,7 +189,7 @@ class RunReacquireTest(unittest.TestCase):
 
     def test_time_budget_stops_early_for_auto_redispatch(self):
         client = FakeClient({"2026-11-16": [make_doc("D1")]})
-        summary, _ = self.run_it(client, time_budget_sec=0.000001)
+        summary, _, _ = self.run_it(client, time_budget_sec=0.000001)
         # 予算切れは取得せず stopped_early (自動再実行が続きを担う)
         self.assertTrue(summary["stopped_early"])
         self.assertEqual(client.doc_calls, [])
@@ -191,14 +199,14 @@ class RunReacquireTest(unittest.TestCase):
         # diag へ残して stopped_early で止める。ok 台帳は遠隔に
         # 出ない (実体より先行しない)。再実行で再取得される。
         client = FakeClient({"2026-11-16": [make_doc("D1")]})
-        summary, api = self.run_it(client, api=LedgerFailApi({}))
+        summary, api, pack_repo = self.run_it(client, api=LedgerFailApi({}))
         self.assertTrue(summary["stopped_early"])
         self.assertEqual(len(summary["flush_failures"]), 1)
         self.assertIn("ledger conflict boom",
                       summary["flush_failures"][0]["error"])
         # 包みと索引は上がっているが、ok 台帳は遠隔に出ない
-        self.assertIn("packs/raw/2026/11/16.tar", api.remote)
-        self.assertIn("packs/index/raw-2026-11.jsonl", api.remote)
+        self.assertIn("packs/raw/2026/11/16.tar", pack_repo.files)
+        self.assertIn("packs/index/raw-2026-11.jsonl", pack_repo.files)
         self.assertNotIn("reacquire/month=2026-11/ledger.jsonl",
                          api.remote)
         # diag は月ごとに1ファイル (日時つき新規ファイルを作らない)
@@ -209,7 +217,7 @@ class RunReacquireTest(unittest.TestCase):
                       api.remote[diag[0]].decode("utf-8"))
         # 再実行で再び失敗しても diag は同じ1ファイルの上書き
         client2 = FakeClient({"2026-11-16": [make_doc("D1")]})
-        summary2, _ = self.run_it(client2, api=api)
+        summary2, _, _ = self.run_it(client2, api=api, pack_repo=pack_repo)
         self.assertTrue(summary2["stopped_early"])
         diag2 = [p for p in api.remote
                  if p.startswith("reacquire/month=2026-11/diag")]
@@ -218,8 +226,8 @@ class RunReacquireTest(unittest.TestCase):
     def test_batch_flush_failure_stops_downloading(self):
         client = FakeClient(
             {"2026-11-16": [make_doc("D1"), make_doc("D2")]})
-        summary, _ = self.run_it(client, api=LedgerFailApi({}),
-                                 batch_docs=1)
+        summary, _, _ = self.run_it(client, api=LedgerFailApi({}),
+                                    batch_docs=1)
         self.assertTrue(summary["stopped_early"])
         self.assertEqual({doc for doc, _ in client.doc_calls}, {"D1"})
 
@@ -252,66 +260,78 @@ class RunReacquireTest(unittest.TestCase):
         old_members = {"raw/edinet/2026/11/16/zip/D0.zip": b"PK old"}
         blob, rows = pack.build_pack(old_members,
                                      "packs/raw/2026/11/16.tar")
-        remote = {"packs/raw/2026/11/16.tar": blob,
-                  "packs/index/raw-2026-11.jsonl": pack.index_bytes(rows)}
+        pack_repo = InMemoryPackRepository({
+            "packs/raw/2026/11/16.tar": blob,
+            "packs/index/raw-2026-11.jsonl": pack.index_bytes(rows),
+        })
         client = FakeClient({"2026-11-16": [make_doc("D1")]})
-        summary, api = self.run_it(client, remote=remote)
+        summary, _api, pack_repo = self.run_it(client, pack_repo=pack_repo)
         self.assertEqual(summary["flush_failures"], [])
-        members = pack.read_pack(api.remote["packs/raw/2026/11/16.tar"])
+        members = pack.read_pack(pack_repo.files["packs/raw/2026/11/16.tar"])
         self.assertEqual(members["raw/edinet/2026/11/16/zip/D0.zip"],
                          b"PK old")
         self.assertIn("raw/edinet/2026/11/16/zip/D1.zip", members)
-        index = pack.parse_index(api.remote["packs/index/raw-2026-11.jsonl"])
+        index = pack.parse_index(
+            pack_repo.files["packs/index/raw-2026-11.jsonl"])
         self.assertEqual({r["path"] for r in index}, set(members))
         self.assertTrue(pack.verify_pack(
-            api.remote["packs/raw/2026/11/16.tar"], index))
+            pack_repo.files["packs/raw/2026/11/16.tar"], index))
+
+    def test_overwrite_replaces_existing_v1_member(self):
+        # 一次情報化のため overwrite=True で既存部材を置き換えつつ、
+        # 別部材は保持される。
+        old_members = {
+            "raw/edinet/2026/11/16/zip/D0.zip": b"PK keep",
+            "raw/edinet/2026/11/16/zip/D1.zip": b"PK v1-old",
+        }
+        blob, rows = pack.build_pack(old_members,
+                                     "packs/raw/2026/11/16.tar")
+        pack_repo = InMemoryPackRepository({
+            "packs/raw/2026/11/16.tar": blob,
+            "packs/index/raw-2026-11.jsonl": pack.index_bytes(rows),
+        })
+        client = FakeClient({"2026-11-16": [make_doc("D1", pdfFlag="0")]})
+        summary, api, pack_repo = self.run_it(client, pack_repo=pack_repo)
+        self.assertEqual(summary["flush_failures"], [])
+        members = pack.read_pack(pack_repo.files["packs/raw/2026/11/16.tar"])
+        self.assertEqual(members["raw/edinet/2026/11/16/zip/D0.zip"],
+                         b"PK keep")
+        self.assertEqual(members["raw/edinet/2026/11/16/zip/D1.zip"],
+                         b"PK fake")
+        rows = read_ledger(api.remote, "reacquire/month=2026-11/ledger.jsonl")
+        self.assertEqual([r["status"] for r in rows], ["ok"])
 
     def test_existing_pack_listed_but_undownloadable_stops(self):
         # 一覧にある包みを取得できないまま上書きすると部材を失うため
         # 例外で止め、ok 台帳も出さない
-        from huggingface_hub.errors import EntryNotFoundError
         pack_path = "packs/raw/2026/11/16.tar"
-        remote = {pack_path: b"existing pack bytes"}
-        api = FakeHfApi(remote)
-        download = make_hf_download(api.remote, self.cache)
-
-        def broken(repo_id, filename, repo_type="dataset",
-                   local_dir=None, token=None):
-            if filename == pack_path:
-                raise EntryNotFoundError(filename)
-            return download(repo_id=repo_id, filename=filename,
-                            repo_type=repo_type, local_dir=local_dir,
-                            token=token)
+        pack_repo = InMemoryPackRepository({pack_path: b"existing pack bytes"})
+        pack_repo.undownloadable.add(pack_path)
         client = FakeClient({"2026-11-16": [make_doc("D1")]})
-        with mock.patch.object(discovery, "hf_hub_download", broken):
-            summary = reacquire.run_reacquire(
-                ["2026-11"], self.work, client=client, api=api)
+        summary, api, pack_repo = self.run_it(client, pack_repo=pack_repo)
         self.assertTrue(summary["stopped_early"])
         self.assertEqual(len(summary["flush_failures"]), 1)
-        self.assertEqual(api.remote[pack_path], b"existing pack bytes")
+        self.assertEqual(pack_repo.files[pack_path], b"existing pack bytes")
         self.assertNotIn("reacquire/month=2026-11/ledger.jsonl",
                          api.remote)
         self.assertIn("reacquire/month=2026-11/diag.json", api.remote)
 
     def test_index_upload_failure_keeps_ok_out_of_ledger(self):
         # 包みが上がっても索引が失敗すれば ok は台帳へ出ない
-        class IndexFailApi(FakeHfApi):
-            def upload_file(self, path_or_fileobj, path_in_repo, **kw):
-                if path_in_repo.startswith("packs/index/"):
-                    raise RuntimeError("index boom")
-                return super().upload_file(
-                    path_or_fileobj, path_in_repo, **kw)
+        pack_repo = InMemoryPackRepository()
+        pack_repo.drop_on_commit.add("packs/index/raw-2026-11.jsonl")
         client = FakeClient({"2026-11-16": [make_doc("D1")]})
-        summary, api = self.run_it(client, api=IndexFailApi({}))
+        summary, api, pack_repo = self.run_it(client, pack_repo=pack_repo)
         self.assertTrue(summary["stopped_early"])
-        self.assertIn("packs/raw/2026/11/16.tar", api.remote)
+        self.assertIn("packs/raw/2026/11/16.tar", pack_repo.files)
+        self.assertNotIn("packs/index/raw-2026-11.jsonl", pack_repo.files)
         self.assertNotIn("reacquire/month=2026-11/ledger.jsonl",
                          api.remote)
 
     def test_event_rows_skipped(self):
         client = FakeClient({"2026-11-16": [
             make_doc("D1", opeDateTime="2026-11-16 10:00")]})
-        summary, _ = self.run_it(client)
+        summary, _, _ = self.run_it(client)
         self.assertEqual(summary["listed"], 0)
         self.assertEqual(client.doc_calls, [])
 
@@ -343,19 +363,6 @@ class LfsGitattributesTest(unittest.TestCase):
         self.assertEqual(discovery._lfs_gitattributes(fixed), fixed)
 
     def test_flush_with_large_pdf_after_bloated_gitattributes(self):
-        class HfLikeApi(FakeHfApi):
-            """汎用パターンに無い大きな包みのコミットを拒否する偽 HF。"""
-
-            def upload_file(self, path_or_fileobj, path_in_repo, **kw):
-                attrs = self.remote.get(".gitattributes", b"").decode()
-                if path_in_repo.endswith(".tar") and (
-                        "*.tar filter=lfs" not in attrs):
-                    raise RuntimeError(
-                        "push rejected: files larger than 10 MiB"
-                        " Offending files: - .gitattributes")
-                return super().upload_file(
-                    path_or_fileobj, path_in_repo, **kw)
-
         class LargePdfClient(FakeClient):
             def fetch_document(self, doc_id, type_):
                 if type_ == 2:
@@ -368,19 +375,31 @@ class LfsGitattributesTest(unittest.TestCase):
         remote = {".gitattributes": (
             "*.zip filter=lfs diff=lfs merge=lfs -text\n"
             + per_file).encode()}
-        api = HfLikeApi(remote)
+        api = FakeHfApi(remote)
+        pack_repo = InMemoryPackRepository()
+
+        def check_lfs_patterns(_repo, operations, _message):
+            attrs = api.remote.get(".gitattributes", b"").decode()
+            if any(p.endswith(".tar") for p in operations) and (
+                    "*.tar filter=lfs" not in attrs):
+                raise RuntimeError(
+                    "push rejected: files larger than 10 MiB"
+                    " Offending files: - .gitattributes")
+
+        pack_repo.commit_hooks.append(check_lfs_patterns)
         client = LargePdfClient({"2026-11-16": [make_doc("D1")]})
         with mock.patch.object(
                 discovery, "hf_hub_download",
                 make_hf_download(api.remote, self.cache)):
             summary = reacquire.run_reacquire(
-                ["2026-11"], self.work, client=client, api=api)
+                ["2026-11"], self.work, client=client, api=api,
+                storage=pack_repo)
         self.assertEqual(summary["flush_failures"], [])
         self.assertFalse(summary["stopped_early"])
         self.assertGreater(
-            len(api.remote["packs/raw/2026/11/16.tar"]),
+            len(pack_repo.files["packs/raw/2026/11/16.tar"]),
             10 * 1024 * 1024)
-        self.assertNotIn("raw/edinet/2026/11/16/pdf/D1.pdf", api.remote)
+        self.assertNotIn("raw/edinet/2026/11/16/pdf/D1.pdf", pack_repo.files)
         attrs = api.remote[".gitattributes"].decode()
         self.assertIn("*.pdf filter=lfs", attrs)
         self.assertNotIn("pdf/D", attrs)

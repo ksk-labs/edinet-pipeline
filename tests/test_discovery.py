@@ -16,6 +16,7 @@ from huggingface_hub.errors import EntryNotFoundError
 
 from pipeline import discovery
 from pipeline.discovery import EdinetClient, EdinetError, run_acquisition
+from tests.fake_pack_repo import InMemoryPackRepository
 
 ZIP_BODY = b"PK\x03\x04 fake zip"
 PDF_BODY = b"%PDF-1.7 fake pdf"
@@ -124,6 +125,7 @@ class RunAcquisitionTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.remote = {}
         self.api = FakeHfApi(self.remote)
+        self.pack_repo = InMemoryPackRepository()
         download = make_hf_download(
             self.remote, os.path.join(self.tmp.name, "cache"))
         patchers = [
@@ -153,12 +155,13 @@ class RunAcquisitionTest(unittest.TestCase):
         }
         client = FakeClient(docs, bodies)
         summary = run_acquisition("2026-11-16", self.work_dir("w1"),
-                                  client=client)
+                                  client=client, storage=self.pack_repo)
         self.assertEqual(summary["failed"], 0)
         self.assertEqual(summary["downloaded"], 4)
-        self.assertIn("packs/raw/2026/11/16.tar", self.remote)
-        self.assertIn("packs/raw/2026/11/13.tar", self.remote)
-        index = read_ledger(self.remote, "packs/index/raw-2026-11.jsonl")
+        self.assertIn("packs/raw/2026/11/16.tar", self.pack_repo.files)
+        self.assertIn("packs/raw/2026/11/13.tar", self.pack_repo.files)
+        index = read_ledger(
+            self.pack_repo.files, "packs/index/raw-2026-11.jsonl")
         raw_paths = {r["path"] for r in index}
         self.assertEqual(raw_paths, {
             "raw/edinet/2026/11/16/zip/S100AAAA.zip",
@@ -175,10 +178,11 @@ class RunAcquisitionTest(unittest.TestCase):
         docs = [make_doc("S100AAAA", "2026-11-16 10:00")]
         bodies = {("S100AAAA", 1): ZIP_BODY, ("S100AAAA", 2): PDF_BODY}
         client = FakeClient(docs, bodies)
-        run_acquisition("2026-11-16", self.work_dir("w1"), client=client)
+        run_acquisition("2026-11-16", self.work_dir("w1"),
+                        client=client, storage=self.pack_repo)
         calls_after_first = len(client.doc_calls)
         summary = run_acquisition("2026-11-16", self.work_dir("w2"),
-                                  client=client)
+                                  client=client, storage=self.pack_repo)
         self.assertEqual(len(client.doc_calls), calls_after_first)
         self.assertEqual(summary["skipped_done"], 2)
         rows = read_ledger(
@@ -198,7 +202,7 @@ class RunAcquisitionTest(unittest.TestCase):
         errors = {("S100CCCC", 2): EdinetError("boom")}
         client = FakeClient(docs, bodies, errors)
         summary = run_acquisition("2026-11-16", self.work_dir("w1"),
-                                  client=client)
+                                  client=client, storage=self.pack_repo)
         self.assertEqual(summary["failed"], 1)
         self.assertEqual(summary["downloaded"], 3)
         latest = self.acq_latest()
@@ -221,11 +225,12 @@ class RunAcquisitionTest(unittest.TestCase):
         bodies = {("S100AAAA", 1): ZIP_BODY, ("S100AAAA", 2): PDF_BODY}
         client = FakeClient([doc], bodies)
         summary = run_acquisition("2026-11-16", self.work_dir("w1"),
-                                  client=client)
+                                  client=client, storage=self.pack_repo)
         self.assertEqual(summary["downloaded"], 2)
         self.assertEqual(len(client.doc_calls), 2)
-        self.assertIn("packs/raw/2026/11/16.tar", self.remote)
-        index = read_ledger(self.remote, "packs/index/raw-2026-11.jsonl")
+        self.assertIn("packs/raw/2026/11/16.tar", self.pack_repo.files)
+        index = read_ledger(
+            self.pack_repo.files, "packs/index/raw-2026-11.jsonl")
         self.assertEqual({r["path"] for r in index}, {
             "raw/edinet/2026/11/16/zip/S100AAAA.zip",
             "raw/edinet/2026/11/16/pdf/S100AAAA.pdf"})
@@ -234,7 +239,8 @@ class RunAcquisitionTest(unittest.TestCase):
         docs = [make_doc("S100AAAA", "2026-11-16 10:00")]
         bodies = {("S100AAAA", 1): ZIP_BODY, ("S100AAAA", 2): PDF_BODY}
         client = FakeClient(docs, bodies)
-        run_acquisition("2026-11-16", self.work_dir("w1"), client=client)
+        run_acquisition("2026-11-16", self.work_dir("w1"),
+                        client=client, storage=self.pack_repo)
         summaries = {p: b for p, b in self.remote.items()
                      if "run_summary" in p}
         self.assertEqual(len(summaries), 1)
@@ -243,7 +249,7 @@ class RunAcquisitionTest(unittest.TestCase):
             "acquisition/month=2026-11/run_summary-2026-11-16-"))
         empty_client = FakeClient([], {})
         run_acquisition("2026-11-17", self.work_dir("w2"),
-                        client=empty_client)
+                        client=empty_client, storage=self.pack_repo)
         summaries_after = {p for p in self.remote if "run_summary" in p}
         self.assertEqual(len(summaries_after), 2)
         self.assertEqual(self.remote[first_path], first_bytes)
@@ -365,6 +371,7 @@ class RunWithRealClient429Test(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.remote = {}
         self.api = FakeHfApi(self.remote)
+        self.pack_repo = InMemoryPackRepository()
         download = make_hf_download(
             self.remote, os.path.join(self.tmp.name, "cache"))
         self.doc_requests = 0
@@ -392,11 +399,13 @@ class RunWithRealClient429Test(unittest.TestCase):
     def test_429_documents_fail_retryable_and_nothing_saved(self):
         client = EdinetClient("TESTKEY", interval=0)
         summary = run_acquisition(
-            "2026-11-16", os.path.join(self.tmp.name, "w1"), client=client)
+            "2026-11-16", os.path.join(self.tmp.name, "w1"),
+            client=client, storage=self.pack_repo)
         self.assertEqual(summary["failed"], 1)
         self.assertEqual(summary["downloaded"], 0)
         self.assertEqual(self.doc_requests, 6)
-        self.assertFalse(any(p.startswith("raw/") for p in self.remote))
+        self.assertEqual(self.pack_repo.commit_calls, [])
+        self.assertFalse(any(p.startswith("packs/") for p in self.pack_repo.files))
         rows = read_ledger(
             self.remote, "acquisition/month=2026-11/ledger.jsonl")
         latest = latest_by_key(rows, lambda e: f"{e['doc_id']}:{e['kind']}")
@@ -406,10 +415,11 @@ class RunWithRealClient429Test(unittest.TestCase):
 
 
 class RecordingHfApi(FakeHfApi):
-    """取得目録の push のたびに、内容と遠隔の状態を記録する偽 HfApi。"""
+    """取得目録の push のたびに、内容と遠隔パックの状態を記録する偽 HfApi。"""
 
-    def __init__(self, remote=None):
+    def __init__(self, remote=None, pack_repo=None):
         super().__init__(remote)
+        self.pack_repo = pack_repo
         self.acq_pushes = []
 
     def upload_file(self, path_or_fileobj, path_in_repo, repo_id,
@@ -424,19 +434,9 @@ class RecordingHfApi(FakeHfApi):
                     entry = json.loads(line)
                     if entry.get("status") == "ok":
                         ok_paths.add(entry["path"])
-            self.acq_pushes.append((ok_paths, set(self.remote)))
-        return super().upload_file(
-            path_or_fileobj, path_in_repo, repo_id,
-            repo_type=repo_type, commit_message=commit_message)
-
-
-class DroppingHfApi(FakeHfApi):
-    """包みのアップロードが届かない偽 HfApi (実在を確認できない状況)。"""
-
-    def upload_file(self, path_or_fileobj, path_in_repo, repo_id,
-                    repo_type="dataset", commit_message=None):
-        if path_in_repo.startswith("packs/raw/"):
-            return None
+            pack_paths = (set(self.pack_repo.files)
+                          if self.pack_repo is not None else set(self.remote))
+            self.acq_pushes.append((ok_paths, pack_paths))
         return super().upload_file(
             path_or_fileobj, path_in_repo, repo_id,
             repo_type=repo_type, commit_message=commit_message)
@@ -447,7 +447,8 @@ class InterimPushTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.remote = {}
-        self.api = RecordingHfApi(self.remote)
+        self.pack_repo = InMemoryPackRepository()
+        self.api = RecordingHfApi(self.remote, pack_repo=self.pack_repo)
         download = make_hf_download(
             self.remote, os.path.join(self.tmp.name, "cache"))
         patchers = [
@@ -472,7 +473,7 @@ class InterimPushTest(unittest.TestCase):
         }
         client = FakeClient(docs, bodies)
         summary = run_acquisition("2026-11-16", self.work_dir("w1"),
-                                  client=client)
+                                  client=client, storage=self.pack_repo)
         self.assertEqual(summary["failed"], 0)
         self.assertGreaterEqual(len(self.api.acq_pushes), 2)
         for ok_paths, remote_paths in self.api.acq_pushes:
@@ -489,11 +490,12 @@ class InterimPushTest(unittest.TestCase):
         client = CrashingClient(docs, {})
         with self.assertRaises(KeyboardInterrupt):
             run_acquisition("2026-11-16", self.work_dir("w1"),
-                            client=client)
+                            client=client, storage=self.pack_repo)
         rows = read_ledger(
             self.remote, "catalog/month=2026-11/ledger.jsonl")
         self.assertEqual([r["docID"] for r in rows], ["S100AAAA"])
-        self.assertFalse(any(p.startswith("raw/") for p in self.remote))
+        self.assertFalse(
+            any(p.startswith("packs/raw/") for p in self.pack_repo.files))
 
 
 class UploadUnconfirmedTest(unittest.TestCase):
@@ -501,7 +503,9 @@ class UploadUnconfirmedTest(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.remote = {}
-        self.api = DroppingHfApi(self.remote)
+        self.api = FakeHfApi(self.remote)
+        self.pack_repo = InMemoryPackRepository()
+        self.pack_repo.drop_on_commit.add("packs/raw/2026/11/16.tar")
         download = make_hf_download(
             self.remote, os.path.join(self.tmp.name, "cache"))
         patchers = [
@@ -517,7 +521,8 @@ class UploadUnconfirmedTest(unittest.TestCase):
         bodies = {("S100AAAA", 1): ZIP_BODY, ("S100AAAA", 2): PDF_BODY}
         client = FakeClient(docs, bodies)
         summary = run_acquisition(
-            "2026-11-16", os.path.join(self.tmp.name, "w1"), client=client)
+            "2026-11-16", os.path.join(self.tmp.name, "w1"),
+            client=client, storage=self.pack_repo)
         self.assertEqual(summary["downloaded"], 2)
         self.assertEqual(summary["failed"], 2)
         rows = read_ledger(
@@ -529,24 +534,13 @@ class UploadUnconfirmedTest(unittest.TestCase):
             self.assertEqual(entry["error_kind"], "upload_unconfirmed")
 
 
-class DroppingIndexHfApi(FakeHfApi):
-    """索引のアップロードが届かない偽 HfApi。"""
-
-    def upload_file(self, path_or_fileobj, path_in_repo, repo_id,
-                    repo_type="dataset", commit_message=None):
-        if path_in_repo.startswith("packs/index/"):
-            return None
-        return super().upload_file(
-            path_or_fileobj, path_in_repo, repo_id,
-            repo_type=repo_type, commit_message=commit_message)
-
-
 class PackSafetyTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.remote = {}
         self.api = FakeHfApi(self.remote)
+        self.pack_repo = InMemoryPackRepository()
         self.download = make_hf_download(
             self.remote, os.path.join(self.tmp.name, "cache"))
         patchers = [
@@ -564,33 +558,38 @@ class PackSafetyTest(unittest.TestCase):
 
     def test_existing_pack_listed_but_undownloadable_stops(self):
         pack_path = "packs/raw/2026/11/16.tar"
-        self.remote[pack_path] = b"existing pack bytes"
-        real_download = self.download
-
-        def broken_download(repo_id, filename, repo_type="dataset",
-                            local_dir=None, token=None):
-            if filename == pack_path:
-                raise EntryNotFoundError(filename)
-            return real_download(
-                repo_id=repo_id, filename=filename,
-                repo_type=repo_type, local_dir=local_dir, token=token)
-        self.download = broken_download
+        self.pack_repo.set_file(pack_path, b"existing pack bytes")
+        self.pack_repo.undownloadable.add(pack_path)
         client = FakeClient(self.docs, self.bodies)
         with self.assertRaises(RuntimeError):
             run_acquisition("2026-11-16",
                             os.path.join(self.tmp.name, "w1"),
-                            client=client)
+                            client=client, storage=self.pack_repo)
         # 既存包みは上書きされていない
-        self.assertEqual(self.remote[pack_path], b"existing pack bytes")
+        self.assertEqual(
+            self.pack_repo.files[pack_path], b"existing pack bytes")
+        self.assertNotIn("acquisition/month=2026-11/ledger.jsonl", self.remote)
+
+    def test_existing_index_listed_but_undownloadable_stops(self):
+        index_path = "packs/index/raw-2026-11.jsonl"
+        self.pack_repo.set_file(index_path, b'{"path":"x"}\n')
+        self.pack_repo.undownloadable.add(index_path)
+        client = FakeClient(self.docs, self.bodies)
+        with self.assertRaises(RuntimeError):
+            run_acquisition("2026-11-16",
+                            os.path.join(self.tmp.name, "w1"),
+                            client=client, storage=self.pack_repo)
+        self.assertEqual(self.pack_repo.commit_calls, [])
+        self.assertNotIn("acquisition/month=2026-11/ledger.jsonl", self.remote)
 
     def test_index_missing_on_remote_is_not_ok(self):
-        self.api = DroppingIndexHfApi(self.remote)
+        self.pack_repo.drop_on_commit.add("packs/index/raw-2026-11.jsonl")
         client = FakeClient(self.docs, self.bodies)
         summary = run_acquisition("2026-11-16",
                                   os.path.join(self.tmp.name, "w1"),
-                                  client=client)
-        self.assertIn("packs/raw/2026/11/16.tar", self.remote)
-        self.assertNotIn("packs/index/raw-2026-11.jsonl", self.remote)
+                                  client=client, storage=self.pack_repo)
+        self.assertIn("packs/raw/2026/11/16.tar", self.pack_repo.files)
+        self.assertNotIn("packs/index/raw-2026-11.jsonl", self.pack_repo.files)
         self.assertEqual(summary["failed"], 2)
         rows = read_ledger(
             self.remote, "acquisition/month=2026-11/ledger.jsonl")

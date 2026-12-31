@@ -609,6 +609,46 @@ class PackStoreCommitTest(unittest.TestCase):
         )
         self.assertEqual(idx_after, idx_before + 1)
 
+    def test_commit_invalidates_pinned_revision_index_cache(self) -> None:
+        m_a = "raw/edinet/2026/12/01/zip/S100A.zip"
+        m_b = "raw/edinet/2026/12/01/zip/S100B.zip"
+        repo = InMemoryPackRepository()
+        _seed_pack(repo, "raw", "2026-12-01", {m_a: b"rev-a"}, revision="rev1")
+        store = HfPackStore(
+            work_dir=self.work_dir, storage=repo, revision="rev1"
+        )
+        # 固定リビジョンの索引キャッシュを温める
+        res = store.fetch(m_a, prefer_unpacked=False)
+        self.assertIsNotNone(res)
+        self.assertIn(("raw", "2026-12", "rev1"), store._index_cache)
+        # None キーが併存している場合も同時に無効化されること
+        store._index_cache[("raw", "2026-12", None)] = {}
+
+        incoming = _write_local(self.src_dir, "b.zip", b"new-b")
+        store.commit(
+            "raw",
+            "2026-12-01",
+            {m_b: incoming},
+            message="invalidate pinned rev",
+            verify="none",
+        )
+        self.assertNotIn(("raw", "2026-12", "rev1"), store._index_cache)
+        self.assertNotIn(("raw", "2026-12", None), store._index_cache)
+
+        idx_before = sum(
+            1
+            for p, rev, _ in repo.download_calls
+            if p == pack.index_path("raw", "2026-12") and rev == "rev1"
+        )
+        res2 = store.fetch(m_a, prefer_unpacked=False)
+        self.assertIsNotNone(res2)
+        idx_after = sum(
+            1
+            for p, rev, _ in repo.download_calls
+            if p == pack.index_path("raw", "2026-12") and rev == "rev1"
+        )
+        self.assertEqual(idx_after, idx_before + 1)
+
     def test_commit_verify_modes_none_presence_full_and_tar_deleted_before_readback(
         self,
     ) -> None:

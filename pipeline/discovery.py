@@ -51,9 +51,9 @@ from zoneinfo import ZoneInfo
 from huggingface_hub import HfApi, hf_hub_download
 from huggingface_hub.errors import EntryNotFoundError
 
-from . import pack
 from .hf_sync import _with_retry, list_files
 from .ledger import JsonlLedger
+from .pack_store import HfPackRepository, HfPackStore
 
 API_BASE = "https://api.edinet-fsa.go.jp/api/v2"
 DEFAULT_REPO = "Yoshi-Dai/financial-lakehouse-v2"
@@ -272,7 +272,7 @@ def _download_if_exists(api, repo, path_in_repo, local_path):
 
 
 def _remote_files(api, repo):
-    return set(list_files(api, repo, "catalog", "packs"))
+    return set(list_files(api, repo, "catalog"))
 
 
 def _upload_file(api, repo, local_path, path_in_repo, message):
@@ -347,7 +347,7 @@ def ensure_lfs_patterns(api, repo, local_path):
 
 
 def run_acquisition(date, work_dir, repo=DEFAULT_REPO, client=None,
-                    max_docs=None, kinds=None):
+                    max_docs=None, kinds=None, storage=None, store=None):
     """対象日1日分の取得を行い、実行サマリ (dict) を返す。
 
     work_dir の配下に state/ (目録)、stage/ (アップロード前の原形)、
@@ -362,6 +362,10 @@ def run_acquisition(date, work_dir, repo=DEFAULT_REPO, client=None,
     for d in (state_dir, stage_dir, out_dir):
         os.makedirs(d, exist_ok=True)
     api = HfApi()
+    repo_client = storage if storage is not None else HfPackRepository(
+        repo, api=api)
+    pack_store = store if store is not None else HfPackStore(
+        repo, work_dir=work_dir, storage=repo_client)
     ensure_lfs_patterns(api, repo, os.path.join(state_dir, "gitattributes"))
     summary = {
         "date": date, "started_at": _now(),
@@ -381,13 +385,8 @@ def run_acquisition(date, work_dir, repo=DEFAULT_REPO, client=None,
     catalog = JsonlLedger(cat_path_local, lambda e: e.get("docID"))
     acq = JsonlLedger(acq_path_local, _acq_key)
     remote = _remote_files(api, repo)
-    index_local = os.path.join(state_dir, "pack-index.jsonl")
-    index_rows = []
-    if _download_if_exists(api, repo, pack.index_path("raw", month),
-                           index_local):
-        with open(index_local, "rb") as f:
-            index_rows = pack.parse_index(f.read())
-    packed_paths = {r["path"] for r in index_rows}
+    # 既存索引が一覧にあるのに取得できない場合は fail-closed で止める。
+    packed_paths = set(pack_store.status("raw", month).indexed_paths)
 
     # 一覧の取得と応答そのものの保存
     fetched_at = _now()
@@ -478,55 +477,34 @@ def run_acquisition(date, work_dir, repo=DEFAULT_REPO, client=None,
             })
             summary["downloaded"] += 1
 
-    # 原形のアップロード (提出日ごとの包み)。包みと索引を上げ、
-    # 索引で実在を確認できた分だけ取得目録へ ok を書く。既存の
-    # 包みがある日は中身を引き継いで詰め直す (再開可能・冪等)。
+    # 原形のアップロード (提出日ごとの包み)。包みと索引を単一コミットで
+    # 上げ、実在検証を通った分だけ取得目録へ ok を書く。既存の包みは
+    # HfPackStore が引き継ぎ統合し、409/412 競合時は再取得して再統合する。
     pending_ok = list(ok_entries)
     days = sorted({e["path"].split("/")[2] + "-" + e["path"].split("/")[3]
                    + "-" + e["path"].split("/")[4] for e in pending_ok})
     for day in days:
-        pack_repo_path = pack.pack_path("raw", day)
-        members = {}
-        if pack_repo_path in remote:
-            pack_local = os.path.join(stage_dir, "existing.tar")
-            if not _download_if_exists(api, repo, pack_repo_path,
-                                       pack_local):
-                # 一覧にある包みを取得できないまま新規分だけで
-                # 上書きすると既存部材を失い、索引の旧行も壊れる。
-                raise RuntimeError(
-                    f"existing pack listed but not downloadable: "
-                    f"{pack_repo_path}")
-            with open(pack_local, "rb") as f:
-                members = pack.read_pack(f.read())
-        for entry in pending_ok:
-            if entry["path"].split("/")[2:5] == day.split("-"):
-                with open(os.path.join(stage_dir, entry["path"]),
-                          "rb") as f:
-                    members[entry["path"]] = f.read()
-        blob, rows = pack.build_pack(members, pack_repo_path)
-        if not pack.verify_pack(blob, rows):
-            raise RuntimeError(f"pack verify failed: {pack_repo_path}")
-        blob_local = os.path.join(stage_dir, "pack.tar")
-        with open(blob_local, "wb") as f:
-            f.write(blob)
-        _upload_file(api, repo, blob_local, pack_repo_path,
-                     f"discovery {date}: raw pack {day}")
-        index_rows = pack.merge_index(index_rows, rows)
-        with open(index_local, "wb") as f:
-            f.write(pack.index_bytes(index_rows))
-        _upload_file(api, repo, index_local,
-                     pack.index_path("raw", month),
-                     f"discovery {date}: pack index")
-        remote_now = _remote_files(api, repo)
-        confirmed = [e for e in pending_ok
-                     if pack_repo_path in remote_now
-                     and pack.index_path("raw", month) in remote_now
-                     and e["path"] in {r["path"] for r in rows}]
-        for entry in confirmed:
-            acq.append(entry)
-            pending_ok.remove(entry)
-        if confirmed:
-            push_acquisition_ledger()
+        day_entries = [e for e in pending_ok
+                       if e["path"].split("/")[2:5] == day.split("-")]
+        day_members = {e["path"]: os.path.join(stage_dir, e["path"])
+                       for e in day_entries}
+        try:
+            result = pack_store.commit(
+                "raw", day, day_members,
+                message=f"discovery {date}: raw pack {day}",
+                overwrite=False, verify="presence")
+        except RuntimeError as e:
+            if "missing after commit" not in str(e):
+                raise
+            continue
+        if result.verified:
+            confirmed = [e for e in day_entries
+                         if e["path"] in result.member_paths]
+            for entry in confirmed:
+                acq.append(entry)
+                pending_ok.remove(entry)
+            if confirmed:
+                push_acquisition_ledger()
     if pending_ok:
         for entry in pending_ok:
             acq.append({

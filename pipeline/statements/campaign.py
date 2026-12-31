@@ -54,16 +54,16 @@ import time
 import traceback
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 import pyarrow.parquet as pq
 from huggingface_hub import CommitOperationAdd, HfApi, \
     hf_hub_download, snapshot_download
 from huggingface_hub.errors import EntryNotFoundError, HfHubHTTPError
 
-from .. import pack
 from ..hf_sync import _with_retry
 from ..ledger import JsonlLedger
-from ..pack_store import HfPackStore
+from ..pack_store import HfPackRepository, HfPackStore
 from . import generator
 
 V1_REPO = "Yoshi-Dai/financial-lakehouse"
@@ -673,14 +673,6 @@ def _fill_missing_docs(missing, local_root, work_dir, revision=None,
     return remaining
 
 
-def _remote_existing(api, paths):
-    """paths のうち遠隔に実在するものの集合を返す。"""
-    infos = _with_retry(
-        "get_paths_info",
-        lambda: api.get_paths_info(V2_REPO, paths, repo_type="dataset"))
-    return {info.path for info in infos}
-
-
 def fetch_catalog_rows(work_dir):
     """v2 catalog 台帳の全行を読む。直近書類の補完に使う。"""
     local_dir = os.path.join(work_dir, "catalog-snapshot")
@@ -1076,7 +1068,7 @@ def run_month(month, stage=0, work_dir="work/statements", out_dir=None,
               fetch_ledger=True, checkpoint_docs=DEFAULT_CHECKPOINT_DOCS,
               checkpoint_min_interval_sec=
               DEFAULT_CHECKPOINT_MIN_INTERVAL_SEC,
-              pdf_index=None, api=None):
+              pdf_index=None, api=None, storage=None, store=None):
     """提出月1か月分の未完了書類を生成する。"""
     global _SILVER_BY_DOC
     started = time.perf_counter()
@@ -1125,14 +1117,12 @@ def run_month(month, stage=0, work_dir="work/statements", out_dir=None,
     processed_since_checkpoint = 0
     last_checkpoint_at = None
     silver_sha256 = None
-    # 月次包みの部材 (path -> ローカルパス) と既存索引行。最初の
-    # checkpoint で既存包み・索引を引き継ぎ、以後は積み上げる。
-    pack_members = None
-    pack_index_state = []
+    pack_storage = storage
+    pack_store = store
 
     def checkpoint(force=False):
         nonlocal processed_since_checkpoint, last_checkpoint_at
-        nonlocal pack_members, pack_index_state, api
+        nonlocal api, pack_storage, pack_store
         if not upload:
             return
         if not force and processed_since_checkpoint < checkpoint_docs:
@@ -1153,68 +1143,51 @@ def run_month(month, stage=0, work_dir="work/statements", out_dir=None,
         summary_local = os.path.join(
             out_dir, "ledger", f"month={month}.summary.json")
         write_json(summary_local, summary)
-        files = []
-        if unpublished:
-            # 書類 JSON は個別配置でなく月次包み＋索引で置く。台帳・
-            # summary と同じコミットであり、包みが無いのに台帳だけ
-            # ok になる状態は作らない。
-            pack_repo_path = pack.pack_path("statements-doc", month)
-            index_repo_path = pack.index_path("statements-doc", month)
-            if pack_members is None:
-                api = api or HfApi()
-                existing = _remote_existing(
-                    api, [pack_repo_path, index_repo_path])
-                carried = {}
-                if pack_repo_path in existing:
-                    local = _download_or_none(
-                        V2_REPO, pack_repo_path,
-                        os.path.join(work_dir, "downloads"))
-                    if not local:
-                        # 一覧にある包みを取得できないまま新規分だけで
-                        # 上書きすると既存部材を失う。
-                        raise RuntimeError(
-                            "existing pack listed but not downloadable: "
-                            f"{pack_repo_path}")
-                    carried = pack.extract_pack_file(
-                        local, os.path.join(work_dir, "pack-existing",
-                                            month))
-                if index_repo_path in existing:
-                    local = _download_or_none(
-                        V2_REPO, index_repo_path,
-                        os.path.join(work_dir, "downloads"))
-                    if not local:
-                        raise RuntimeError(
-                            "existing pack index listed but not "
-                            f"downloadable: {index_repo_path}")
-                    with open(local, "rb") as fh:
-                        pack_index_state = pack.parse_index(fh.read())
-                # 取得がすべて済んでから引き継ぎ済みとする。失敗時に
-                # 空のまま進むと既存部材を上書きで失う。
-                pack_members = carried
-            for doc_id, path in unpublished:
-                pack_members[DOC_PATH.format(month=month,
-                                             doc_id=doc_id)] = path
-            pack_local = os.path.join(
-                out_dir, "pack", f"statements-doc-{month}.tar")
-            rows = pack.build_pack_file(pack_members, pack_repo_path,
-                                        pack_local)
-            if not pack.verify_pack_file(pack_local, rows):
-                raise RuntimeError(f"pack verify failed: {pack_repo_path}")
-            pack_index_state = pack.merge_index(pack_index_state, rows)
-            index_local = os.path.join(
-                out_dir, "pack", f"statements-doc-{month}.jsonl")
-            os.makedirs(os.path.dirname(index_local), exist_ok=True)
-            with open(index_local, "wb") as fh:
-                fh.write(pack.index_bytes(pack_index_state))
-            files.append((pack_repo_path, pack_local))
-            files.append((index_repo_path, index_local))
-        files.append((LEDGER_PATH.format(month=month), ledger_local))
-        files.append((SUMMARY_PATH.format(month=month), summary_local))
-        publish_files(
-            files,
+        message = (
             f"statements: {month} stage={stage} "
-            f"{len(unpublished)} documents",
-            api=api)
+            f"{len(unpublished)} documents"
+        )
+        extra_files = {
+            LEDGER_PATH.format(month=month): Path(ledger_local),
+            SUMMARY_PATH.format(month=month): Path(summary_local),
+        }
+        if unpublished:
+            # 書類 JSON は月次包み＋索引＋台帳・summary の単一コミット。
+            # 生成器版更新・doc_ids 明示再実行・partial 再試行は既存部材を
+            # 意図的に置き換えるため overwrite=True。
+            if pack_storage is None and pack_store is None:
+                api = api or HfApi()
+                pack_storage = HfPackRepository(
+                    V2_REPO,
+                    api=api,
+                    min_commit_interval_sec=checkpoint_min_interval_sec,
+                )
+            if pack_store is None:
+                pack_store = HfPackStore(
+                    V2_REPO, work_dir=work_dir, storage=pack_storage)
+            members = {
+                DOC_PATH.format(month=month, doc_id=doc_id): path
+                for doc_id, path in unpublished
+            }
+            pack_store.commit(
+                "statements-doc",
+                month,
+                members,
+                message=message,
+                overwrite=True,
+                extra_files=extra_files,
+                verify="none",
+            )
+        else:
+            # 台帳・summary のみの更新は PackRepository.commit を直接使う。
+            if pack_storage is None:
+                api = api or HfApi()
+                pack_storage = HfPackRepository(
+                    V2_REPO,
+                    api=api,
+                    min_commit_interval_sec=checkpoint_min_interval_sec,
+                )
+            pack_storage.commit(extra_files, message)
         unpublished.clear()
         processed_since_checkpoint = 0
         last_checkpoint_at = time.monotonic()
