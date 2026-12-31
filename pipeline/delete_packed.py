@@ -31,6 +31,21 @@ _MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
 DEFAULT_CHUNK_SIZE = 5000
 
 
+def _pack_allowed(pack_repo_path, month_pack_path):
+    """月次包みか、同じ月の日次包み (DD.tar) だけを許す。
+
+    日次取得が直接書いた分は索引の pack が日次包みを指す
+    (raw の13月・82,251行で実測)。他月や他種別の包みは許さない。
+    """
+    if pack_repo_path == month_pack_path:
+        return True
+    month_dir = month_pack_path.rsplit("/", 1)[0] + "/"
+    if not (pack_repo_path or "").startswith(month_dir):
+        return False
+    name = pack_repo_path[len(month_dir):]
+    return bool(re.fullmatch(r"\d{2}\.tar", name))
+
+
 def select_deletable(rows, listed, prefix, pack_repo_path):
     """索引行と現在の一覧から削除対象を選ぶ。
 
@@ -43,8 +58,8 @@ def select_deletable(rows, listed, prefix, pack_repo_path):
         path = row.get("path")
         if not path or not path.startswith(prefix):
             raise ValueError(f"索引 path が対象接頭辞の外です: {path}")
-        if row.get("pack") != pack_repo_path:
-            raise ValueError(f"索引 pack が月次包みと違います: {row}")
+        if not _pack_allowed(row.get("pack"), pack_repo_path):
+            raise ValueError(f"索引 pack が当月の包みと違います: {row}")
         if path in indexed:
             raise ValueError(f"索引 path が重複しています: {path}")
         indexed[path] = row.get("size")
@@ -90,14 +105,15 @@ def _download(repo, path, download_fn=None):
         return f.read()
 
 
-def _pack_exists(api, repo, pack_repo_path):
+def _packs_exist(api, repo, pack_paths):
+    """参照される包み全件の実在を確認する。欠けた包みの一覧を返す。"""
+    paths = sorted(set(pack_paths))
     infos = _with_retry(
         "get_paths_info",
-        lambda: api.get_paths_info(repo, [pack_repo_path],
-                                   repo_type="dataset"))
-    return any(getattr(info, "path", None) == pack_repo_path
-               and getattr(info, "size", None) is not None
-               for info in infos)
+        lambda: api.get_paths_info(repo, paths, repo_type="dataset"))
+    found = {getattr(info, "path", None) for info in infos
+             if getattr(info, "size", None) is not None}
+    return [p for p in paths if p not in found]
 
 
 def run(kind, month, execute=False, repo=DEFAULT_REPO, api=None,
@@ -113,8 +129,10 @@ def run(kind, month, execute=False, repo=DEFAULT_REPO, api=None,
     api = api or HfApi()
     started = time.monotonic()
     rows = pack.parse_index(_download(repo, index_repo_path, download_fn))
-    if not _pack_exists(api, repo, pack_repo_path):
-        raise RuntimeError(f"月次包みがありません: {pack_repo_path}")
+    missing = _packs_exist(api, repo,
+                           [pack_repo_path] + [r.get("pack") for r in rows])
+    if missing:
+        raise RuntimeError(f"包みがありません: {missing[:5]}")
     listed = _list_targets(api, repo, prefix)
     deletable, unindexed, mismatched = select_deletable(
         rows, listed, prefix, pack_repo_path)

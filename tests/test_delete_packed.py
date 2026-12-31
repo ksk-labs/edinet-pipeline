@@ -95,6 +95,32 @@ class DeletePackedTest(unittest.TestCase):
         self.assertEqual(summary["deleted"], 2)
         self.assertIn("raw/edinet/2026/11/16/zip/D1.zip", api.files)
 
+    def test_daily_pack_reference_is_deleted(self):
+        # 日次包みを指す索引行も当月分として削除できる
+        daily = {"raw/edinet/2026/11/20/zip/D9.zip": b"PK daily"}
+        blob, rows = pack.build_pack(daily, "packs/raw/2026/11/20.tar")
+        self.files.update(daily)
+        self.files["packs/raw/2026/11/20.tar"] = blob
+        _, month_rows = pack.build_pack(
+            self.members, "packs/raw/2026/11/month.tar")
+        self.files["packs/index/raw-2026-11.jsonl"] = pack.index_bytes(
+            month_rows + rows)
+        summary, api = self.run_it(execute=True)
+        self.assertEqual(summary["deleted"], 4)
+        self.assertNotIn("raw/edinet/2026/11/20/zip/D9.zip", api.files)
+        self.assertIn("packs/raw/2026/11/20.tar", api.files)
+
+    def test_missing_daily_pack_stops(self):
+        daily = {"raw/edinet/2026/11/20/zip/D9.zip": b"PK daily"}
+        _, rows = pack.build_pack(daily, "packs/raw/2026/11/20.tar")
+        self.files.update(daily)
+        _, month_rows = pack.build_pack(
+            self.members, "packs/raw/2026/11/month.tar")
+        self.files["packs/index/raw-2026-11.jsonl"] = pack.index_bytes(
+            month_rows + rows)
+        with self.assertRaises(RuntimeError):
+            self.run_it(execute=True)
+
     def test_missing_pack_stops(self):
         del self.files["packs/raw/2026/11/month.tar"]
         with self.assertRaises(RuntimeError):
