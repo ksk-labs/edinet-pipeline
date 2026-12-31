@@ -50,7 +50,6 @@ import re
 import shutil
 import sys
 import tarfile
-import threading
 import time
 import traceback
 from collections import Counter, defaultdict
@@ -64,6 +63,7 @@ from huggingface_hub.errors import EntryNotFoundError, HfHubHTTPError
 from .. import pack
 from ..hf_sync import _with_retry
 from ..ledger import JsonlLedger
+from ..pack_store import HfPackStore
 from . import generator
 
 V1_REPO = "Yoshi-Dai/financial-lakehouse"
@@ -651,69 +651,25 @@ def publish_files(files, message, api=None, min_interval_sec=0):
                               min_interval_sec)
 
 
-def _pack_index_rows(kind, month, work_dir, revision=None, cache=None,
-                     lock=None):
-    """包み索引を path -> 行で返す。索引が無ければ空。
-
-    cache は (kind, month, revision) -> 行辞書。並行取得では lock で
-    索引の取得だけを直列化し、同じ索引を重ねて落とさない。
-    """
-    key = (kind, month, revision)
-    if cache is not None and key in cache:
-        return cache[key]
-    if lock is not None:
-        with lock:
-            return _pack_index_rows(kind, month, work_dir,
-                                    revision=revision, cache=cache)
-    local = _download_or_none(
-        V2_REPO, pack.index_path(kind, month),
-        os.path.join(work_dir, "downloads"), revision=revision)
-    rows = {}
-    if local:
-        with open(local, "rb") as fh:
-            rows = {r["path"]: r for r in pack.parse_index(fh.read())}
-    if cache is not None:
-        cache[key] = rows
-    return rows
-
-
-def _fetch_packed_body(kind, month, path, work_dir, revision=None,
-                       cache=None, lock=None):
-    """包み索引から部材を Range 取得し sha256 照合して返す。
-
-    索引・部材が無ければ None。照合不一致は例外にする (欠けた
-    入力として黙って進めない)。
-    """
-    row = _pack_index_rows(kind, month, work_dir, revision=revision,
-                           cache=cache, lock=lock).get(path)
-    if row is None:
-        return None
-    return pack.fetch_member(
-        V2_REPO, row, revision=revision,
-        token=os.environ.get("HF_TOKEN") or None)
-
-
-def _fill_missing_docs(missing, local_root, work_dir, revision=None):
+def _fill_missing_docs(missing, local_root, work_dir, revision=None,
+                       store=None):
     """個別ファイルで取れなかった書類 JSON を包みから補い、残りを返す。
 
     補えた分は local_root 配下の従来配置へ書き、集約側の読み出し
     (入力ディレクトリ走査) は変えない。
     """
-    cache = {}
+    pack_store = store if store is not None else HfPackStore(
+        V2_REPO, work_dir=work_dir, revision=revision)
     remaining = []
     for path in missing:
-        parts = path.split("/")
-        month = parts[2] if len(parts) >= 4 else None
-        body = _fetch_packed_body(
-            "statements-doc", month, path, work_dir,
-            revision=revision, cache=cache) if month else None
-        if body is None:
+        result = pack_store.fetch(
+            path,
+            dest=os.path.join(local_root, path),
+            prefer_unpacked=False,
+            missing_ok=True,
+        )
+        if result is None:
             remaining.append(path)
-            continue
-        dest = os.path.join(local_root, path)
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        with open(dest, "wb") as fh:
-            fh.write(body)
     return remaining
 
 
@@ -923,7 +879,7 @@ def _direct_zip_path(row):
     return f"raw/edinet/{day}/zip/{row['doc_id']}.zip"
 
 
-def _acquire_direct(row, work_dir, index_cache=None, index_lock=None):
+def _acquire_direct(row, work_dir, store=None):
     """v2 raw の zip を取得する。失敗は理由コードで返し伝播させない。
 
     個別ファイルが無ければ包み索引から Range 取得する (二重読み)。
@@ -932,24 +888,20 @@ def _acquire_direct(row, work_dir, index_cache=None, index_lock=None):
     filename = _direct_zip_path(row)
     if not filename:
         return None, "E_ZIP_PATH_MISSING"
-    local_dir = os.path.join(work_dir, "downloads")
+    pack_store = store if store is not None else HfPackStore(
+        V2_REPO, work_dir=work_dir)
+    dest = os.path.join(work_dir, "zips", f"{row['doc_id']}.zip")
     try:
-        path = _download_or_none(V2_REPO, filename, local_dir)
-        dest = os.path.join(work_dir, "zips", f"{row['doc_id']}.zip")
-        os.makedirs(os.path.dirname(dest), exist_ok=True)
-        if path:
-            # downloads 側に写しを残さないよう移動する。
-            shutil.move(path, dest)
-            return dest, "v2_raw"
-        parts = filename.split("/")
-        body = _fetch_packed_body(
-            "raw", f"{parts[2]}-{parts[3]}", filename, work_dir,
-            cache=index_cache, lock=index_lock)
-        if body is None:
+        result = pack_store.fetch(
+            filename,
+            dest=dest,
+            prefer_unpacked=True,
+            missing_ok=True,
+        )
+        if result is None:
             return None, "E_ZIP_MISSING:v2_raw"
-        with open(dest, "wb") as fh:
-            fh.write(body)
-        return dest, "v2_raw_pack"
+        source = "v2_raw" if result.source == "unpacked" else "v2_raw_pack"
+        return str(result.local_path), source
     except Exception as exc:
         return None, f"E_ZIP_ACQUIRE:{type(exc).__name__}:{exc}"
 
@@ -1020,7 +972,7 @@ def _acquire_tar_group(rows, tar_path, work_dir):
     return found
 
 
-def acquire_zips(rows, work_dir, zip_dir=None):
+def acquire_zips(rows, work_dir, zip_dir=None, store=None):
     """対象書類の zip を取得し doc_id -> (path, source/reason) を返す。
 
     v2 raw の個別 zip (EDINET API から取得した一次情報) を優先し、
@@ -1037,10 +989,11 @@ def acquire_zips(rows, work_dir, zip_dir=None):
                 acquired[doc_id] = (local, "local")
                 continue
         pending.append(row)
-    index_cache, index_lock = {}, threading.Lock()
+    pack_store = store if store is not None else HfPackStore(
+        V2_REPO, work_dir=work_dir)
     with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
         futures = {pool.submit(_acquire_direct, row, work_dir,
-                               index_cache, index_lock):
+                               store=pack_store):
                    row["doc_id"] for row in pending}
         for future in concurrent.futures.as_completed(futures):
             doc_id = futures[future]
@@ -2101,7 +2054,7 @@ def _download_ledger_entries(months, work_dir):
 
 
 def _rebuild_companies(keys, manifest_rows, work_dir, out_dir,
-                       local_doc_dir=None, api=None):
+                       local_doc_dir=None, api=None, store=None):
     """指定会社だけ会社ファイルと索引断片を再構築する。"""
     rows = [r for r in manifest_rows if _company_key(r) in keys]
     entries = _download_ledger_entries(
@@ -2109,7 +2062,8 @@ def _rebuild_companies(keys, manifest_rows, work_dir, out_dir,
         work_dir)
     latest = latest_ledger_entries(entries)
     documents = {}
-    index_cache = {}
+    pack_store = store if store is not None else HfPackStore(
+        V2_REPO, work_dir=work_dir)
     for row in rows:
         entry = latest.get(row["doc_id"])
         if not entry or entry.get("status") != "ok":
@@ -2120,19 +2074,18 @@ def _rebuild_companies(keys, manifest_rows, work_dir, out_dir,
                              f"{row['doc_id']}.json") \
             if local_doc_dir else None
         if not local or not os.path.exists(local):
-            local = _download_or_none(
-                V2_REPO, doc_path, os.path.join(work_dir, "downloads"))
-        if local:
-            with open(local, "rb") as fh:
-                payload = fh.read()
-        else:
-            # 個別ファイルが無ければ包み索引から補う (二重読み)。
-            payload = _fetch_packed_body(
-                "statements-doc", row["submit_month"], doc_path,
-                work_dir, cache=index_cache)
-        if payload is None:
-            raise FileNotFoundError(
-                f"集約対象の書類 JSON がありません: {row['doc_id']}")
+            result = pack_store.fetch(
+                doc_path,
+                dest=os.path.join(work_dir, "downloads", doc_path),
+                prefer_unpacked=True,
+                missing_ok=True,
+            )
+            if result is None:
+                raise FileNotFoundError(
+                    f"集約対象の書類 JSON がありません: {row['doc_id']}")
+            local = str(result.local_path)
+        with open(local, "rb") as fh:
+            payload = fh.read()
         documents[row["doc_id"]] = (
             json.loads(payload.decode("utf-8")),
             hashlib.sha256(payload).hexdigest())

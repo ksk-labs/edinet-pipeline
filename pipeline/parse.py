@@ -87,10 +87,10 @@ import pyarrow.parquet as pq
 from huggingface_hub import HfApi, hf_hub_download
 from huggingface_hub.errors import EntryNotFoundError
 
-from . import pack
 from .batch import SILVER_SCHEMA
 from .convert_core import normalize_prefix
 from .hf_sync import _with_retry, list_files
+from .pack_store import HfPackStore
 
 ARELLE_VERSION = "2.47.5"
 DEFAULT_REPO = "Yoshi-Dai/financial-lakehouse-v2"
@@ -160,30 +160,14 @@ def _upload_file(api, repo, local_path, path_in_repo, message):
         repo_id=repo, repo_type="dataset", commit_message=message))
 
 
-def _fetch_raw(repo, path, work_dir):
+def _fetch_raw(repo, path, work_dir, store=None):
     """原本1件のローカルパスを返す。個別ファイルが無ければ包みから引く。"""
-    try:
-        return _with_retry("hf_hub_download", lambda: hf_hub_download(
-            repo_id=repo, filename=path, repo_type="dataset",
-            local_dir=None, token=None))
-    except EntryNotFoundError:
-        month = pack.month_of_path(path)
-        if month is None:
-            raise
-        index_local = os.path.join(work_dir, "pack-index.jsonl")
-        api = HfApi()
-        if not _download_if_exists(
-                api, repo, pack.index_path("raw", month), index_local):
-            raise
-        with open(index_local, "rb") as f:
-            rows = {r["path"]: r for r in pack.parse_index(f.read())}
-        if path not in rows:
-            raise
-        body = pack.fetch_member(repo, rows[path])
-        local = os.path.join(work_dir, os.path.basename(path))
-        with open(local, "wb") as f:
-            f.write(body)
-        return local
+    pack_store = store if store is not None else HfPackStore(
+        repo, work_dir=work_dir)
+    dest = os.path.join(work_dir, os.path.basename(path))
+    result = pack_store.fetch(
+        path, dest=dest, prefer_unpacked=True, missing_ok=False)
+    return str(result.local_path)
 
 
 def _load_jsonl(path):
@@ -696,14 +680,15 @@ def _silver_rows(doc, facts):
     return rows
 
 
-def process_document(cntlr, doc, work_dir, webcache_dir, repo=DEFAULT_REPO):
+def process_document(cntlr, doc, work_dir, webcache_dir, repo=DEFAULT_REPO,
+                     pack_store=None):
     """1書類を解析し、(結果エントリ, Silver の行, 表示名の行) を返す。
 
     隔離する場合は Quarantine を送出する。その他の例外は呼び出し側で
     失敗として隔離する。
     """
-    api = HfApi()
-    local_zip = _fetch_raw(repo, doc["zip_path"], work_dir)
+    local_zip = _fetch_raw(
+        repo, doc["zip_path"], work_dir, store=pack_store)
     with open(local_zip, "rb") as f:
         data = f.read()
     zip_hash = sha256_bytes(data)
@@ -772,11 +757,13 @@ def run_shard(plan_path, shard, shards, work_dir, webcache_dir,
                "quarantined": 0, "failed": 0, "rows": 0,
                "started_at": _now()}
     cntlr = _new_cntlr(webcache_dir)
+    pack_store = HfPackStore(repo, work_dir=work_dir)
     for doc in docs:
         doc_id = doc["doc_id"]
         try:
             entry, rows, labels = process_document(
-                cntlr, doc, work_dir, webcache_dir, repo=repo)
+                cntlr, doc, work_dir, webcache_dir, repo=repo,
+                pack_store=pack_store)
         except Quarantine as q:
             entry = {
                 "doc_id": doc_id, "status": "quarantined",
