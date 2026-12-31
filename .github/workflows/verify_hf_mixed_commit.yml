@@ -1,0 +1,115 @@
+name: verify_hf_mixed_commit
+
+# docs/2026-12-26-hf-pack-design.md:51 で未確認とされていた、
+# 既存ファイル上書きと新規ファイル追加を同一 create_commit に混ぜたときの
+# HF 挙動を手動検証するワークフロー。
+# 一時的な非公開 scratch dataset repo (edinet-pack-verify-*) のみを作成・検証し、
+# 終了後に必ず削除して 404 を確認する。本番 repo には一切触れない。
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_scratch_repo:
+        description: "一時的な非公開 edinet-pack-verify-* repo を作成・検証後に削除します（本番 repo 不変）。実行するには yes を入力"
+        required: false
+        type: string
+        default: "yes"
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Verify confirmation input
+        env:
+          CONFIRM_SCRATCH_REPO: ${{ inputs.confirm_scratch_repo }}
+        run: |
+          set -euo pipefail
+          if [ "$CONFIRM_SCRATCH_REPO" != "yes" ]; then
+            echo "confirm_scratch_repo must be 'yes' to create and delete a temporary scratch dataset repo." >&2
+            exit 1
+          fi
+      - name: Run HF mixed commit verification
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          RUN_TAG: gha-${{ github.run_id }}-${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          python verification/verify_hf_mixed_commit.py \
+            --run-tag "$RUN_TAG" \
+            --state-file "$RUNNER_TEMP/hf-scratch-repo.txt" \
+            --report-file "$RUNNER_TEMP/hf-pack-verify-report.json"
+      - name: Fallback delete scratch repo
+        if: always()
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          set -euo pipefail
+          STATE_FILE="$RUNNER_TEMP/hf-scratch-repo.txt"
+          REPORT_FILE="$RUNNER_TEMP/hf-pack-verify-report.json"
+          if [ ! -s "$STATE_FILE" ]; then
+            echo "No scratch repo state file found; skipping fallback cleanup."
+            exit 0
+          fi
+          ALREADY_CONFIRMED="$(REPORT_FILE="$REPORT_FILE" python - <<'PY'
+          import json, os
+          path = os.environ["REPORT_FILE"]
+          if not os.path.exists(path):
+              print("false")
+              raise SystemExit(0)
+          with open(path, encoding="utf-8") as fh:
+              data = json.load(fh)
+          cleanup = data.get("cleanup") or {}
+          print("true" if cleanup.get("deletion_confirmed_404") is True else "false")
+          PY
+          )"
+          if [ "$ALREADY_CONFIRMED" = "true" ]; then
+            echo "Scratch repo deletion already confirmed with 404; skipping fallback cleanup."
+            exit 0
+          fi
+          python verification/verify_hf_mixed_commit.py \
+            --delete-only \
+            --state-file "$STATE_FILE" \
+            --report-file "$RUNNER_TEMP/hf-pack-verify-cleanup.json"
+      - name: Write job summary
+        if: always()
+        run: |
+          REPORT_FILE="$RUNNER_TEMP/hf-pack-verify-report.json"
+          CLEANUP_FILE="$RUNNER_TEMP/hf-pack-verify-cleanup.json"
+          {
+            echo "## verify_hf_mixed_commit"
+            if [ -f "$REPORT_FILE" ]; then
+              echo '```json'
+              cat "$REPORT_FILE"
+              echo '```'
+            else
+              echo "Report file not generated."
+            fi
+            if [ -f "$CLEANUP_FILE" ]; then
+              echo "### Fallback cleanup"
+              echo '```json'
+              cat "$CLEANUP_FILE"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload verification report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hf-pack-verify-report
+          path: |
+            ${{ runner.temp }}/hf-pack-verify-report.json
+            ${{ runner.temp }}/hf-pack-verify-cleanup.json
+          retention-days: 7
+          if-no-files-found: warn
