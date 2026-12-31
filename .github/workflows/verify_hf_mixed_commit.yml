@@ -14,6 +14,11 @@ on:
         required: false
         type: string
         default: "yes"
+      existing_repo:
+        description: "事前作成した非公開 edinet-pack-verify-* repo（空なら一時作成して削除）"
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -44,18 +49,30 @@ jobs:
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
           RUN_TAG: gha-${{ github.run_id }}-${{ github.run_attempt }}
+          EXISTING_REPO: ${{ inputs.existing_repo }}
         run: |
           set -euo pipefail
-          python verification/verify_hf_mixed_commit.py \
-            --run-tag "$RUN_TAG" \
-            --state-file "$RUNNER_TEMP/hf-scratch-repo.txt" \
+          args=(
+            --run-tag "$RUN_TAG"
             --report-file "$RUNNER_TEMP/hf-pack-verify-report.json"
+          )
+          if [ -n "$EXISTING_REPO" ]; then
+            args+=(--repo "$EXISTING_REPO")
+          else
+            args+=(--state-file "$RUNNER_TEMP/hf-scratch-repo.txt")
+          fi
+          python verification/verify_hf_mixed_commit.py "${args[@]}"
       - name: Fallback delete scratch repo
         if: always()
         env:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
+          EXISTING_REPO: ${{ inputs.existing_repo }}
         run: |
           set -euo pipefail
+          if [ -n "${EXISTING_REPO:-}" ]; then
+            echo "Using pre-created --repo mode; skipping fallback repo deletion."
+            exit 0
+          fi
           STATE_FILE="$RUNNER_TEMP/hf-scratch-repo.txt"
           REPORT_FILE="$RUNNER_TEMP/hf-pack-verify-report.json"
           if [ ! -s "$STATE_FILE" ]; then
