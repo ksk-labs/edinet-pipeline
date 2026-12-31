@@ -12,7 +12,7 @@ from contextlib import redirect_stderr, redirect_stdout
 from unittest import mock
 
 import yaml
-from huggingface_hub import CommitOperationAdd
+from huggingface_hub import CommitOperationAdd, CommitOperationDelete
 from huggingface_hub.errors import HfHubHTTPError, RepositoryNotFoundError
 
 from pipeline.pack_store import HfPackRepository, HfPackStore
@@ -47,26 +47,37 @@ class _FakeHfApi:
         *,
         namespace: str = "test-user",
         preexisting_repos: set[str] | None = None,
+        public_repos: set[str] | None = None,
         still_exists_checks_after_delete: int = 0,
         never_404_after_delete: bool = False,
         fail_create_commit_on_call: int | None = None,
         fail_create_commit_exc: Exception | None = None,
+        fail_delete_commit_exc: Exception | None = None,
         delete_raises: Exception | None = None,
     ) -> None:
         self.namespace = namespace
         self.repos: dict[str, dict[str, bytes]] = {
             repo_id: {} for repo_id in (preexisting_repos or set())
         }
+        self.repo_private: dict[str, bool] = {
+            repo_id: (repo_id not in (public_repos or set()))
+            for repo_id in (preexisting_repos or set())
+        }
+        for repo_id in (public_repos or set()):
+            self.repos.setdefault(repo_id, {})
+            self.repo_private[repo_id] = False
         self.still_exists_checks_after_delete = still_exists_checks_after_delete
         self.never_404_after_delete = never_404_after_delete
         self.fail_create_commit_on_call = fail_create_commit_on_call
         self.fail_create_commit_exc = fail_create_commit_exc
+        self.fail_delete_commit_exc = fail_delete_commit_exc
         self.delete_raises = delete_raises
 
         self.create_calls: list[dict[str, object]] = []
         self.delete_calls: list[dict[str, object]] = []
         self.repo_info_calls: list[str] = []
         self.commit_calls: list[dict[str, object]] = []
+        self.delete_op_calls: list[dict[str, object]] = []
         self.deleted_repos: set[str] = set()
         self._post_delete_checks: dict[str, int] = {}
 
@@ -93,7 +104,10 @@ class _FakeHfApi:
                 response=_FakeResponse(404),
             )
         if repo_id in self.repos:
-            return SimpleNamespace(id=repo_id)
+            return SimpleNamespace(
+                id=repo_id,
+                private=self.repo_private.get(repo_id, True),
+            )
         raise RepositoryNotFoundError(
             f"404 Client Error: Repository Not Found for {repo_id}",
             response=_FakeResponse(404),
@@ -120,6 +134,7 @@ class _FakeHfApi:
                 response=_FakeResponse(409),
             )
         self.repos[repo_id] = {}
+        self.repo_private[repo_id] = bool(private)
         return f"https://huggingface.co/datasets/{repo_id}"
 
     def delete_repo(
@@ -174,11 +189,30 @@ class _FakeHfApi:
         token: str | None = None,
     ):
         call_num = len(self.commit_calls) + 1
-        op_items = []
+        op_items: list[tuple[str, bytes]] = []
+        delete_paths: list[str] = []
         for op in operations:
-            assert isinstance(op, CommitOperationAdd)
-            data = Path(op.path_or_fileobj).read_bytes()
-            op_items.append((op.path_in_repo, data))
+            if isinstance(op, CommitOperationDelete):
+                delete_paths.append(op.path_in_repo)
+            else:
+                assert isinstance(op, CommitOperationAdd)
+                data = Path(op.path_or_fileobj).read_bytes()
+                op_items.append((op.path_in_repo, data))
+        if delete_paths and not op_items:
+            self.delete_op_calls.append({
+                "repo_id": repo_id,
+                "repo_type": repo_type,
+                "message": commit_message,
+                "paths": list(delete_paths),
+            })
+            if self.fail_delete_commit_exc is not None:
+                raise self.fail_delete_commit_exc
+            store = self.repos[repo_id]
+            for path in delete_paths:
+                store.pop(path, None)
+            return SimpleNamespace(
+                commit_url=f"https://example/{repo_id}/delete/{len(self.delete_op_calls)}"
+            )
         self.commit_calls.append({
             "repo_id": repo_id,
             "repo_type": repo_type,
@@ -563,6 +597,217 @@ class VerifyExecutionTest(unittest.TestCase):
         self.assertIn("[REDACTED]", out_buf.getvalue())
 
 
+class ExistingRepoModeTest(unittest.TestCase):
+    def test_happy_path_uses_existing_private_repo_and_cleans_files_only(self):
+        repo_id = "Yoshi-Dai/edinet-pack-verify-precreated-1"
+        api = _FakeHfApi(namespace="Yoshi-Dai", preexisting_repos={repo_id})
+        with tempfile.TemporaryDirectory() as td:
+            state_file = Path(td) / "state.txt"
+            report_file = Path(td) / "report.json"
+            code, report = verifier.run_verification(
+                state_file=state_file,
+                existing_repo=repo_id,
+                report_file=report_file,
+                token=FAKE_TOKEN,
+                api=api,
+                repo_factory=_make_repo_factory(api),
+                sleep_fn=lambda _: None,
+            )
+
+            self.assertEqual(code, 0)
+            self.assertTrue(report["all_passed"])
+            self.assertEqual(report["repo_mode"], "existing")
+            self.assertEqual(report["repo_id"], repo_id)
+            self.assertEqual(api.create_calls, [])
+            self.assertEqual(api.delete_calls, [])
+            self.assertFalse(state_file.exists())
+            self.assertIn(repo_id, api.repos)
+
+            # 5ケース全通過
+            self.assertEqual(
+                [c["name"] for c in report["cases"]],
+                list(verifier.CASE_NAMES),
+            )
+            self.assertTrue(all(c["passed"] for c in report["cases"]))
+
+            # テストファイルは CommitOperationDelete で単一コミット削除される
+            self.assertEqual(len(api.delete_op_calls), 1)
+            self.assertEqual(
+                sorted(api.delete_op_calls[0]["paths"]),
+                sorted(verifier.TARGET_PATHS),
+            )
+            self.assertEqual(api.repos[repo_id], {})
+            cleanup = report["cleanup"]
+            self.assertFalse(cleanup["repo_deleted"])
+            self.assertFalse(cleanup["delete_attempted"])
+            self.assertFalse(cleanup["deletion_confirmed_404"])
+            self.assertTrue(cleanup["files_cleanup_attempted"])
+            self.assertTrue(cleanup["files_deleted"])
+            self.assertIsNone(cleanup["files_cleanup_error"])
+            self.assertEqual(
+                sorted(cleanup["deleted_paths"]),
+                sorted(verifier.TARGET_PATHS),
+            )
+            self.assertNotIn(FAKE_TOKEN, report_file.read_text(encoding="utf-8"))
+
+    def test_rejects_production_and_non_scratch_existing_repos(self):
+        for bad in (
+            "Yoshi-Dai/financial-lakehouse-v2",
+            "yoshi-dai/financial-lakehouse-v2",
+            "Yoshi-Dai/some-other-dataset",
+            "",
+        ):
+            with self.subTest(existing_repo=bad):
+                api = _FakeHfApi(namespace="Yoshi-Dai", preexisting_repos={bad})
+                with tempfile.TemporaryDirectory() as td:
+                    state_file = Path(td) / "state.txt"
+                    code, report = verifier.run_verification(
+                        state_file=state_file,
+                        existing_repo=bad,
+                        token=FAKE_TOKEN,
+                        api=api,
+                        repo_factory=_make_repo_factory(api),
+                    )
+                    self.assertFalse(state_file.exists())
+                self.assertEqual(code, 1)
+                self.assertFalse(report["all_passed"])
+                self.assertEqual(report["repo_mode"], "existing")
+                self.assertEqual(api.create_calls, [])
+                self.assertEqual(api.delete_calls, [])
+                self.assertEqual(api.commit_calls, [])
+                self.assertEqual(api.delete_op_calls, [])
+                self.assertEqual(api.repo_info_calls, [])
+
+    def test_rejects_missing_or_public_existing_repo(self):
+        missing_id = "owner/edinet-pack-verify-missing-1"
+        public_id = "owner/edinet-pack-verify-public-1"
+        api = _FakeHfApi(namespace="owner", public_repos={public_id})
+        for target in (missing_id, public_id):
+            with self.subTest(existing_repo=target):
+                with tempfile.TemporaryDirectory() as td:
+                    state_file = Path(td) / "state.txt"
+                    code, report = verifier.run_verification(
+                        state_file=state_file,
+                        existing_repo=target,
+                        token=FAKE_TOKEN,
+                        api=api,
+                        repo_factory=_make_repo_factory(api),
+                    )
+                    self.assertFalse(state_file.exists())
+                self.assertEqual(code, 1)
+                self.assertFalse(report["all_passed"])
+                self.assertEqual(api.create_calls, [])
+                self.assertEqual(api.delete_calls, [])
+                self.assertEqual(api.commit_calls, [])
+                self.assertEqual(api.delete_op_calls, [])
+
+    def test_rejects_existing_repo_with_preexisting_target_files(self):
+        repo_id = "owner/edinet-pack-verify-dirty-1"
+        api = _FakeHfApi(namespace="owner", preexisting_repos={repo_id})
+        api.repos[repo_id][verifier.LEDGER_PATH] = b"preexisting\n"
+        with tempfile.TemporaryDirectory() as td:
+            code, report = verifier.run_verification(
+                existing_repo=repo_id,
+                token=FAKE_TOKEN,
+                api=api,
+                repo_factory=_make_repo_factory(api),
+            )
+        self.assertEqual(code, 1)
+        self.assertFalse(report["all_passed"])
+        self.assertIn("already contains verification target files", report["setup_error"])
+        self.assertEqual(api.commit_calls, [])
+        self.assertEqual(api.delete_op_calls, [])
+        self.assertEqual(api.repos[repo_id][verifier.LEDGER_PATH], b"preexisting\n")
+
+    def test_case2_failure_still_cleans_test_files_without_deleting_repo(self):
+        repo_id = "owner/edinet-pack-verify-fail2-1"
+        api = _FakeHfApi(
+            namespace="owner",
+            preexisting_repos={repo_id},
+            fail_create_commit_on_call=2,
+            fail_create_commit_exc=RuntimeError(f"boom {FAKE_TOKEN}"),
+        )
+        with tempfile.TemporaryDirectory() as td:
+            state_file = Path(td) / "state.txt"
+            report_file = Path(td) / "report.json"
+            code, report = verifier.run_verification(
+                state_file=state_file,
+                existing_repo=repo_id,
+                report_file=report_file,
+                token=FAKE_TOKEN,
+                api=api,
+                repo_factory=_make_repo_factory(api),
+            )
+            self.assertFalse(state_file.exists())
+            report_text = report_file.read_text(encoding="utf-8")
+
+        self.assertEqual(code, 1)
+        self.assertFalse(report["all_passed"])
+        self.assertTrue(report["cases"][0]["passed"])
+        self.assertFalse(report["cases"][1]["passed"])
+        self.assertIn("[REDACTED]", report["cases"][1]["error"])
+        self.assertEqual(api.create_calls, [])
+        self.assertEqual(api.delete_calls, [])
+        self.assertIn(repo_id, api.repos)
+        self.assertEqual(len(api.delete_op_calls), 1)
+        self.assertEqual(
+            sorted(api.delete_op_calls[0]["paths"]),
+            sorted([
+                "packs/raw/2026/11/01.tar",
+                "packs/index/raw-2026-11.jsonl",
+            ]),
+        )
+        self.assertEqual(api.repos[repo_id], {})
+        self.assertTrue(report["cleanup"]["files_deleted"])
+        self.assertFalse(report["cleanup"]["repo_deleted"])
+        self.assertNotIn(FAKE_TOKEN, report_text)
+
+    def test_file_cleanup_failure_returns_nonzero(self):
+        repo_id = "owner/edinet-pack-verify-cleanfail-1"
+        api = _FakeHfApi(
+            namespace="owner",
+            preexisting_repos={repo_id},
+            fail_delete_commit_exc=RuntimeError(f"delete fail {FAKE_TOKEN}"),
+        )
+        with tempfile.TemporaryDirectory() as td:
+            report_file = Path(td) / "report.json"
+            code, report = verifier.run_verification(
+                existing_repo=repo_id,
+                report_file=report_file,
+                token=FAKE_TOKEN,
+                api=api,
+                repo_factory=_make_repo_factory(api),
+            )
+            report_text = report_file.read_text(encoding="utf-8")
+        self.assertEqual(code, 1)
+        self.assertFalse(report["all_passed"])
+        self.assertTrue(all(c["passed"] for c in report["cases"]))
+        self.assertTrue(report["cleanup"]["files_cleanup_attempted"])
+        self.assertFalse(report["cleanup"]["files_deleted"])
+        self.assertIn("[REDACTED]", report["cleanup"]["files_cleanup_error"])
+        self.assertNotIn(FAKE_TOKEN, report_text)
+
+    def test_main_rejects_delete_only_with_repo(self):
+        out_buf = io.StringIO()
+        with tempfile.TemporaryDirectory() as td:
+            state_file = Path(td) / "state.txt"
+            report_file = Path(td) / "report.json"
+            with redirect_stdout(out_buf):
+                code = verifier.main([
+                    "--delete-only",
+                    "--repo",
+                    "owner/edinet-pack-verify-x-1",
+                    "--state-file",
+                    str(state_file),
+                    "--report-file",
+                    str(report_file),
+                ])
+            report = json.loads(report_file.read_text(encoding="utf-8"))
+        self.assertEqual(code, 1)
+        self.assertFalse(report["all_passed"])
+        self.assertIn("--delete-only cannot be combined with --repo", report["error"])
+
+
 class WorkflowYamlTest(unittest.TestCase):
     def test_workflow_is_dispatch_only_and_has_always_cleanup(self):
         root = Path(__file__).resolve().parent.parent
@@ -571,13 +816,25 @@ class WorkflowYamlTest(unittest.TestCase):
         # PyYAML parses bare `on` as boolean True
         triggers = wf.get("on", wf.get(True))
         self.assertEqual(list(triggers.keys()), ["workflow_dispatch"])
+        inputs = triggers["workflow_dispatch"]["inputs"]
+        self.assertIn("existing_repo", inputs)
+        self.assertEqual(inputs["existing_repo"]["type"], "string")
+        self.assertFalse(inputs["existing_repo"]["required"])
+        self.assertEqual(inputs["existing_repo"]["default"], "")
         self.assertEqual(wf.get("permissions"), {"contents": "read"})
         steps = wf["jobs"]["verify"]["steps"]
+        verify_step = next(
+            s for s in steps if s.get("name") == "Run HF mixed commit verification"
+        )
+        self.assertIn('--repo "$EXISTING_REPO"', verify_step["run"])
+        self.assertIn("EXISTING_REPO", verify_step["env"])
         always_steps = [s for s in steps if s.get("if") == "always()"]
         self.assertGreaterEqual(len(always_steps), 3)
-        self.assertTrue(
-            any("--delete-only" in s.get("run", "") for s in always_steps)
+        fallback_step = next(
+            s for s in always_steps if "--delete-only" in s.get("run", "")
         )
+        self.assertIn('EXISTING_REPO', fallback_step["env"])
+        self.assertIn('if [ -n "${EXISTING_REPO:-}" ]', fallback_step["run"])
         self.assertTrue(
             any(
                 str(s.get("uses", "")).startswith("actions/upload-artifact@")

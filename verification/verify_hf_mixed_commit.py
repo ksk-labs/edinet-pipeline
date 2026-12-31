@@ -13,6 +13,9 @@ docs/2026-12-26-hf-pack-design.md:51 で未確認とされていた、
 - 作成前に repo_info で未存在を確認し、private=True / exist_ok=False で作成する。
 - 作成直後に --state-file へ repo_id を永続化し、--delete-only による
   if: always() 後始末にも対応する。
+- --repo <existing_scratch_repo> 指定時は既存非公開 scratch repo を使い、
+  create_repo / delete_repo / --state-file 書き込みを行わず、
+  finally で作成したテストファイルのみ CommitOperationDelete で削除する。
 - HF_TOKEN を stdout / stderr / レポート JSON のいずれにも出力しない。
 - api.list_repo_files は使用しない。
 """
@@ -35,7 +38,7 @@ _REPO_ROOT = str(Path(__file__).resolve().parent.parent)
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-from huggingface_hub import HfApi  # noqa: E402
+from huggingface_hub import CommitOperationDelete, HfApi  # noqa: E402
 from huggingface_hub.errors import (  # noqa: E402
     HfHubHTTPError,
     RepositoryNotFoundError,
@@ -70,6 +73,13 @@ MEMBER_2 = "raw/edinet/2026/11/01/doc/S100VFY2.txt"
 LEDGER_PATH = "verify/2026-11/ledger.jsonl"
 SUMMARY_PATH = "verify/2026-11/summary.json"
 EXTRA2_PATH = "verify/2026-11/extra2.json"
+TARGET_PATHS: tuple[str, ...] = (
+    pack.pack_path(VERIFY_KIND, VERIFY_DAY),
+    pack.index_path(VERIFY_KIND, VERIFY_MONTH),
+    LEDGER_PATH,
+    SUMMARY_PATH,
+    EXTRA2_PATH,
+)
 
 CASE_NAMES: tuple[str, ...] = (
     "seed_pack",
@@ -202,19 +212,27 @@ def _cleanup_scratch_repo(
         "repo_id": repo_id,
         "delete_attempted": False,
         "deleted": False,
+        "repo_deleted": False,
         "delete_error": None,
         "delete_note": None,
         "deletion_confirmed_404": False,
         "confirm_attempts": 0,
         "confirm_error": None,
+        "files_cleanup_attempted": False,
+        "files_deleted": False,
+        "files_cleanup_error": None,
+        "files_cleanup_note": None,
+        "deleted_paths": [],
     }
     result["delete_attempted"] = True
     try:
         api.delete_repo(repo_id=repo_id, repo_type="dataset", token=token)
         result["deleted"] = True
+        result["repo_deleted"] = True
     except Exception as exc:
         if allow_already_missing and _is_not_found_error(exc):
             result["deleted"] = True
+            result["repo_deleted"] = True
             result["delete_note"] = "already_not_found"
         else:
             result["delete_error"] = (
@@ -240,6 +258,56 @@ def _cleanup_scratch_repo(
             ]
             sleep_fn(delay)
 
+    return result
+
+
+def _cleanup_test_files(
+    api: Any,
+    repo: Any,
+    repo_id: str,
+    token: str,
+) -> dict[str, Any]:
+    """--repo モードで作成したテストファイルのみを単一コミットで削除する。"""
+    validate_scratch_repo_id(repo_id)
+    result: dict[str, Any] = {
+        "repo_id": repo_id,
+        "delete_attempted": False,
+        "deleted": False,
+        "repo_deleted": False,
+        "delete_error": None,
+        "delete_note": None,
+        "deletion_confirmed_404": False,
+        "confirm_attempts": 0,
+        "confirm_error": None,
+        "files_cleanup_attempted": True,
+        "files_deleted": False,
+        "files_cleanup_error": None,
+        "files_cleanup_note": None,
+        "deleted_paths": [],
+    }
+    try:
+        existing_map = repo.exists(TARGET_PATHS)
+        to_delete = sorted(p for p in TARGET_PATHS if p in existing_map)
+        if not to_delete:
+            result["files_deleted"] = True
+            result["files_cleanup_note"] = "no_target_files_present"
+            return result
+        operations = [
+            CommitOperationDelete(path_in_repo=p) for p in to_delete
+        ]
+        api.create_commit(
+            repo_id=repo_id,
+            repo_type="dataset",
+            operations=operations,
+            commit_message="verify: cleanup scratch test files",
+            token=token,
+        )
+        result["files_deleted"] = True
+        result["deleted_paths"] = to_delete
+    except Exception as exc:
+        result["files_cleanup_error"] = (
+            f"{type(exc).__name__}: {sanitize_text(exc, token)}"
+        )
     return result
 
 
@@ -584,7 +652,8 @@ def _run_cases(
 
 def run_verification(
     *,
-    state_file: str | Path,
+    state_file: str | Path | None = None,
+    existing_repo: str | None = None,
     report_file: str | Path | None = None,
     run_tag: str | None = None,
     work_dir: str | Path | None = None,
@@ -594,14 +663,22 @@ def run_verification(
     store_factory: Callable[[str, Path, str, Any], Any] | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> tuple[int, dict[str, Any]]:
-    """scratch repo 上で5ケースを検証し、finally で必ず削除・404確認する。"""
+    """scratch repo 上で5ケースを検証し、finally で後始末する。
+
+    existing_repo が未指定なら一時非公開 repo を作成・削除・404確認する。
+    existing_repo 指定時は既存非公開 scratch repo を使い、
+    create_repo / delete_repo / state_file 書き込みを行わず、
+    作成したテストファイルのみ CommitOperationDelete で削除する。
+    """
     resolved_token = (
         token if token is not None else os.environ.get("HF_TOKEN")
     ) or ""
-    state_path = Path(state_file)
+    use_existing = existing_repo is not None
+    state_path = Path(state_file) if state_file is not None else None
     report_path = Path(report_file) if report_file is not None else None
     report: dict[str, Any] = {
         "mode": "verify",
+        "repo_mode": "existing" if use_existing else "ephemeral_create",
         "started_at": _utc_now_iso(),
         "finished_at": None,
         "repo_id": None,
@@ -613,14 +690,26 @@ def run_verification(
             "repo_id": None,
             "delete_attempted": False,
             "deleted": False,
+            "repo_deleted": False,
             "delete_error": None,
             "delete_note": None,
             "deletion_confirmed_404": False,
             "confirm_attempts": 0,
             "confirm_error": None,
+            "files_cleanup_attempted": False,
+            "files_deleted": False,
+            "files_cleanup_error": None,
+            "files_cleanup_note": None,
+            "deleted_paths": [],
         },
         "all_passed": False,
     }
+
+    if not use_existing and state_path is None:
+        report["setup_error"] = "--state-file is required unless --repo is specified"
+        report["finished_at"] = _utc_now_iso()
+        _write_report_file(report_path, report)
+        return 1, report
 
     if not resolved_token:
         report["setup_error"] = "HF_TOKEN is not set"
@@ -632,75 +721,134 @@ def run_verification(
     make_repo = repo_factory or _default_repo_factory
     make_store = store_factory or _default_store_factory
     created_repo_id: str | None = None
+    active_repo_id: str | None = None
+    active_repo: Any = None
+    should_cleanup_files = False
     tmp_ctx: tempfile.TemporaryDirectory[str] | None = None
 
     try:
-        whoami_info = hf_api.whoami(token=resolved_token)
-        namespace = whoami_info["name"]
-        report["namespace"] = namespace
-        target_repo_id = build_scratch_repo_id(namespace, run_tag)
-        validate_scratch_repo_id(target_repo_id)
-        report["repo_id"] = target_repo_id
+        if use_existing:
+            target_repo_id = validate_scratch_repo_id(existing_repo)
+            report["repo_id"] = target_repo_id
+            report["namespace"] = target_repo_id.split("/", 1)[0]
 
-        # 作成前に必ず未存在を確認する（既存 repo を決して上書き・削除しない）。
-        already_exists = False
-        try:
-            hf_api.repo_info(
+            # 既存 repo が実在し、かつ非公開であることを書き込み前に確認する。
+            info = hf_api.repo_info(
                 repo_id=target_repo_id,
                 repo_type="dataset",
                 token=resolved_token,
             )
-            already_exists = True
-        except Exception as exc:
-            if not _is_not_found_error(exc):
-                raise
-        if already_exists:
-            raise RuntimeError(
-                f"scratch repo already exists before creation: {target_repo_id}"
+            if getattr(info, "private", False) is not True:
+                raise ValueError(
+                    f"refusing non-private existing repo: {target_repo_id!r}"
+                )
+
+            if work_dir is not None:
+                resolved_work_dir = Path(work_dir)
+                resolved_work_dir.mkdir(parents=True, exist_ok=True)
+            else:
+                tmp_ctx = tempfile.TemporaryDirectory(prefix="hf-verify-")
+                resolved_work_dir = Path(tmp_ctx.name)
+
+            repo = make_repo(target_repo_id, resolved_token, hf_api)
+            store = make_store(
+                target_repo_id,
+                resolved_work_dir / "store",
+                resolved_token,
+                repo,
             )
-
-        validate_scratch_repo_id(target_repo_id)
-        hf_api.create_repo(
-            repo_id=target_repo_id,
-            repo_type="dataset",
-            private=True,
-            exist_ok=False,
-            token=resolved_token,
-        )
-        created_repo_id = target_repo_id
-        _write_state_file(state_path, created_repo_id)
-
-        if work_dir is not None:
-            resolved_work_dir = Path(work_dir)
-            resolved_work_dir.mkdir(parents=True, exist_ok=True)
+            existing_targets = repo.exists(TARGET_PATHS)
+            if existing_targets:
+                raise RuntimeError(
+                    "scratch repo already contains verification target files: "
+                    f"{sorted(existing_targets)}"
+                )
+            active_repo_id = target_repo_id
+            active_repo = repo
+            should_cleanup_files = True
+            report["cases"] = _run_cases(
+                repo, store, resolved_work_dir / "payloads", resolved_token
+            )
         else:
-            tmp_ctx = tempfile.TemporaryDirectory(prefix="hf-verify-")
-            resolved_work_dir = Path(tmp_ctx.name)
+            assert state_path is not None
+            whoami_info = hf_api.whoami(token=resolved_token)
+            namespace = whoami_info["name"]
+            report["namespace"] = namespace
+            target_repo_id = build_scratch_repo_id(namespace, run_tag)
+            validate_scratch_repo_id(target_repo_id)
+            report["repo_id"] = target_repo_id
 
-        repo = make_repo(created_repo_id, resolved_token, hf_api)
-        store = make_store(
-            created_repo_id,
-            resolved_work_dir / "store",
-            resolved_token,
-            repo,
-        )
-        report["cases"] = _run_cases(
-            repo, store, resolved_work_dir / "payloads", resolved_token
-        )
+            # 作成前に必ず未存在を確認する（既存 repo を決して上書き・削除しない）。
+            already_exists = False
+            try:
+                hf_api.repo_info(
+                    repo_id=target_repo_id,
+                    repo_type="dataset",
+                    token=resolved_token,
+                )
+                already_exists = True
+            except Exception as exc:
+                if not _is_not_found_error(exc):
+                    raise
+            if already_exists:
+                raise RuntimeError(
+                    f"scratch repo already exists before creation: {target_repo_id}"
+                )
+
+            validate_scratch_repo_id(target_repo_id)
+            hf_api.create_repo(
+                repo_id=target_repo_id,
+                repo_type="dataset",
+                private=True,
+                exist_ok=False,
+                token=resolved_token,
+            )
+            created_repo_id = target_repo_id
+            _write_state_file(state_path, created_repo_id)
+
+            if work_dir is not None:
+                resolved_work_dir = Path(work_dir)
+                resolved_work_dir.mkdir(parents=True, exist_ok=True)
+            else:
+                tmp_ctx = tempfile.TemporaryDirectory(prefix="hf-verify-")
+                resolved_work_dir = Path(tmp_ctx.name)
+
+            repo = make_repo(created_repo_id, resolved_token, hf_api)
+            store = make_store(
+                created_repo_id,
+                resolved_work_dir / "store",
+                resolved_token,
+                repo,
+            )
+            report["cases"] = _run_cases(
+                repo, store, resolved_work_dir / "payloads", resolved_token
+            )
     except Exception as exc:
         report["setup_error"] = (
             f"{type(exc).__name__}: {sanitize_text(exc, resolved_token)}"
         )
     finally:
-        if tmp_ctx is not None:
-            tmp_ctx.cleanup()
-        if created_repo_id is not None:
+        if use_existing:
+            if (
+                should_cleanup_files
+                and active_repo_id is not None
+                and active_repo is not None
+            ):
+                report["cleanup"] = _cleanup_test_files(
+                    hf_api,
+                    active_repo,
+                    active_repo_id,
+                    resolved_token,
+                )
+        elif created_repo_id is not None:
             report["cleanup"] = _cleanup_scratch_repo(
                 hf_api,
                 created_repo_id,
                 resolved_token,
                 sleep_fn=sleep_fn,
             )
+        if tmp_ctx is not None:
+            tmp_ctx.cleanup()
 
     cases = report["cases"]
     cases_passed = (
@@ -708,10 +856,13 @@ def run_verification(
         and all(c.get("passed") is True for c in cases)
     )
     cleanup = report["cleanup"]
-    cleanup_ok = (
-        cleanup.get("deleted") is True
-        and cleanup.get("deletion_confirmed_404") is True
-    )
+    if use_existing:
+        cleanup_ok = cleanup.get("files_deleted") is True
+    else:
+        cleanup_ok = (
+            cleanup.get("deleted") is True
+            and cleanup.get("deletion_confirmed_404") is True
+        )
     report["all_passed"] = (
         report["setup_error"] is None and cases_passed and cleanup_ok
     )
@@ -803,8 +954,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--state-file",
-        required=True,
+        required=False,
+        default=None,
         help="Path to persist created scratch repo_id for fallback cleanup.",
+    )
+    parser.add_argument(
+        "--repo",
+        default=None,
+        help=(
+            "Pre-created private edinet-pack-verify-* dataset repo "
+            "(skips create_repo/delete_repo and cleans up only test files)."
+        ),
     )
     parser.add_argument(
         "--report-file",
@@ -831,7 +991,31 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if args.delete_only and args.repo is not None:
+        report: dict[str, Any] = {
+            "mode": "delete_only",
+            "started_at": _utc_now_iso(),
+            "finished_at": _utc_now_iso(),
+            "error": "--delete-only cannot be combined with --repo",
+            "all_passed": False,
+        }
+        if args.report_file:
+            _write_report_file(Path(args.report_file), report)
+        print(json.dumps(report, ensure_ascii=False, indent=2))
+        return 1
     if args.delete_only:
+        if not args.state_file:
+            report = {
+                "mode": "delete_only",
+                "started_at": _utc_now_iso(),
+                "finished_at": _utc_now_iso(),
+                "error": "--state-file is required for --delete-only",
+                "all_passed": False,
+            }
+            if args.report_file:
+                _write_report_file(Path(args.report_file), report)
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+            return 1
         code, report = delete_only_from_state_file(
             state_file=args.state_file,
             report_file=args.report_file,
@@ -851,6 +1035,7 @@ def main(argv: list[str] | None = None) -> int:
                 default_tag = "manual"
         code, report = run_verification(
             state_file=args.state_file,
+            existing_repo=args.repo,
             report_file=args.report_file,
             run_tag=default_tag,
             work_dir=args.work_dir,
