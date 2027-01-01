@@ -6,15 +6,24 @@
  * workers/serving_api.js を改変せずそのまま読み込んで 127.0.0.1 の一時ポートで
  * 待ち受ける。D1 バインディング env.DB は使い捨て SQLite ファイルで模擬する。
  *
+ * 既定の起動モードは実データモード。公開 Hugging Face データセット
+ * Yoshi-Dai/financial-lakehouse-v2 の実 Gold/マスタ (10 ファイル) を
+ * tokenless HTTPS で取得 (キャッシュ可) し、helpers/prepare_real_db.py が
+ * pipeline.serving_sync と同じスキーマ・インデックスで serving.sqlite を
+ * 作る。serve はその実 DB をそのまま読み取り専用で使う。
+ * 従来の架空 4 社シードは --synthetic を明示したときだけ使う。
+ *
  * サブコマンド:
  *   launch   --run-id ID [--state-dir DIR] [--artifacts-dir DIR] [--port 0]
+ *            [--real-data | --synthetic] [--cache-dir DIR] [--input-dir DIR]
+ *            [--python BIN]
  *   doctor   --run-id ID [--state-dir DIR]
  *   capture  --run-id ID --name NAME --path /v1/... [--method GET]
  *            [--header "Key: Value"]... [--state-dir DIR] [--artifacts-dir DIR]
  *   cleanup  --run-id ID [--state-dir DIR]
  *   serve    (launch が内部的に起動するプロセス用)
  */
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
@@ -39,6 +48,16 @@ const WORKER_SRC = path.join(REPO_ROOT, "workers", "serving_api.js");
 const SNAPSHOT_DATE = "2026-11-20";
 const GOLD_GENERATED_AT = "2026-11-20T00:00:00+00:00";
 const SYNCED_AT = "2026-11-20T00:05:00+00:00";
+const TABLE_ORDER = [
+  "companies",
+  "securities",
+  "gold_annual",
+  "gold_annual_latest",
+  "gold_quarterly",
+  "gold_dividends",
+  "relationships",
+  "events",
+];
 
 function parseArgs(argv) {
   const command = argv[0];
@@ -47,6 +66,8 @@ function parseArgs(argv) {
     const arg = argv[i];
     if (arg === "--header") {
       flags.headers.push(argv[++i]);
+    } else if (["--real-data", "--synthetic", "--help"].includes(arg)) {
+      flags[arg.slice(2)] = true;
     } else if (arg.startsWith("--")) {
       const key = arg.slice(2);
       const next = argv[i + 1];
@@ -75,6 +96,100 @@ function defaultArtifactsDir(runId) {
       "artifacts",
     );
   return path.join(base, runId);
+}
+
+function defaultCacheDir() {
+  const base = process.env.EDINET_VERIFY_CACHE_DIR
+    || path.join(
+      process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"),
+      "edinet-pipeline-verify",
+    );
+  return path.join(base, "hf-inputs");
+}
+
+function findPython(flags) {
+  const candidates = [];
+  if (flags.python) candidates.push(String(flags.python));
+  if (process.env.EDINET_VERIFY_PYTHON) {
+    candidates.push(process.env.EDINET_VERIFY_PYTHON);
+  }
+  candidates.push(path.join(os.tmpdir(), "edinet-verify-venv", "bin", "python"));
+  candidates.push("/tmp/edinet-verify-venv/bin/python");
+  candidates.push(path.join(REPO_ROOT, ".venv", "bin", "python"));
+  candidates.push("python3");
+  const seen = new Set();
+  for (const candidate of candidates) {
+    if (!candidate || seen.has(candidate)) continue;
+    seen.add(candidate);
+    if (candidate.includes(path.sep) && !existsSync(candidate)) continue;
+    const probe = spawnSync(
+      candidate,
+      ["-c", "import pyarrow, lxml"],
+      { encoding: "utf8" },
+    );
+    if (probe.status === 0) return candidate;
+  }
+  throw new Error(
+    "実データモード用の Python (pyarrow/lxml 入り venv) が見つかりません。"
+      + " python3 -m venv \"${TMPDIR:-/tmp}/edinet-verify-venv\" と "
+      + "pip install -r requirements.txt を実行するか、"
+      + " --python または EDINET_VERIFY_PYTHON で指定してください",
+  );
+}
+
+function prepareRealDb(flags, stateDir) {
+  const pythonBin = findPython(flags);
+  const script = path.join(SCRIPT_DIR, "prepare_real_db.py");
+  const args = [script, "--state-dir", stateDir];
+  if (flags["input-dir"]) {
+    args.push("--input-dir", path.resolve(flags["input-dir"]));
+  }
+  if (flags["cache-dir"]) {
+    args.push("--cache-dir", path.resolve(flags["cache-dir"]));
+  } else if (!flags["input-dir"] && process.env.EDINET_VERIFY_CACHE_DIR) {
+    args.push("--cache-dir", path.resolve(defaultCacheDir()));
+  }
+  const res = spawnSync(pythonBin, args, {
+    encoding: "utf8",
+    env: { ...process.env, PYTHONDONTWRITEBYTECODE: "1" },
+    timeout: 900000,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (res.error) {
+    throw new Error(`prepare_real_db.py の起動に失敗: ${res.error.message}`);
+  }
+  if (res.status !== 0) {
+    throw new Error(
+      `prepare_real_db.py が失敗しました (status=${res.status}):\n`
+        + `${res.stderr || ""}\n${res.stdout || ""}`,
+    );
+  }
+  let summary = null;
+  const lines = (res.stdout || "").trim().split("\n").filter(Boolean);
+  if (lines.length) {
+    try {
+      summary = JSON.parse(lines[lines.length - 1]);
+    } catch {
+      summary = null;
+    }
+  }
+  const cacheDir = summary?.cache_dir
+    || (flags["input-dir"]
+      ? path.resolve(flags["input-dir"])
+      : path.resolve(flags["cache-dir"] || defaultCacheDir()));
+  return { python: pythonBin, cache_dir: cacheDir };
+}
+
+function sameCounts(a, b) {
+  if (!a || !b || typeof a !== "object" || typeof b !== "object") return false;
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!Object.prototype.hasOwnProperty.call(b, key)) return false;
+    if (Number(a[key]) !== Number(b[key])) return false;
+  }
+  return true;
 }
 
 function requireRunId(flags) {
@@ -299,18 +414,8 @@ function createSchemaAndSeed(dbPath) {
     1, "E00001", 2, "E00002", "large_holding",
   );
 
-  const tables = [
-    "companies",
-    "securities",
-    "gold_annual",
-    "gold_annual_latest",
-    "gold_quarterly",
-    "gold_dividends",
-    "relationships",
-    "events",
-  ];
   const counts = {};
-  for (const table of tables) {
+  for (const table of TABLE_ORDER) {
     counts[table] = db.prepare(`SELECT COUNT(*) AS n FROM "${table}"`).get().n;
   }
 
@@ -350,27 +455,25 @@ function makeD1Adapter(dbPath) {
   };
 }
 
-function readDbTableCounts(dbPath) {
+function readDbMetadata(dbPath) {
   const db = new DatabaseSync(dbPath, { readOnly: true });
   try {
-    const tables = [
-      "companies",
-      "securities",
-      "gold_annual",
-      "gold_annual_latest",
-      "gold_quarterly",
-      "gold_dividends",
-      "relationships",
-      "events",
-    ];
+    const meta = {};
+    for (const row of db.prepare('SELECT "key", "value" FROM "serving_meta"').all()) {
+      meta[row.key] = row.value;
+    }
     const counts = {};
-    for (const table of tables) {
+    for (const table of TABLE_ORDER) {
       counts[table] = db.prepare(`SELECT COUNT(*) AS n FROM "${table}"`).get().n;
     }
-    return counts;
+    return { meta, counts };
   } finally {
     db.close();
   }
+}
+
+function readDbTableCounts(dbPath) {
+  return readDbMetadata(dbPath).counts;
 }
 
 function isPidAlive(pid) {
@@ -404,7 +507,35 @@ async function cmdServe(flags) {
   const workerSha = sha256File(WORKER_SRC);
   writeFileSync(workerCopyPath, readFileSync(WORKER_SRC));
   const worker = (await import(pathToFileURL(workerCopyPath).href)).default;
-  const expectedCounts = createSchemaAndSeed(dbPath);
+  const dataMode = flags.synthetic ? "synthetic" : "real";
+  let expectedCounts;
+  let snapshotDate;
+  let goldGeneratedAt;
+  let syncedAt;
+  let cacheDir = null;
+  if (dataMode === "synthetic") {
+    expectedCounts = createSchemaAndSeed(dbPath);
+    snapshotDate = SNAPSHOT_DATE;
+    goldGeneratedAt = GOLD_GENERATED_AT;
+    syncedAt = SYNCED_AT;
+  } else {
+    if (!existsSync(dbPath)) {
+      throw new Error(
+        `実データ DB がありません: ${dbPath} (先に launch か prepare_real_db.py を実行してください)`,
+      );
+    }
+    const { meta, counts } = readDbMetadata(dbPath);
+    expectedCounts = counts;
+    snapshotDate = meta.snapshot_date ?? null;
+    goldGeneratedAt = meta.gold_generated_at ?? null;
+    syncedAt = meta.synced_at ?? null;
+    if (!snapshotDate) {
+      throw new Error(
+        `実データ DB の serving_meta に snapshot_date がありません: ${dbPath}`,
+      );
+    }
+    cacheDir = path.resolve(flags["cache-dir"] || defaultCacheDir());
+  }
   const d1 = makeD1Adapter(dbPath);
 
   const server = http.createServer(async (req, res) => {
@@ -456,8 +587,13 @@ async function cmdServe(flags) {
     artifacts_dir: artifactsDir,
     worker_src: WORKER_SRC,
     worker_sha256: workerSha,
-    snapshot_date: SNAPSHOT_DATE,
+    data_mode: dataMode,
+    snapshot_date: snapshotDate,
+    gold_generated_at: goldGeneratedAt,
+    synced_at: syncedAt,
     expected_tables: expectedCounts,
+    cache_dir: cacheDir,
+    input_dir: flags["input-dir"] ? path.resolve(flags["input-dir"]) : null,
     started_at: new Date().toISOString(),
   };
   writeFileSync(path.join(stateDir, "state.json"), JSON.stringify(state, null, 2));
@@ -488,7 +624,7 @@ async function waitForReady(statePath, timeoutMs = 10000) {
           const body = await resp.json();
           if (
             body.snapshot_date === state.snapshot_date
-            && JSON.stringify(body.tables) === JSON.stringify(state.expected_tables)
+            && sameCounts(body.tables, state.expected_tables)
           ) {
             return state;
           }
@@ -504,6 +640,10 @@ async function waitForReady(statePath, timeoutMs = 10000) {
 
 async function cmdLaunch(flags) {
   const runId = requireRunId(flags);
+  if (flags.synthetic && flags["real-data"]) {
+    throw new Error("--real-data と --synthetic は同時に指定できません");
+  }
+  const synthetic = Boolean(flags.synthetic);
   const stateDir = path.resolve(flags["state-dir"] || defaultStateDir(runId));
   const artifactsDir = path.resolve(
     flags["artifacts-dir"] || defaultArtifactsDir(runId),
@@ -517,20 +657,33 @@ async function cmdLaunch(flags) {
   }
   mkdirSync(stateDir, { recursive: true });
   mkdirSync(artifactsDir, { recursive: true });
+  let prepared = null;
+  if (!synthetic) {
+    prepared = prepareRealDb(flags, stateDir);
+  }
   const logPath = path.join(stateDir, "server.log");
   const logFd = openSync(logPath, "a");
   const nonce = randomUUID();
+  const childArgs = [
+    SCRIPT_PATH,
+    "serve",
+    "--run-id", runId,
+    "--state-dir", stateDir,
+    "--artifacts-dir", artifactsDir,
+    "--port", port,
+    "--nonce", nonce,
+  ];
+  if (synthetic) {
+    childArgs.push("--synthetic");
+  } else {
+    childArgs.push("--cache-dir", prepared.cache_dir);
+    if (flags["input-dir"]) {
+      childArgs.push("--input-dir", path.resolve(flags["input-dir"]));
+    }
+  }
   const child = spawn(
     process.execPath,
-    [
-      SCRIPT_PATH,
-      "serve",
-      "--run-id", runId,
-      "--state-dir", stateDir,
-      "--artifacts-dir", artifactsDir,
-      "--port", port,
-      "--nonce", nonce,
-    ],
+    childArgs,
     {
       detached: true,
       stdio: ["ignore", logFd, logFd],
@@ -540,7 +693,11 @@ async function cmdLaunch(flags) {
   closeSync(logFd);
 
   const state = await waitForReady(statePath);
-  console.log(JSON.stringify({ status: "ready", ...state }, null, 2));
+  console.log(JSON.stringify({
+    status: "ready",
+    ...state,
+    ...(prepared ? { python: prepared.python } : {}),
+  }, null, 2));
 }
 
 async function cmdDoctor(flags) {
@@ -588,7 +745,11 @@ async function cmdDoctor(flags) {
     return;
   }
   const dbCounts = readDbTableCounts(state.db_path);
-  checks.push({ name: "sqlite_db", ok: true, detail: state.db_path });
+  checks.push({
+    name: "sqlite_db",
+    ok: true,
+    detail: { path: state.db_path, tables: dbCounts },
+  });
 
   const resp = await fetch(`${state.url}/v1/meta`);
   if (resp.status !== 200) {
@@ -597,8 +758,8 @@ async function cmdDoctor(flags) {
   }
   const cors = resp.headers.get("access-control-allow-origin");
   const body = await resp.json();
-  const countsMatch = JSON.stringify(body.tables) === JSON.stringify(dbCounts)
-    && JSON.stringify(body.tables) === JSON.stringify(state.expected_tables);
+  const countsMatch = sameCounts(body.tables, dbCounts)
+    && sameCounts(body.tables, state.expected_tables);
   if (body.snapshot_date !== state.snapshot_date || !countsMatch || cors !== "*") {
     fail(
       "meta_payload",
@@ -611,7 +772,13 @@ async function cmdDoctor(flags) {
     ok: true,
     detail: { url: state.url, snapshot_date: body.snapshot_date, cors, tables: body.tables },
   });
-  console.log(JSON.stringify({ status: "healthy", run_id: runId, url: state.url, checks }, null, 2));
+  console.log(JSON.stringify({
+    status: "healthy",
+    run_id: runId,
+    url: state.url,
+    data_mode: state.data_mode || "synthetic",
+    checks,
+  }, null, 2));
 }
 
 async function cmdCapture(flags) {
@@ -654,6 +821,7 @@ async function cmdCapture(flags) {
   const evidence = {
     run_id: runId,
     captured_at: new Date().toISOString(),
+    data_mode: state.data_mode || "synthetic",
     worker_sha256: state.worker_sha256,
     request: { method, url: targetUrl, path: reqPath, headers: reqHeaders },
     response: { status: resp.status, headers: respHeaders, body: parsedBody },
@@ -674,6 +842,8 @@ async function cmdCleanup(flags) {
   const stateDir = path.resolve(flags["state-dir"] || defaultStateDir(runId));
   const statePath = path.join(stateDir, "state.json");
   let artifactsDir = path.resolve(flags["artifacts-dir"] || defaultArtifactsDir(runId));
+  let cacheDir = null;
+  let dataMode = null;
   let killedPid = null;
   let signalUsed = null;
   let skippedReason = null;
@@ -681,6 +851,8 @@ async function cmdCleanup(flags) {
   if (existsSync(statePath)) {
     const state = JSON.parse(readFileSync(statePath, "utf8"));
     artifactsDir = state.artifacts_dir || artifactsDir;
+    cacheDir = state.cache_dir || null;
+    dataMode = state.data_mode || null;
     const pid = state.pid;
     if (typeof pid === "number" && isPidAlive(pid)) {
       if (verifyProcessOwnership(pid, stateDir)) {
@@ -715,10 +887,12 @@ async function cmdCleanup(flags) {
   console.log(JSON.stringify({
     status: "cleaned",
     run_id: runId,
+    data_mode: dataMode,
     killed_pid: killedPid,
     signal: signalUsed,
     skipped_reason: skippedReason,
     state_dir_removed: stateRemoved ? stateDir : null,
+    cache_dir_preserved: cacheDir && existsSync(cacheDir) ? cacheDir : null,
     artifacts_dir_preserved: artifactsDir,
     surviving_artifacts: survivingArtifacts,
   }, null, 2));
@@ -732,7 +906,8 @@ async function main() {
   if (command === "capture") return cmdCapture(flags);
   if (command === "cleanup") return cmdCleanup(flags);
   throw new Error(
-    "使い方: serving_harness.mjs <launch|doctor|capture|cleanup> --run-id <ID> ...",
+    "使い方: serving_harness.mjs <launch|doctor|capture|cleanup> --run-id <ID> ..."
+    + " (launch は既定で実データ、合成シードは --synthetic)",
   );
 }
 

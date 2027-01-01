@@ -21,8 +21,9 @@
 Preconditions:
 
 - 両ツールとも日常のローカル PR 検証（オフライン・秘密情報なし）の必須対象ではない。
-- `tests/equiv_check.py` には `requirements.txt` + `arelle-release==2.47.5`、標本 8 書類の `<doc_id>.zip`（EDINET API `type=1` 取得に `EDINET_API_KEY` が必要）、およびタクソノミキャッシュが必要。
+- `tests/equiv_check.py` には `requirements.txt` + `arelle-release==2.47.5`、標本 8 書類の `<doc_id>.zip`（EDINET API `type=1` 取得に `EDINET_API_KEY` が必要）、およびタクソノミキャッシュが必要。EDINET の実行は `-s`/`--silent` の下で実行し、取得したタクソノミを `--webcache-dir` へ保存したら以後オフライン再実行できる。
 - `verification/reconcile_backfill.py` には `pyarrow`、固定リビジョンの v1 索引 parquet、および対象月の v2 ファイル（`--cache-dir` に無ければトークンなしで Hugging Face 公開データセットへ HTTPS 通信）が必要。
+- どちらも通常の `verify` CI ジョブには入れない（`EDINET_API_KEY` や外部パッケージ・大容量データが必要）。実入力化できない理由と必要物は [SKILL.md](../SKILL.md) の「実入力で検証できない箇所」も参照。
 
 - **等価性標本照合（`arelle` 更新時）.** `PYTHONDONTWRITEBYTECODE=1 <python-with-arelle> -B tests/equiv_check.py --zips-dir "$ZIPS_DIR" --webcache-dir "$WEBCACHE_DIR" --silver-dir "$SILVER_DIR"` を実行する。全 8 書類が `OK` かつ `TOTAL MISMATCH DOCS: 0` で終了コード `0` を返す（不一致・zip 欠落・隔離・失敗は `1`）。
 - **バックフィル全数照合.** `PYTHONDONTWRITEBYTECODE=1 <python-with-deps> -B verification/reconcile_backfill.py --index "$INDEX_PARQUET" --since 2021-11-01 --until 2026-11-30 --cache-dir "$CACHE_DIR"` を実行する。標準出力に照合 JSON、標準エラーに母数要約が出て、漏れ・余分・行数不一致・月ファイル欠落・`failed` 残存・`unexplained`・`quarantined` がすべて 0 なら終了コード `0`（いずれか残存で `1`）。
