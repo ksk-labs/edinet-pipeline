@@ -50,22 +50,29 @@ jobs:
         run: |
           python3 -m venv "$RUNNER_TEMP/edinet-verify-venv"
           "$RUNNER_TEMP/edinet-verify-venv/bin/pip" install -r requirements.txt
-      - name: Launch serving API harness
+      - name: Launch serving API harness (real HF data)
         env:
           EDINET_VERIFY_ARTIFACTS_DIR: ${{ runner.temp }}/edinet-verify-artifacts
+          EDINET_VERIFY_CACHE_DIR: ${{ runner.temp }}/edinet-verify-cache
+          EDINET_VERIFY_PYTHON: ${{ runner.temp }}/edinet-verify-venv/bin/python
         run: |
           node .claude/skills/verify-edinet-pipeline/helpers/serving_harness.mjs \
-            launch --run-id "$RUN_ID"
+            launch --run-id "$RUN_ID" --real-data
       - name: Check serving API health (doctor)
+        env:
+          EDINET_VERIFY_ARTIFACTS_DIR: ${{ runner.temp }}/edinet-verify-artifacts
+          EDINET_VERIFY_CACHE_DIR: ${{ runner.temp }}/edinet-verify-cache
         run: |
           node .claude/skills/verify-edinet-pipeline/helpers/serving_harness.mjs \
             doctor --run-id "$RUN_ID"
-      - name: Capture serving API responses and verify HTTP 200
+      - name: Capture serving API responses from real snapshot data
         env:
           EDINET_VERIFY_ARTIFACTS_DIR: ${{ runner.temp }}/edinet-verify-artifacts
+          EDINET_VERIFY_CACHE_DIR: ${{ runner.temp }}/edinet-verify-cache
         run: |
           set -euo pipefail
           HARNESS=".claude/skills/verify-edinet-pipeline/helpers/serving_harness.mjs"
+          ARTIFACTS="$EDINET_VERIFY_ARTIFACTS_DIR/$RUN_ID"
           capture_expect_200() {
             local name="$1"
             local req_path="$2"
@@ -81,9 +88,43 @@ jobs:
             ' "$out" "$req_path"
           }
           capture_expect_200 "meta-get" "/v1/meta"
-          capture_expect_200 "companies-search" "/v1/companies?q=%E3%82%A2%E3%83%AB%E3%83%95%E3%82%A1"
-          capture_expect_200 "company-detail" "/v1/companies/1"
+          capture_expect_200 "companies-first" "/v1/companies?limit=1"
+          FIRST_JSON="$ARTIFACTS/companies-first.json"
+          mapfile -t COMPANY_INFO < <(node -e '
+            const fs = require("fs");
+            const d = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+            const it = d.response.body.items[0];
+            process.stdout.write(String(it.internal_id) + "\n");
+            process.stdout.write(encodeURIComponent(it.name) + "\n");
+            process.stdout.write(String(it.edinet_code || it.primary_securities_code || "") + "\n");
+          ' "$FIRST_JSON")
+          FIRST_ID="${COMPANY_INFO[0]}"
+          ENCODED_NAME="${COMPANY_INFO[1]}"
+          FIRST_CODE="${COMPANY_INFO[2]}"
+          capture_expect_200 "companies-search" "/v1/companies?q=$ENCODED_NAME"
+          if [ -n "$FIRST_CODE" ]; then
+            capture_expect_200 "companies-code" "/v1/companies?code=$FIRST_CODE"
+          fi
+          capture_expect_200 "company-detail" "/v1/companies/$FIRST_ID"
+          capture_expect_200 "company-annual" "/v1/companies/$FIRST_ID/annual"
           capture_expect_200 "screen-roe" "/v1/screen?indicator=roe"
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const dir = process.argv[1];
+            const read = (name) => JSON.parse(fs.readFileSync(path.join(dir, name + ".json"), "utf8"));
+            const meta = read("meta-get").response.body;
+            const first = read("companies-first").response.body;
+            const search = read("companies-search").response.body;
+            const detail = read("company-detail").response.body;
+            const screen = read("screen-roe").response.body;
+            if (!meta.snapshot_date || !meta.tables || !(meta.tables.companies > 0)) throw new Error("meta payload invalid");
+            if (!Array.isArray(first.items) || first.items.length < 1) throw new Error("companies-first empty");
+            const firstId = first.items[0].internal_id;
+            if (!search.items.some((item) => item.internal_id === firstId)) throw new Error("search did not return first company");
+            if (detail.company.internal_id !== firstId) throw new Error("detail mismatch");
+            if (screen.indicator !== "roe" || !(screen.total > 0)) throw new Error("screen payload invalid");
+          ' "$ARTIFACTS"
       - name: Cleanup serving API harness
         if: always()
         env:
@@ -91,9 +132,10 @@ jobs:
         run: |
           node .claude/skills/verify-edinet-pipeline/helpers/serving_harness.mjs \
             cleanup --run-id "$RUN_ID"
-      - name: Run pipeline CLI sample conversion
+      - name: Run pipeline CLI real EDINET sample conversion
         env:
           EDINET_VERIFY_ARTIFACTS_DIR: ${{ runner.temp }}/edinet-verify-artifacts
+          EDINET_VERIFY_CACHE_DIR: ${{ runner.temp }}/edinet-verify-cache
         run: |
           PYTHONDONTWRITEBYTECODE=1 "$RUNNER_TEMP/edinet-verify-venv/bin/python" -B \
             .claude/skills/verify-edinet-pipeline/helpers/run_cli_sample.py \
