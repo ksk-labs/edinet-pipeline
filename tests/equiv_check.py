@@ -22,6 +22,9 @@ silver/month=<月>/silver.parquet。バックフィルの成果物) から 2026-
 
 --silver-dir に <月>-silver.parquet の置き場所を渡すと、期待値との照合に
 加えて、その Silver 実物との多重集合の直接照合も行う。
+
+--doc-ids で対象を絞る場合、未知の doc_id や空の指定は失敗にする。
+標本が1件も選ばれない場合も合格にせず終了コード 1 を返す。
 """
 import argparse
 import hashlib
@@ -74,10 +77,39 @@ def extract_facts(zip_path, webcache_dir, out_path):
 def silver_facts(silver_dir, month, doc_id):
     import pyarrow.parquet as pq
     path = os.path.join(silver_dir, f"{month}-silver.parquet")
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"Silver がありません: {path}")
     table = pq.read_table(
         path, columns=["doc_id", "element", "value", "unit",
                        "context_start", "context_end", "dimension"])
     return [r for r in table.to_pylist() if r["doc_id"] == doc_id]
+
+
+def _validate_manifest(manifest):
+    """期待値マニフェストの構造と合計件数の整合を確認する。"""
+    samples = manifest.get("samples")
+    if not isinstance(samples, list) or not samples:
+        return None, "マニフェストに対象書類 (samples) がありません"
+    seen = set()
+    expected_total = 0
+    for s in samples:
+        if not isinstance(s, dict):
+            return None, "マニフェストの sample が辞書ではありません"
+        for key in ("doc_id", "month", "facts", "facts_sha256"):
+            if key not in s:
+                return None, f"マニフェストの sample に {key} がありません"
+        if s["doc_id"] in seen:
+            return None, f"マニフェストの doc_id が重複: {s['doc_id']}"
+        seen.add(s["doc_id"])
+        if not isinstance(s["facts"], int) or isinstance(s["facts"], bool) \
+                or s["facts"] < 0:
+            return None, f"facts が不正です: {s['doc_id']}"
+        expected_total += s["facts"]
+    if "total_facts" in manifest \
+            and manifest["total_facts"] != expected_total:
+        return None, ("total_facts が samples の合計と一致しません: "
+                      f"{manifest['total_facts']} != {expected_total}")
+    return samples, None
 
 
 def main(argv=None):
@@ -94,12 +126,34 @@ def main(argv=None):
 
     with open(MANIFEST, encoding="utf-8") as f:
         manifest = json.load(f)
-    samples = manifest["samples"]
-    if args.doc_ids:
-        wanted = {d.strip() for d in args.doc_ids.split(",") if d.strip()}
-        samples = [s for s in samples if s["doc_id"] in wanted]
+    all_samples, error = _validate_manifest(manifest)
+    if error:
+        print(f"ERROR {error}")
+        return 1
+    samples = all_samples
+    if args.doc_ids is not None:
+        requested = [d.strip() for d in args.doc_ids.split(",") if d.strip()]
+        if not requested:
+            print("ERROR --doc-ids が空です")
+            return 1
+        known = {s["doc_id"] for s in all_samples}
+        unknown = sorted(set(requested) - known)
+        if unknown:
+            print(f"ERROR マニフェストに無い doc_id: {', '.join(unknown)}")
+            return 1
+        wanted = set(requested)
+        samples = [s for s in all_samples if s["doc_id"] in wanted]
+    if not samples:
+        print("ERROR 照合対象の書類がありません")
+        return 1
+
+    print(f"SELECTED DOCS: {len(samples)} / {len(all_samples)}")
+    print(f"EXPECTED FACTS: {sum(s['facts'] for s in samples)}")
 
     mismatches = 0
+    missing_zips = 0
+    extract_errors = 0
+    silver_mismatches = 0
     with tempfile.TemporaryDirectory() as tmp:
         for s in samples:
             doc_id = s["doc_id"]
@@ -107,6 +161,7 @@ def main(argv=None):
             if not os.path.exists(zip_path):
                 print(f"{doc_id}: MISMATCH zip が無い: {zip_path}")
                 mismatches += 1
+                missing_zips += 1
                 continue
             facts, error = extract_facts(
                 zip_path, args.webcache_dir,
@@ -114,6 +169,7 @@ def main(argv=None):
             if error:
                 print(f"{doc_id}: MISMATCH {error}")
                 mismatches += 1
+                extract_errors += 1
                 continue
             digest, count = canon_hash(facts)
             if count != s["facts"] or digest != s["facts_sha256"]:
@@ -124,7 +180,13 @@ def main(argv=None):
                 continue
             note = ""
             if args.silver_dir:
-                silver = silver_facts(args.silver_dir, s["month"], doc_id)
+                try:
+                    silver = silver_facts(args.silver_dir, s["month"], doc_id)
+                except Exception as e:
+                    print(f"{doc_id}: MISMATCH Silver 実物を読めません: {e}")
+                    mismatches += 1
+                    silver_mismatches += 1
+                    continue
                 extra = Counter(canon_lines(facts)) \
                     - Counter(canon_lines(silver))
                 lacking = Counter(canon_lines(silver)) \
@@ -134,9 +196,14 @@ def main(argv=None):
                           f"extra={sum(extra.values())} "
                           f"missing={sum(lacking.values())}")
                     mismatches += 1
+                    silver_mismatches += 1
                     continue
                 note = " (Silver 実物とも一致)"
             print(f"{doc_id}: OK facts={count}{note}")
+    print(f"TOTAL DOCS: {len(samples)}")
+    print(f"TOTAL MISSING ZIPS: {missing_zips}")
+    print(f"TOTAL EXTRACT ERRORS: {extract_errors}")
+    print(f"TOTAL SILVER MISMATCHES: {silver_mismatches}")
     print(f"TOTAL MISMATCH DOCS: {mismatches}")
     return 1 if mismatches else 0
 
