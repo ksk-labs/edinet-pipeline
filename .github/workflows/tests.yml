@@ -6,10 +6,22 @@ name: tests
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
   push:
     branches: [main]
 
 jobs:
+  ready-gate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify /correct and /no-prose before ready
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_DRAFT: ${{ github.event.pull_request.draft }}
+        run: python3 verification/pr_ready_gate.py
+
   test:
     runs-on: ubuntu-latest
     steps:
