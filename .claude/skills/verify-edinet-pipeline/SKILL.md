@@ -190,8 +190,9 @@ PATH="/tmp/edinet-verify-venv/bin:$PATH" .claude/skills/verify-edinet-pipeline/h
 
 日常のローカル PR 検証と切り分け、以下の 2 ツールは特定工程のゲートとして扱う（詳細は [features/release-and-backfill-checks.md](./features/release-and-backfill-checks.md)）。
 
-- `tests/equiv_check.py`（＋ `tests/equiv_samples.json`）: **`arelle` 版更新時**の標本 8 書類等価性照合（9,078 事実）。要 `arelle-release==2.47.5`・標本 zip（取得に `EDINET_API_KEY` が必要）・タクソノミキャッシュ。抽出事実の厳密多重集合一致を保証し、標本外・訂正系譜列・共通誤りは保証しない。
-- `verification/reconcile_backfill.py`: **バックフィル／補完取得／移行完了時**の v1 索引母数と v2 月次成果物の全数照合。要 `pyarrow`・v1 索引 parquet（キャッシュ欠落時はトークンなし HTTPS で HF 公開データセットを取得）。`doc_id` 網羅性と行数一致・未収穫 4 区分分類を保証し、値の中身・鮮度確認・`packs/...` 移行後・Gold/D1 整合は保証しない。
+- `tests/equiv_check.py`（＋ `tests/equiv_samples.json`）: **`arelle` 版更新時**の標本 8 書類等価性照合（9,078 事実）。要 `arelle-release==2.47.5`・標本 zip（取得に `EDINET_API_KEY` が必要）・タクソノミキャッシュ。抽出事実の厳密多重集合一致を保証し、標本外・訂正系譜列・共通誤りは保証しない。未知の `--doc-ids` や空の標本は失敗にする。
+- `verification/reconcile_backfill.py`: **バックフィル／補完取得／移行完了時**の v1 索引母数と v2 月次成果物の全数照合。要 `pyarrow`・v1 索引 parquet（キャッシュ欠落時はトークンなし HTTPS で HF 公開データセットを取得）。`doc_id` 網羅性・行数一致・スキーマ/重複検査・解析目録による追加分の説明・未収穫 4 区分分類を保証し、空母数や壊れた目録も失敗にする。値の中身・鮮度確認・`packs/...` 移行後・Gold/D1 整合は保証しない（`--refresh`・`--v2-revision` でキャッシュ/リビジョンを固定できる）。
+- `verification/check_sample_regression.py`: 試作 Silver 標本 (21,079 行) と本番 Silver の多重集合比較。空入力・スキーマの列欠落/余分/型不一致も失敗にする。
 
 ## CI（`.github/workflows/tests.yml` の `verify` ジョブ）
 
@@ -222,7 +223,7 @@ PATH="/tmp/edinet-verify-venv/bin:$PATH" .claude/skills/verify-edinet-pipeline/h
 | `pipeline.serving_sync` の本番 D1 書き込み経路（`--dry-run` なしの同期、予算・部分完了・再試行の実通信） | D1 書き込みには Cloudflare API 認証情報と実 D1 DB が必要。単体テストは fake transport のみ。`--dry-run` は D1 へ書かないが入力キャッシュ不足時は HF へ通信する | 上と同じ検証用 Cloudflare 認証情報・D1 DB（または D1 互換の実書き込み先）。書き込み後に実 D1 を読み戻せる環境 |
 | EDINET API の実通信（`pipeline.discovery`・`reacquire`・`backfill_missing`・`monitor` 等のライブ取得） | トークンなしでは HTTP 401。取得済み HF データは読めるが EDINET API の実レスポンス・レート制限は確認できない | 有効な `EDINET_API_KEY`（CI の secrets 等、ログに出力しない管理）と EDINET API への外部通信許可 |
 | `tests/equiv_check.py` の標本 8 書類照合（`tests/equiv_samples.json`・9,078 事実） | 標本 8 書類の zip は EDINET API `type=1` 取得に `EDINET_API_KEY` が必要。また `arelle-release==2.47.5` とタクソノミキャッシュが別途必要で、標準の `requirements.txt` には含まれない | `EDINET_API_KEY` で取得した標本 8 zip（または同等の zips ディレクトリ）、`arelle-release==2.47.5`、取得済みタクソノミキャッシュ（`--webcache-dir`） |
-| `verification/reconcile_backfill.py` の v1 索引母数照合 | v2 側は公開 HF からトークンなし取得できるが、固定リビジョンの v1 索引 parquet（`--index`）がリポジトリに無く、大容量のため通常 PR 検証には置いていない | 固定リビジョンの v1 索引 parquet と対象期間のキャッシュ（または HF 通信許可）。`--index` が用意できれば実 HF v2 データで全数照合できる |
+| `verification/reconcile_backfill.py` の v1 索引母数照合 | v2 側は公開 HF からトークンなし取得できるが、固定リビジョンの v1 索引 parquet（`--index`）がリポジトリに無く、大容量のため通常 PR 検証には置いていない。全母数の値・意味の独立再計算には raw EDINET zip（日別 tar）と独立抽出器も必要 | 固定リビジョンの v1 索引 parquet と対象期間のキャッシュ（または HF 通信許可）、値検証まで行う場合は raw zip と独立抽出器。`--index` が用意できれば実 HF v2 データで全数照合できる |
 | `run_cli_sample.py` の `superseded_by` 列の完全一致 | 単一書類の `jobs.csv` には v1 索引全体が無く、後続訂正から決まる `superseded_by` を計算できない。現在は同列を照合対象外にして差分を証跡へ記録し、他の抽出列・`is_correction`・`parent_doc_id`・`point_in_time` を実 Silver と照合している | 対象書類を含む v1 索引 parquet（または訂正書類を含む jobs.csv と系譜入力）を渡せるようにすること |
 | `pipeline.parse` 等の arelle ベース抽出・statements 生成の実データ検証 | `arelle-release==2.47.5` とタクソノミキャッシュが必要で、`requirements.txt` の標準依存外。タクソノミ取得に外部通信を伴う | `arelle-release==2.47.5` 導入済み環境とタクソノミキャッシュ（ネットワークまたは事前取得した cache） |
 | `packs/raw/2026/10/15.tar` からの doc_type=120 抽出 | この pack の 58 zip を確認したところ有価証券報告書は訂正版 `S100Z8HN`（doc_type=130）のみで、原本の doc_type=120 が含まれていなかった | 10/15 の原本 120 を含む pack（または月次 pack 側の該当 zip）。現状は実 120 の原本 `S100Y7EJ` を別 pack の offset から取得して検証している |
