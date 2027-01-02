@@ -35,6 +35,5 @@ Preconditions:
 
 - `workers/serving_api.js` はパス末尾のスラッシュを正規化するため `/v1/meta/` も `200` を返す。
 - `serving_meta` の読み取りに失敗しても Worker は例外を握りつぶし、`snapshot_date: null` のまま応答を続ける。DB 不整合を見逃さないよう `doctor` の `sqlite_db` と `http_meta` 照合を併用する。
-- `snapshot_date` や表件数は HF データセットの更新で変わる。実データの例（2026-12-29 時点では `snapshot_date: "2026-12-29"`、`companies: 11946` など）を固定期待値として書かない。
 - `OPTIONS` で `Access-Control-Request-Headers` を省略した場合は既定値 `Content-Type` が返る。
 - 合成シードで確認したい場合だけ `launch --synthetic` を使う。その場合は固定の合成スナップショット日付と 4 社シードになるが、実データ検証の代わりにはならない。

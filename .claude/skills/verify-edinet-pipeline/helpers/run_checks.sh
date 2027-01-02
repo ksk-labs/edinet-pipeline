@@ -16,8 +16,13 @@ run_worker() {
 }
 
 run_guard() {
-  echo "[guard] python3 -B -m unittest tests/test_no_list_repo_files.py -v"
-  python3 -B -m unittest tests/test_no_list_repo_files.py -v
+  echo "[guard] python3 -B -m unittest tests/test_no_list_repo_files.py tests/test_no_silent_exceptions.py tests/test_pr_ready_gate.py tests/test_verify_skill_docs.py -v"
+  python3 -B -m unittest \
+    tests/test_no_list_repo_files.py \
+    tests/test_no_silent_exceptions.py \
+    tests/test_pr_ready_gate.py \
+    tests/test_verify_skill_docs.py \
+    -v
 }
 
 run_stdlib() {

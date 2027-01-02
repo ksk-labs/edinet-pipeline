@@ -23,7 +23,7 @@ Preconditions:
 
 - Python venv が作成済みで、`serving_harness.mjs launch --run-id "$RUN_ID"` が実データモード（既定）でローカル API を起動している。
 - `serving_harness.mjs doctor --run-id "$RUN_ID"` が `"status": "healthy"` を返す。
-- 会社 ID・名称・コード・件数は実 HF データのスナップショットに依存する。以下の手順で実在会社の値を `/v1/companies` の応答から取得してから使い、固定の合成値（架空の会社名・コード等）を期待しない。実データ例（2026-12-29 時点）: `internal_id: 1` は `カネコ種苗株式会社`（`edinet_code: "E00004"`、`primary_securities_code: "13760"`）。値は更新され得る。
+- 会社 ID・名称・コード・件数は実 HF データのスナップショットに依存する。以下の手順で実在会社の値を `/v1/companies` の応答から取得してから使い、固定の合成値（架空の会社名・コード等）を期待しない。
 
 ```bash
 H=.claude/skills/verify-edinet-pipeline/helpers/serving_harness.mjs
