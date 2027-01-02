@@ -1,0 +1,4 @@
+-r requirements.txt
+hypothesis==6.179.0
+mutmut==3.10.0
+pytest==9.2.0
