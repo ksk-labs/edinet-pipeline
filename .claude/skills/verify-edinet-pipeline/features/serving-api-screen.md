@@ -1,6 +1,6 @@
 # Screen companies by indicator
 
-指標スクリーニングは、実 HF Gold 由来の `gold_annual_latest` に対して許可リスト内の指標（`roe`・`net_sales` など 19 種）で NULL を除いて絞り込み、`min` / `max` の範囲条件と降順整列で会社を返す。
+指標スクリーニングは、実 HF Gold 由来の `gold_annual_latest` に対して許可リスト内の指標（`roe`・`net_sales` など）で NULL を除いて絞り込み、`min` / `max` の範囲条件と降順整列で会社を返す。
 
 ## Sub-features
 
@@ -20,7 +20,7 @@ Preconditions:
 
 - Python venv が作成済みで、`serving_harness.mjs launch --run-id "$RUN_ID"` が実データモード（既定）でローカル API を起動している。
 - `serving_harness.mjs doctor --run-id "$RUN_ID"` が `"status": "healthy"` を返す。
-- `gold_annual_latest` は実データのスナップショットで変わるため、`total` や特定会社の `roe` を固定値にしない。実データ例（2026-12-29 時点）: `indicator=roe` の `total` は 4766 件、先頭は `internal_id: 1428`・`roe: 2564.9` など。値は更新され得る。
+- `gold_annual_latest` は実データのスナップショットで変わるため、`total` や特定会社の `roe` を固定値にしない。
 
 ```bash
 H=.claude/skills/verify-edinet-pipeline/helpers/serving_harness.mjs
@@ -35,7 +35,7 @@ ROE_TOP=$(node -e 'const d=JSON.parse(require("fs").readFileSync(process.argv[1]
 
 ## Gotchas
 
-- 許可される `indicator` は `workers/serving_api.js` の `INDICATORS` 集合にある 19 個のみ（例: `net_sales`, `operating_income`, `roe`, `equity_ratio`, `dividend_per_share`）。それ以外は SQL インジェクション防止のため `400` で拒否される。
+- 許可される `indicator` は `workers/serving_api.js` の `INDICATORS` 集合のみ。それ以外は SQL インジェクション防止のため `400` で拒否される。
 - `min=` のように空文字を渡した場合も `invalid min`（`400`）になる。
 - 指標値が `NULL` の行は `min` / `max` を省略しても常に除外される。`roe` のような比率指標は実データで極端な値（数千など）を含むことがあるため、固定の上下限を前提にせず実レスポンスから値を取る。
 - `total` と件数は実スナップショット更新で変わる。件数の絶対値ではなく、SQLite 実測（`/v1/meta` とは別に該当指標の非 NULL 行数）や返却順序・範囲条件で検証する。

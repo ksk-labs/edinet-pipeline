@@ -25,7 +25,7 @@ Preconditions:
 
 - Python venv が作成済みで、`serving_harness.mjs launch --run-id "$RUN_ID"` が実データモード（既定）でローカル API を起動している。
 - `serving_harness.mjs doctor --run-id "$RUN_ID"` が `"status": "healthy"` を返す。
-- 会社 ID・名称・件数は HF スナップショットで変わる。`/v1/companies?limit=1`（または `/v1/screen?indicator=net_sales&limit=1`）で実在会社の `internal_id` を取得してから使う。存在しない ID の確認には `999999999` のような実在しない大きな整数を使う。実データ例（2026-12-29 時点）: `internal_id: 1` は `カネコ種苗株式会社`（`edinet_code: "E00004"`、証券コード `13760`）。
+- 会社 ID・名称・件数は HF スナップショットで変わる。`/v1/companies?limit=1`（または `/v1/screen?indicator=net_sales&limit=1`）で実在会社の `internal_id` を取得してから使う。存在しない ID の確認には `999999999` のような実在しない大きな整数を使う。
 
 ```bash
 H=.claude/skills/verify-edinet-pipeline/helpers/serving_harness.mjs

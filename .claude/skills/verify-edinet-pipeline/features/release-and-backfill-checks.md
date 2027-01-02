@@ -4,7 +4,7 @@
 
 ## Sub-features
 
-- `equiv-arelle-sample` は `tests/equiv_check.py` で標本 8 書類（`tests/equiv_samples.json`、計 9,078 事実）の `pipeline.parse extract-one` 出力を固定期待値と照合する。
+- `equiv-arelle-sample` は `tests/equiv_check.py` で標本 8 書類（`tests/equiv_samples.json`）の `pipeline.parse extract-one` 出力を固定期待値と照合する。
 - `equiv-silver-direct` は `--silver-dir` 指定時に該当月の Silver parquet 実物とも多重集合で直接照合する。
 - `reconcile-population` は `verification/reconcile_backfill.py` で v1 索引母数と v2 月次 `ledger.jsonl` / `silver.parquet` の漏れ・余分・行数一致・`failed` 残存を全数照合する。
 - `reconcile-structure` は同スクリプトで結合 parquet のスキーマ (列・型)、`doc_id` の妥当性、月をまたぐ重複、silver 目録に無い parquet 書類の解析目録による説明可否まで検査する。
@@ -35,7 +35,7 @@ Preconditions:
   - `tests/equiv_check.py` が **保証しないこと:** 標本 8 書類以外の全書類、訂正系譜列（`submit_at`, `is_correction`, `parent_doc_id`, `superseded_by`, `point_in_time`）、スキーマ型・列順、`float()` 変換で丸められる差、既存 Silver と arelle の共通誤り。期待値は既存 Silver から計算した固定スナップショットであり、原文 XBRL からの独立再抽出ではない。
   - `verification/reconcile_backfill.py` が **保証すること:** v1 索引母数に対する `doc_id` の網羅性、月次 `ledger.jsonl` と `silver.parquet` の行数一致、結合 parquet のスキーマ (列・型) と `doc_id` の妥当性、月をまたぐ重複の検出、未収穫書類の 4 区分分類（理由付き `EdinetError` 以外の一時失敗を終了コード `0` にしない）、silver 目録に無い parquet 書類の解析目録による説明可否、空母数の失敗扱い。
   - `verification/reconcile_backfill.py` が **保証しないこと:** 抽出結果の中身（要素・値・単位・期間・次元・訂正系譜・重複有無の正しさ）、`xbrl_flag=false` 等の母数外書類、`unobtainable` 判定理由の現実妥当性、`--cache-dir` 内既存ファイルと v2 `main` の鮮度・同一性 (`--refresh` / `--v2-revision` で運用補完)、`packs/...` 移行後や Gold / D1 の整合。
-  - `verification/check_sample_regression.py` が **保証すること:** 試作 21,079 行との受け入れキー・共通全列の多重集合一致、空入力とスキーマの列欠落・余分・型不一致の失敗。**保証しないこと:** 試作値そのものの正しさ（試作値は `prototype/output/verification_report_step2.md` の独立再抽出報告で裏付け）と、`cell` 列を除く列順の一致。
+  - `verification/check_sample_regression.py` が **保証すること:** 試作確定値との受け入れキー・共通全列の多重集合一致、空入力とスキーマの列欠落・余分・型不一致の失敗。**保証しないこと:** 試作値そのものの正しさ（試作値は `prototype/output/verification_report_step2.md` の独立再抽出報告で裏付け）と、`cell` 列を除く列順の一致。
 
 ## Gotchas
 
