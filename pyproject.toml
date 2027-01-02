@@ -1,0 +1,19 @@
+[tool.mutmut]
+# 選定した危険箇所だけを変異対象にする。対象外のモジュールは変更しない。
+source_paths = ["pipeline"]
+only_mutate = [
+    "pipeline/convert_core.py",
+    "pipeline/gold.py",
+    "pipeline/pack.py",
+    "pipeline/serving_sync.py",
+]
+# 危険箇所の不変条件を検査する property-based tests だけを実行対象にする。
+# gold.py / serving_sync.py のうち対象関数以外は coverage で除外される。
+pytest_add_cli_args_test_selection = [
+    "tests/test_convert_core_properties.py",
+    "tests/test_gold_properties.py",
+    "tests/test_pack_properties.py",
+    "tests/test_serving_sync_properties.py",
+]
+# 選択したテストが実際に実行した行だけを変異させる (関数単位の絞り込み)。
+mutate_only_covered_lines = true
